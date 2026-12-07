@@ -156,11 +156,11 @@ func parseAgyUsage(data []byte) (*Usage, error) {
 	if shared != nil {
 		rolling, weekly := antigravityGroupWindows(shared)
 		var parts []string
-		if rolling.Status == "ok" {
-			parts = append(parts, fmt.Sprintf("5h %d%% used", rolling.Percent))
+		if rolling.Status == "ok" || rolling.Status == StatusExhausted {
+			parts = append(parts, fmt.Sprintf(i18n.T("provider.antigravity.note_rolling"), antigravityRemaining(rolling.Percent)))
 		}
-		if weekly.Status == "ok" {
-			parts = append(parts, fmt.Sprintf("weekly %d%% used", weekly.Percent))
+		if weekly.Status == "ok" || weekly.Status == StatusExhausted {
+			parts = append(parts, fmt.Sprintf(i18n.T("provider.antigravity.note_weekly"), antigravityRemaining(weekly.Percent)))
 		}
 		if len(parts) > 0 {
 			usage.Note = fmt.Sprintf(i18n.T("provider.antigravity.note_shared"), shared.Name, strings.Join(parts, " · "))
@@ -217,6 +217,16 @@ func groupHasBucketPrefix(group *agyGroup, prefix string) bool {
 		}
 	}
 	return false
+}
+
+func antigravityRemaining(used int) int {
+	if used < 0 {
+		return 100
+	}
+	if used > 100 {
+		return 0
+	}
+	return 100 - used
 }
 
 func antigravityWindowKind(window string) string {

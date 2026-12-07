@@ -75,9 +75,9 @@
   "tui.title": "Token Usage",
   "tui.refreshed": "刷新于 %s",
   "tui.header.account": "账号",
-  "tui.header.5h": "5H",
-  "tui.header.weekly": "周用量",
-  "tui.header.monthly": "月用量",
+  "tui.header.5h": "5H剩余",
+  "tui.header.weekly": "周剩余",
+  "tui.header.monthly": "月剩余",
   "tui.legend.healthy": "健康",
   "tui.legend.warning": "警告",
   "tui.legend.critical": "严重",
@@ -131,7 +131,7 @@
   "output.account.switch.switch_for": "切换 '%s' 的账户：",
   "output.account.switch.current_marker": "（当前）",
   "output.account.test.testing": "测试 %s/%s...",
-  "output.account.test.ok": "成功：plan=%s rolling=%s weekly=%s monthly=%s",
+  "output.account.test.ok": "成功：plan=%s 5h剩余=%s 周剩余=%s 月剩余=%s",
   "output.account.test.failed": "失败：%w",
   "output.account.export.exported": "账户配置已导出到：%s",
   "output.account.import.skipping_invalid": "跳过无效条目：name=%q",
@@ -394,5 +394,7 @@
   "error.alias.backup": "写入备份 %s.tu-bak 失败：%w",
   "error.prompt.read": "读取输入失败：%w",
   "error.query.home": "解析用户主目录失败：%w",
-  "error.query.volcengine_entry_not_found": "Provider '%[1]s' 不存在于 %[2]s"
+  "error.query.volcengine_entry_not_found": "Provider '%[1]s' 不存在于 %[2]s",
+  "provider.antigravity.note_rolling": "5h 剩余 %d%%",
+  "provider.antigravity.note_weekly": "每周剩余 %d%%"
 }

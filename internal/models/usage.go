@@ -9,9 +9,12 @@ import (
 
 // QuotaWindow 表示一个配额窗口
 type QuotaWindow struct {
-	Status   string    `json:"status"`
-	Percent  int       `json:"percent"`
-	ResetsAt time.Time `json:"resetsAt"`
+	Status  string `json:"status"`
+	Percent int    `json:"percent"` // percentage consumed
+	// Remaining is the percentage left. It is present for resolved and
+	// exhausted windows; none/idle/unknown windows omit it.
+	Remaining *int      `json:"remaining,omitempty"`
+	ResetsAt  time.Time `json:"resetsAt"`
 }
 
 // Usage 表示配额使用情况
@@ -37,22 +40,37 @@ type Model struct {
 // FromProviderUsage 将 provider.Usage 转换为 models.Usage
 func FromProviderUsage(p *provider.Usage) *Usage {
 	return &Usage{
-		Rolling: QuotaWindow{
-			Status:   p.Rolling.Status,
-			Percent:  p.Rolling.Percent,
-			ResetsAt: p.Rolling.ResetAt,
-		},
-		Weekly: QuotaWindow{
-			Status:   p.Weekly.Status,
-			Percent:  p.Weekly.Percent,
-			ResetsAt: p.Weekly.ResetAt,
-		},
-		Monthly: QuotaWindow{
-			Status:   p.Monthly.Status,
-			Percent:  p.Monthly.Percent,
-			ResetsAt: p.Monthly.ResetAt,
-		},
+		Rolling: fromProviderWindow(p.Rolling),
+		Weekly:  fromProviderWindow(p.Weekly),
+		Monthly: fromProviderWindow(p.Monthly),
 		Note:    p.Note,
 		Account: p.Account,
 	}
+}
+
+func fromProviderWindow(w provider.QuotaWindow) QuotaWindow {
+	out := QuotaWindow{
+		Status:   w.Status,
+		Percent:  w.Percent,
+		ResetsAt: w.ResetAt,
+	}
+	switch w.Status {
+	case "ok":
+		remaining := 100 - clamp(w.Percent)
+		out.Remaining = &remaining
+	case provider.StatusExhausted:
+		remaining := 0
+		out.Remaining = &remaining
+	}
+	return out
+}
+
+func clamp(p int) int {
+	if p < 0 {
+		return 0
+	}
+	if p > 100 {
+		return 100
+	}
+	return p
 }

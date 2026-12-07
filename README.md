@@ -16,7 +16,7 @@ Multi-provider AI coding tool usage monitor — query quota usage and available 
 - **Provider → account hierarchy** — every provider supports multiple accounts
 - **Local login detection** — Claude/Codex/Opencode/Antigravity logins are auto-detected and offered for reuse without touching those files
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
-- **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view
+- **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
 - **Model listing** — see available models for your plan
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
@@ -151,7 +151,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.8.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.8.1`).
 
 ### Go install
 
@@ -264,9 +264,12 @@ token-usage quota volcengine
 token-usage quota -n work
 token-usage quota -n opencode/work
 
-# JSON output
+# JSON output (percent = consumed, remaining = left)
 token-usage quota --json
 ```
+
+The human-readable table renders **remaining** percentages. A full bar means
+plenty of quota left; an empty red bar means exhausted.
 
 ### Models
 
@@ -437,8 +440,8 @@ use_master_password: false
 | `providers.*.accounts.*.source` | manual | `manual` (credential store) or `local` (tool login) |
 | `providers.*.accounts.*.opencode_auth` | - | opencode auth.json entry for a local account (`opencode-go`, `minimax-cn`, ...) |
 | `custom.*.query_type` | required | Built-in query implementation |
-| `color_thresholds.warning` | 50 | Quota percentage to trigger warning color |
-| `color_thresholds.danger` | 80 | Quota percentage to trigger danger color |
+| `color_thresholds.warning` | 50 | Consumed percentage at which the remaining bar turns yellow |
+| `color_thresholds.danger` | 80 | Consumed percentage at which the remaining bar turns red |
 | `max_concurrent_requests` | 5 | Max parallel API requests |
 | `use_master_password` | false | Use custom master password for encrypted storage |
 | `language` | - | Display language: `zh` (Chinese) or `en` (English) |

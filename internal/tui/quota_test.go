@@ -34,8 +34,8 @@ func TestFormatQuotaOverviewSingleAccount(t *testing.T) {
 	if !strings.Contains(output, "work") {
 		t.Errorf("expected 'work' in output, got: %s", output)
 	}
-	if !strings.Contains(output, "35%") {
-		t.Errorf("expected '35%%' in output, got: %s", output)
+	if !strings.Contains(output, "65%") {
+		t.Errorf("expected remaining '65%%' in output, got: %s", output)
 	}
 	if !strings.Contains(output, "Token Usage") {
 		t.Errorf("expected 'Token Usage' header, got: %s", output)
@@ -328,7 +328,7 @@ func TestQuotaTableColumnAlignment(t *testing.T) {
 		return b.String()
 	}
 
-	cols := []string{"5H", "Weekly", "Monthly"}
+	cols := []string{"5H", "WK", "MO"}
 	for _, col := range cols {
 		hi := strings.Index(header, col)
 		if hi < 0 {
@@ -397,11 +397,11 @@ func TestIdleWindowRendersIdleLabel(t *testing.T) {
 	}
 }
 
-// An exhausted window (e.g. OpenCode Go "rate-limited") must render as a
-// maxed bar with its reset time instead of n/a — the user needs to know the
-// limit is hit and when it comes back. A "none" window (the provider has no
-// such window at all, e.g. Codex monthly) renders as "—" so it no longer
-// collides with exhausted or unknown.
+// An exhausted window (e.g. OpenCode Go "rate-limited") must render as an
+// empty bar / 0% left with its reset time instead of n/a — the user needs to
+// know the limit is hit and when it comes back. A "none" window (the provider
+// has no such window at all, e.g. Codex monthly) renders as "—" so it no
+// longer collides with exhausted or unknown.
 func TestExhaustedAndNoneWindowsRender(t *testing.T) {
 	theme := NewTheme()
 	style := DefaultQuotaStyle()
@@ -409,8 +409,8 @@ func TestExhaustedAndNoneWindowsRender(t *testing.T) {
 
 	exhausted := models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100, ResetsAt: reset}
 	cell := stripANSI(formatQuotaCell(exhausted, 10, style, theme))
-	if !strings.Contains(cell, "100%") {
-		t.Errorf("exhausted cell = %q, want 100%%", cell)
+	if !strings.Contains(cell, "0%") {
+		t.Errorf("exhausted cell = %q, want 0%% left", cell)
 	}
 	if strings.Contains(cell, "n/a") {
 		t.Errorf("exhausted cell = %q, want no n/a", cell)
@@ -418,19 +418,19 @@ func TestExhaustedAndNoneWindowsRender(t *testing.T) {
 	if !strings.Contains(cell, formatResetTime(reset)) {
 		t.Errorf("exhausted cell = %q, want the reset time", cell)
 	}
-	if got := strings.Count(cell, "█"); got != 10 {
-		t.Errorf("exhausted cell bar = %d filled cells, want 10", got)
+	if got := strings.Count(cell, "█"); got != 0 {
+		t.Errorf("exhausted cell bar = %d filled cells, want 0", got)
 	}
 
-	// An exhausted window without a percent is still a full bar.
+	// An exhausted window without a percent still means 0% left.
 	noPct := models.QuotaWindow{Status: provider.StatusExhausted, ResetsAt: reset}
-	if got := strings.Count(stripANSI(formatQuotaCell(noPct, 10, style, theme)), "█"); got != 10 {
-		t.Errorf("exhausted cell without percent = %d filled cells, want 10", got)
+	if got := strings.Count(stripANSI(formatQuotaCell(noPct, 10, style, theme)), "█"); got != 0 {
+		t.Errorf("exhausted cell without percent = %d filled cells, want 0", got)
 	}
 
 	compact := stripANSI(formatPercentCompact(exhausted, style, theme))
-	if !strings.Contains(compact, "100%") {
-		t.Errorf("exhausted compact = %q, want 100%%", compact)
+	if !strings.Contains(compact, "0%") {
+		t.Errorf("exhausted compact = %q, want 0%%", compact)
 	}
 
 	noneCell := stripANSI(formatQuotaCell(models.QuotaWindow{Status: provider.StatusNone}, 10, style, theme))
@@ -502,4 +502,28 @@ func stripANSI(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+func TestFormatQuotaCellShowsRemaining(t *testing.T) {
+	DisableColor()
+	theme := NewTheme()
+	style := DefaultQuotaStyle()
+
+	ok := formatQuotaCell(models.QuotaWindow{Status: "ok", Percent: 35}, 8, style, theme)
+	if !strings.Contains(ok, "65%") {
+		t.Errorf("35%% used should render 65%% left, got %q", ok)
+	}
+
+	exhausted := formatQuotaCell(models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100}, 8, style, theme)
+	if !strings.Contains(exhausted, "0%") {
+		t.Errorf("exhausted quota should render 0%% left, got %q", exhausted)
+	}
+	if strings.Contains(exhausted, "█") {
+		t.Errorf("exhausted quota bar should be empty, got %q", exhausted)
+	}
+
+	none := formatQuotaCell(models.QuotaWindow{Status: provider.StatusNone}, 8, style, theme)
+	if !strings.Contains(none, "—") {
+		t.Errorf("not-applicable window should render a dash, got %q", none)
+	}
 }

@@ -75,9 +75,9 @@
   "tui.title": "Token Usage",
   "tui.refreshed": "refreshed %s",
   "tui.header.account": "ACCOUNT",
-  "tui.header.5h": "5H",
-  "tui.header.weekly": "Weekly",
-  "tui.header.monthly": "Monthly",
+  "tui.header.5h": "5H LEFT",
+  "tui.header.weekly": "WK LEFT",
+  "tui.header.monthly": "MO LEFT",
   "tui.legend.healthy": "healthy",
   "tui.legend.warning": "warning",
   "tui.legend.critical": "critical",
@@ -131,7 +131,7 @@
   "output.account.switch.switch_for": "Switch account for '%s':",
   "output.account.switch.current_marker": " (current)",
   "output.account.test.testing": "Testing %s/%s...",
-  "output.account.test.ok": "OK: plan=%s rolling=%s weekly=%s monthly=%s",
+  "output.account.test.ok": "OK: plan=%s rolling left=%s weekly left=%s monthly left=%s",
   "output.account.test.failed": "FAILED: %w",
   "output.account.export.exported": "Account configuration exported to: %s",
   "output.account.import.skipping_invalid": "Skipping invalid entry: name=%q",
@@ -394,5 +394,7 @@
   "error.alias.backup": "failed to write backup %s.tu-bak: %w",
   "error.prompt.read": "failed to read input: %w",
   "error.query.home": "failed to resolve home directory: %w",
-  "error.query.volcengine_entry_not_found": "no provider '%s' in %s"
+  "error.query.volcengine_entry_not_found": "no provider '%s' in %s",
+  "provider.antigravity.note_rolling": "5h %d%% left",
+  "provider.antigravity.note_weekly": "weekly %d%% left"
 }

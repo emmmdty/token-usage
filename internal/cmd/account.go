@@ -599,8 +599,17 @@ func windowPct(w provider.QuotaWindow) string {
 		return "n/a"
 	case "idle":
 		return "idle"
+	case provider.StatusExhausted:
+		return "0%"
 	}
-	return strconv.Itoa(w.Percent) + "%"
+	used := w.Percent
+	if used < 0 {
+		used = 0
+	}
+	if used > 100 {
+		used = 100
+	}
+	return strconv.Itoa(100-used) + "%"
 }
 
 type ExportAccount struct {

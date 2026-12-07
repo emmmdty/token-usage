@@ -16,7 +16,7 @@
 - **供应商 → 账户层级** —— 每个供应商支持多个账户
 - **本地登录检测** —— 自动检测 Claude/Codex/Opencode/Antigravity 的本地登录并提议复用，不改动这些文件本身
 - **自定义供应商实时校验** —— 只有配额查询真正可用的自定义供应商才会被保存
-- **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览
+- **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
 - **模型列表** —— 查看你的套餐内可用模型
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
@@ -138,7 +138,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.8.0` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.8.1` 固定版本）。
 
 ### Go install
 
@@ -251,9 +251,11 @@ token-usage quota volcengine
 token-usage quota -n work
 token-usage quota -n opencode/work
 
-# JSON 输出
+# JSON 输出（percent = 已用，remaining = 剩余）
 token-usage quota --json
 ```
+
+人类可读表格显示**剩余百分比**：进度条越满表示剩余越多，红色空条表示已用尽。
 
 ### 模型
 
@@ -423,8 +425,8 @@ use_master_password: false
 | `providers.*.accounts.*.source` | manual | `manual`（凭据存储）或 `local`（工具自身登录） |
 | `providers.*.accounts.*.opencode_auth` | - | local 账户读取的 opencode auth.json 条目（`opencode-go`、`minimax-cn` 等） |
 | `custom.*.query_type` | 必填 | 内置查询实现 |
-| `color_thresholds.warning` | 50 | 触发警告颜色的配额百分比 |
-| `color_thresholds.danger` | 80 | 触发危险颜色的配额百分比 |
+| `color_thresholds.warning` | 50 | 已用百分比达到该值时，剩余进度条变黄 |
+| `color_thresholds.danger` | 80 | 已用百分比达到该值时，剩余进度条变红 |
 | `max_concurrent_requests` | 5 | 最大并行 API 请求数 |
 | `use_master_password` | false | 加密存储使用自定义主密码 |
 | `language` | - | 显示语言：`zh`（中文）或 `en`（英文） |
