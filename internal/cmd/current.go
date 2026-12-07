@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -33,11 +32,7 @@ The arrow (->) marks the active opencode-go entry; when its key matches a
 token-usage account, the matching provider/account is printed as well.
 Use 'token-usage account switch opencode' to change it.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
-		authPath := filepath.Join(homeDir, ".local", "share", "opencode", "auth.json")
+		authPath := opencodeAuthPath()
 
 		if _, err := os.Stat(authPath); os.IsNotExist(err) {
 			return writeOutput("  " + i18n.T("output.current.no_config") + "\n")
@@ -45,12 +40,12 @@ Use 'token-usage account switch opencode' to change it.`,
 
 		data, err := os.ReadFile(authPath)
 		if err != nil {
-			return fmt.Errorf("failed to read config: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.account.auth_json_read", err))
 		}
 
 		var providers map[string]authProvider
 		if err := json.Unmarshal(data, &providers); err != nil {
-			return fmt.Errorf("failed to parse config: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.account.auth_json_parse", err))
 		}
 
 		configPath, cfgErr := getConfigPath()

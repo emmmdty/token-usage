@@ -29,6 +29,32 @@ func TestLoadOrCreateConfig(t *testing.T) {
 	if _, ok := cfg.Providers["volcengine"]; !ok {
 		t.Error("expected volcengine preset to exist")
 	}
+	if _, ok := cfg.Providers["antigravity"]; !ok {
+		t.Error("expected antigravity preset to exist")
+	}
+}
+
+// The YAML encoder omits empty maps. Reloading such a config must still
+// leave the maps writable, otherwise adding the first custom provider
+// panics with "assignment to entry in nil map".
+func TestLoadConfigInitializesEmptyMaps(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+
+	if _, err := LoadOrCreateConfig(configPath); err != nil {
+		t.Fatalf("failed to create config: %v", err)
+	}
+	cfg, err := LoadOrCreateConfig(configPath)
+	if err != nil {
+		t.Fatalf("failed to reload config: %v", err)
+	}
+	if cfg.Custom == nil {
+		t.Fatal("expected Custom map to be initialized after reload")
+	}
+	if cfg.Providers == nil {
+		t.Fatal("expected Providers map to be initialized after reload")
+	}
+	// The actual operation that used to panic.
+	cfg.Custom["minimax"] = CustomProvider{QueryType: "minimax", Enabled: true, Accounts: map[string]Account{}}
 }
 
 func TestMigrateV2Config(t *testing.T) {
@@ -134,6 +160,13 @@ func TestAccountProfilePersistence(t *testing.T) {
 	volc.Enabled = true
 	volc.Accounts["phone2"] = Account{Source: SourceArkcli, Plan: "coding", Profile: "p2"}
 	cfg.Providers["volcengine"] = volc
+	cfg.Custom["minimax"] = CustomProvider{
+		QueryType: "minimax",
+		Enabled:   true,
+		Accounts: map[string]Account{
+			"main": {Source: SourceLocal, OpencodeAuth: "minimax-cn"},
+		},
+	}
 	if err := SaveConfig(cfg, configPath); err != nil {
 		t.Fatalf("failed to save config: %v", err)
 	}
@@ -145,6 +178,10 @@ func TestAccountProfilePersistence(t *testing.T) {
 	got := loaded.Providers["volcengine"].Accounts["phone2"]
 	if got.Source != SourceArkcli || got.Plan != "coding" || got.Profile != "p2" {
 		t.Errorf("account roundtrip mismatch: %+v", got)
+	}
+	mm := loaded.Custom["minimax"].Accounts["main"]
+	if mm.Source != SourceLocal || mm.OpencodeAuth != "minimax-cn" {
+		t.Errorf("opencode_auth roundtrip mismatch: %+v", mm)
 	}
 }
 
@@ -373,7 +410,7 @@ func TestAllAccountsOrder(t *testing.T) {
 	for _, pa := range got {
 		ids = append(ids, pa.ProviderID+"/"+pa.Account)
 	}
-	want := []string{"claude/local", "codex/local", "opencode/a", "opencode/b", "volcengine/agent-plan", "volcengine/coding-plan", "z-provider/m"}
+	want := []string{"claude/local", "codex/local", "opencode/a", "opencode/b", "opencode/local", "volcengine/agent-plan", "volcengine/coding-plan", "z-provider/m"}
 	if len(ids) != len(want) {
 		t.Fatalf("expected %d accounts, got %d: %v", len(want), len(ids), ids)
 	}

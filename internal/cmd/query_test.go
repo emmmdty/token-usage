@@ -3,6 +3,7 @@ package cmd
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,41 @@ func TestTouchLastVerifiedWarnsOnSaveFailure(t *testing.T) {
 	})
 	if stderr == "" {
 		t.Error("expected a warning when last_verified cannot be persisted")
+	}
+}
+
+func TestOpencodeAuthKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	auth := `{"opencode-go":{"type":"api","key":"sk-opencode-test"},"minimax-cn":{"type":"api","key":"sk-minimax-test"}}`
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(auth), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := opencodeAuthKey("opencode-go")
+	if err != nil || key != "sk-opencode-test" {
+		t.Errorf("opencode-go key = %q, err=%v", key, err)
+	}
+	if _, err := opencodeAuthKey("missing"); err == nil {
+		t.Error("expected an error for a missing auth entry")
+	}
+
+	cfg := config.DefaultTestConfig()
+	cfg.Custom["minimax"] = config.CustomProvider{
+		QueryType: "minimax",
+		Enabled:   true,
+		Accounts: map[string]config.Account{
+			"main": {Source: config.SourceLocal, OpencodeAuth: "minimax-cn"},
+		},
+	}
+	key, err = resolveAccountKey(cfg, "minimax", "main")
+	if err != nil || key != "sk-minimax-test" {
+		t.Errorf("custom local key = %q, err=%v", key, err)
 	}
 }
 

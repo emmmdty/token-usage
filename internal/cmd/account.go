@@ -30,19 +30,21 @@ var accountCmd = &cobra.Command{
 Every account belongs to a provider (e.g. opencode/work, claude/local).
 Accounts with source "manual" keep their API key in the credential store;
 accounts with source "local" are read from the tool's own login files
-(Claude Code, Codex) or from opencode.json (Volcano Engine) at query time.
+(Claude Code, Codex, Antigravity CLI) or from opencode's auth.json /
+opencode.json at query time.
 
 Run 'token-usage account add' to register a new account.`,
 }
 
 var (
-	acctProvider string
-	acctKey      string
-	acctUseLocal bool
-	acctPlan     string
-	acctProfile  string
-	acctLocalRef string
-	acctHome     string
+	acctProvider     string
+	acctKey          string
+	acctUseLocal     bool
+	acctPlan         string
+	acctProfile      string
+	acctLocalRef     string
+	acctHome         string
+	acctOpencodeAuth string
 )
 
 var accountAddCmd = &cobra.Command{
@@ -50,15 +52,18 @@ var accountAddCmd = &cobra.Command{
 	Short: "Add an account to a provider",
 	Long: `Add an account to a provider.
 
-Presets (claude, codex, volcengine) detect local logins and offer to reuse
-them without touching those files. With no arguments this is interactive.
+Presets (opencode, claude, codex, antigravity, volcengine) detect local logins and
+to reuse them without touching those files. With no arguments this is
+interactive.
 
 For volcengine, each arkcli login profile is one Volcano account; bind a
 profile (or provide its API key) per account to track several plans.
 
 Non-interactive examples:
   token-usage account add opencode work --key sk-...
+  token-usage account add opencode local --use-local
   token-usage account add volcengine --plan coding --use-local
+  token-usage account add antigravity --use-local
   token-usage account add volcengine phone2 --profile coding-plan_cn-beijing_personal_2
   token-usage account add my-glm main --key zai-...   # custom provider`,
 	Args: cobra.MaximumNArgs(2),
@@ -91,6 +96,9 @@ Non-interactive examples:
 			for id := range cfg.Providers {
 				known = appendUnique(known, id)
 			}
+			for id := range cfg.Custom {
+				known = appendUnique(known, id)
+			}
 			sort.Strings(known)
 			idx, err := promptSelect(reader, "Provider:", known)
 			if err != nil {
@@ -100,11 +108,14 @@ Non-interactive examples:
 		}
 
 		if _, _, err := cfg.FindProvider(providerID); err != nil {
-			return fmt.Errorf("provider '%s' not found; add it first with 'token-usage provider add'", providerID)
+			return fmt.Errorf("%s", i18n.T("error.account.provider_not_found_add_first", providerID))
 		}
 
+		if acctOpencodeAuth != "" && !isCustom(cfg, providerID) {
+			return errors.New(i18n.T("error.account.opencode_auth_custom_only"))
+		}
 		if isCustom(cfg, providerID) {
-			return addCustomAccount(cfg, cfgPath, reader, providerID, name)
+			return addCustomAccount(cfg, cfgPath, reader, providerID, name, acctOpencodeAuth)
 		}
 		return addPresetProvider(cfg, cfgPath, reader, providerID, addOpts{
 			name:     name,
@@ -134,12 +145,29 @@ func isCustom(cfg *config.Config, id string) bool {
 
 // addCustomAccount stores an additional API key under an existing custom
 // provider, validating it live first.
-func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, providerID, name string) error {
+func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, providerID, name, opencodeAuth string) error {
 	custom := cfg.Custom[providerID]
-	q, _ := provider.LookupKeyQuery(custom.QueryType)
+	q, ok := provider.LookupKeyQuery(custom.QueryType)
+	if !ok {
+		return fmt.Errorf("%s", i18n.T("error.query.unknown_type", custom.QueryType))
+	}
+	if custom.Accounts == nil {
+		custom.Accounts = map[string]config.Account{}
+	}
 
 	apiKey := acctKey
-	if apiKey == "" {
+	source := config.SourceManual
+	if opencodeAuth != "" {
+		if apiKey != "" {
+			return errors.New(i18n.T("error.account.key_and_opencode_auth"))
+		}
+		key, err := opencodeAuthKey(opencodeAuth)
+		if err != nil {
+			return err
+		}
+		apiKey = key
+		source = config.SourceLocal
+	} else if apiKey == "" {
 		secret, err := promptSecret(i18n.T("prompt.api_key"))
 		if err != nil {
 			return err
@@ -171,18 +199,23 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		return errors.New(i18n.T("error.account.not_saved"))
 	}
 
-	if err := auth.StoreAPIKey("token-usage", providerID+"/"+accountName, apiKey); err != nil {
-		return fmt.Errorf("failed to store API key: %w", err)
+	if source == config.SourceManual {
+		if err := auth.StoreAPIKey("token-usage", providerID+"/"+accountName, apiKey); err != nil {
+			return fmt.Errorf("%s", i18n.T("error.account.key_store_failed", err))
+		}
 	}
 	custom.Accounts[accountName] = config.Account{
-		Source:       config.SourceManual,
+		Source:       source,
 		KeyID:        auth.ExtractKeyID(apiKey),
+		OpencodeAuth: opencodeAuth,
 		CreatedAt:    timeNow(),
 		LastVerified: timeNow(),
 	}
 	cfg.Custom[providerID] = custom
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
-		_ = auth.DeleteAPIKey("token-usage", providerID+"/"+accountName)
+		if source == config.SourceManual {
+			_ = auth.DeleteAPIKey("token-usage", providerID+"/"+accountName)
+		}
 		return err
 	}
 	fmt.Printf("%s", i18n.T("output.account.add.added", accountName, providerID))
@@ -197,7 +230,7 @@ var accountListCmd = &cobra.Command{
 
 Each line shows provider/account, credential source, masked key id (manual
 accounts only), verification status, and the last verified time. The arrow
-(->) marks the provider's current account. Filter with --provider.`,
+(->) marks the provider's default account. Filter with --provider.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
 		if err != nil {
@@ -287,10 +320,14 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			if acc.ArkcliHome != "" {
 				home = "  arkcli-home: " + acc.ArkcliHome
 			}
+			authRef := ""
+			if acc.OpencodeAuth != "" {
+				authRef = "  opencode-auth: " + acc.OpencodeAuth
+			}
 			padded := pa.ProviderID + "/" + pa.Account
 			padded += strings.Repeat(" ", nameWidth-runewidth.StringWidth(padded))
-			fmt.Fprintf(&out, "  %s%s  Source: %-5s %s  Status: %-10s  Last verified: %s%s%s\n",
-				marker, padded, acc.Source, keyID, status, lastVerified, profile, home)
+			fmt.Fprintf(&out, "  %s%s  Source: %-5s %s  Status: %-10s  Last verified: %s%s%s%s\n",
+				marker, padded, acc.Source, keyID, status, lastVerified, profile, home, authRef)
 		}
 		out.WriteString("\n")
 	}
@@ -397,8 +434,8 @@ func resolveProviderAccount(cfg *config.Config, args []string) (string, string, 
 var accountSwitchCmd = &cobra.Command{
 	Use:     "switch [provider] [account]",
 	Aliases: []string{"sw"},
-	Short:   "Mark an account as current",
-	Long: `Mark an account as the current one for its provider.
+	Short:   "Set the default account for a provider",
+	Long: `Set the default account for its provider.
 
 Accepted argument forms (interactive picker when omitted):
   token-usage account switch                        # pick provider + account
@@ -408,8 +445,8 @@ Accepted argument forms (interactive picker when omitted):
 
 For the opencode provider this also writes the key into opencode's own
 auth.json (the classic switch), so the change applies to opencode after
-running /connect there. Other providers only record the current marker used
-by 'quota' and 'providers' output.`,
+running /connect there. Other providers only record the default marker used
+by 'provider list' and 'account list'.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
 		if err != nil {
@@ -476,9 +513,9 @@ by 'quota' and 'providers' output.`,
 
 		// opencode extra behavior: sync opencode auth.json.
 		if providerID == "opencode" {
-			apiKey, err := resolveStoredKey(providerID, accountName)
+			apiKey, err := resolveAccountKey(cfg, providerID, accountName)
 			if err != nil {
-				return fmt.Errorf("failed to retrieve API key: %w", err)
+				return fmt.Errorf("%s", i18n.T("error.account.key_retrieve_failed", err))
 			}
 			providers, err := readAuthJSON()
 			if err != nil {
@@ -557,10 +594,13 @@ or unique bare account name).`,
 }
 
 func windowPct(w provider.QuotaWindow) string {
-	if w.Status == provider.StatusUnknown {
+	switch w.Status {
+	case provider.StatusUnknown, provider.StatusNone:
 		return "n/a"
+	case "idle":
+		return "idle"
 	}
-	return strconv.Itoa(w.Percent)
+	return strconv.Itoa(w.Percent) + "%"
 }
 
 type ExportAccount struct {
@@ -611,12 +651,12 @@ API keys are never written. Use with --output to write to a file.`,
 			})
 		}
 		if len(exportData.Accounts) == 0 {
-			return fmt.Errorf("no accounts configured")
+			return fmt.Errorf("%s", i18n.T("error.account.export_no_accounts"))
 		}
 
 		jsonData, err := json.MarshalIndent(exportData, "", "  ")
 		if err != nil {
-			return fmt.Errorf("failed to serialize JSON: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.account.export_serialize", err))
 		}
 		if outputFile != "" {
 			if err := os.WriteFile(outputFile, jsonData, 0600); err != nil {
@@ -650,11 +690,11 @@ are skipped with a reason; keys are stored before the config is updated.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		data, err := os.ReadFile(args[0])
 		if err != nil {
-			return fmt.Errorf("failed to read file: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.account.import_read", err))
 		}
 		var importData ImportData
 		if err := json.Unmarshal(data, &importData); err != nil {
-			return fmt.Errorf("failed to parse JSON: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.account.import_parse", err))
 		}
 		if len(importData.Accounts) == 0 {
 			return errors.New(i18n.T("error.account.import_no_accounts"))
@@ -833,6 +873,7 @@ func init() {
 	accountAddCmd.Flags().StringVar(&acctProfile, "profile", "", "volcengine arkcli profile (multi-account)")
 	accountAddCmd.Flags().StringVar(&acctLocalRef, "opencode-provider", "", "volcengine: opencode.json provider entry to read the key from (multi-account)")
 	accountAddCmd.Flags().StringVar(&acctHome, "arkcli-home", "", "volcengine: alternate arkcli HOME directory holding a separate login (multi-account)")
+	accountAddCmd.Flags().StringVar(&acctOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
 	accountListCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "filter by provider")
 
 	accountCmd.AddCommand(accountAddCmd)

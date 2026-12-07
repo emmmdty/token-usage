@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -31,8 +32,12 @@ func TestMinimaxQueryClampsPercent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("minimaxQuery failed: %v", err)
 			}
-			if usage.Rolling.Status != "ok" {
-				t.Fatalf("expected rolling window status ok, got %q", usage.Rolling.Status)
+			wantStatus := "ok"
+			if tt.wantUsedPct >= 100 {
+				wantStatus = StatusExhausted
+			}
+			if usage.Rolling.Status != wantStatus {
+				t.Fatalf("rolling status = %q, want %q", usage.Rolling.Status, wantStatus)
 			}
 			if usage.Rolling.Percent != tt.wantUsedPct {
 				t.Errorf("used percent = %d, want %d", usage.Rolling.Percent, tt.wantUsedPct)
@@ -54,6 +59,132 @@ func TestMinimaxQueryClampsPercentFromTotals(t *testing.T) {
 	}
 	if usage.Rolling.Percent != 0 {
 		t.Errorf("used percent = %d, want 0 (remaining above total must not produce a negative percent)", usage.Rolling.Percent)
+	}
+}
+
+// The current M Plan response carries server-computed remaining
+// percentages and separate "general"/"video" buckets. Only "general" is the
+// text/coding quota; video must not drive the headline windows.
+func TestMinimaxQueryCurrentTokenPlanShape(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		fmt.Fprint(w, `{
+			"base_resp":{"status_code":0,"status_msg":"success"},
+			"model_remains":[
+				{"model_name":"video","current_interval_remaining_percent":100,
+				 "current_weekly_remaining_percent":100,
+				 "current_interval_status":3,"current_weekly_status":3},
+				{"model_name":"general",
+				 "start_time":1788516000000,"end_time":1788534000000,
+				 "current_interval_remaining_percent":38,"current_interval_status":1,
+				 "weekly_start_time":1788134400000,"weekly_end_time":1788739200000,
+				 "current_weekly_remaining_percent":69,"current_weekly_status":1}
+			]
+		}`)
+	}))
+	defer srv.Close()
+
+	usage, err := minimaxQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("minimaxQuery failed: %v", err)
+	}
+	if gotPath != "/v1/token_plan/remains" {
+		t.Errorf("queried %q, want /v1/token_plan/remains", gotPath)
+	}
+	if usage.Rolling.Status != "ok" || usage.Rolling.Percent != 62 {
+		t.Errorf("rolling = %+v, want ok/62 (general, not video)", usage.Rolling)
+	}
+	if usage.Weekly.Status != "ok" || usage.Weekly.Percent != 31 {
+		t.Errorf("weekly = %+v, want ok/31", usage.Weekly)
+	}
+	if usage.Rolling.ResetAt.IsZero() || usage.Weekly.ResetAt.IsZero() {
+		t.Error("expected reset times from end_time/weekly_end_time (epoch ms)")
+	}
+}
+
+// Older Token Plan / Coding Plan accounts only have the legacy endpoint;
+// a 404 from the current endpoint must fall back instead of failing.
+func TestMinimaxQueryFallsBackToLegacyEndpoint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/token_plan/remains" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"base_resp":{"status_code":0},"model_remains":[{"model_name":"m","remaining_percent":25}]}`)
+	}))
+	defer srv.Close()
+
+	usage, err := minimaxQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("minimaxQuery failed: %v", err)
+	}
+	if usage.Rolling.Percent != 75 {
+		t.Errorf("rolling percent = %d, want 75", usage.Rolling.Percent)
+	}
+}
+
+// Status 3 means the bucket does not apply (e.g. no 5-hour window on the
+// Scale tier); it must render as "none", not a healthy 0% used.
+func TestMinimaxQueryNoFiveHourWindow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"base_resp":{"status_code":0},"model_remains":[{
+			"model_name":"general",
+			"current_interval_remaining_percent":100,"current_interval_status":3,
+			"current_weekly_remaining_percent":80,"current_weekly_status":1
+		}]}`)
+	}))
+	defer srv.Close()
+
+	usage, err := minimaxQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("minimaxQuery failed: %v", err)
+	}
+	if usage.Rolling.Status != "none" {
+		t.Errorf("rolling = %+v, want none", usage.Rolling)
+	}
+	if usage.Weekly.Status != "ok" || usage.Weekly.Percent != 20 {
+		t.Errorf("weekly = %+v, want ok/20", usage.Weekly)
+	}
+}
+
+// Some accounts report used percentages as strings ("19%") instead of a
+// remaining percentage. Both forms must produce the same used percent.
+func TestMinimaxQueryUsedPercentString(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"base_resp":{"status_code":0},"model_remains":[{
+			"model_name":"general",
+			"current_interval_used_percent":"19%",
+			"current_weekly_used_percent":29
+		}]}`)
+	}))
+	defer srv.Close()
+
+	usage, err := minimaxQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("minimaxQuery failed: %v", err)
+	}
+	if usage.Rolling.Percent != 19 {
+		t.Errorf("rolling percent = %d, want 19", usage.Rolling.Percent)
+	}
+	if usage.Weekly.Percent != 29 {
+		t.Errorf("weekly percent = %d, want 29", usage.Weekly.Percent)
+	}
+}
+
+// MiniMax reports key/plan errors inside a 200 response.
+func TestMinimaxQueryBaseRespError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"base_resp":{"status_code":2062,"status_msg":"no active token plan subscription"},"model_remains":[]}`)
+	}))
+	defer srv.Close()
+
+	_, err := minimaxQuery("test-key", srv.URL)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "no active token plan subscription") {
+		t.Errorf("error should include MiniMax's status message, got %q", err.Error())
 	}
 }
 

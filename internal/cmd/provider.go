@@ -25,6 +25,7 @@ var presetMenuItems = []presetMenu{
 	{"opencode", "opencode-go      OpenCode Go"},
 	{"claude", "claude           Claude (uses local Claude Code login by default)"},
 	{"codex", "codex            Codex (uses local Codex login by default)"},
+	{"antigravity", "antigravity      Antigravity (Gemini via the official agy CLI)"},
 	{"volcengine", "volcengine       Volcano Engine (Coding Plan)"},
 	{"custom", "custom           Custom provider (name + base URL + API key)"},
 }
@@ -35,11 +36,11 @@ var providerCmd = &cobra.Command{
 	Short:   "Manage providers",
 	Long: `Manage providers and their account lists.
 
-Built-in presets (opencode, claude, codex, volcengine) ship enabled with a
-local account where applicable. Custom providers wrap one of the built-in
-query implementations (zai-glm, kimi, minimax, deepseek, openai-compatible)
-with your own base URL and API key, and are only saved after a live quota
-query succeeds.
+Built-in presets (opencode, claude, codex, antigravity, volcengine) ship
+enabled with an empty or local account where applicable. Custom providers
+wrap one of the built-in query implementations (zai-glm, kimi, minimax,
+deepseek, openai-compatible) with your own base URL and API key, and are
+only saved after a live quota query succeeds.
 
 Run 'token-usage provider add' to register a new provider.`,
 }
@@ -51,8 +52,8 @@ var providerListCmd = &cobra.Command{
 	Long: `List configured providers with account counts and status.
 
 Shows, for every preset and custom provider: display name, enabled state,
-number of accounts, the current account marker (->), and per-account
-details (credential source, masked key id, plan).`,
+number of accounts, the default account name, and per-account details
+(credential source, masked key id, plan).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
 		if err != nil {
@@ -101,16 +102,16 @@ func renderProviderList(cfg *config.Config) string {
 			queryTyp = " (" + c.QueryType + ")"
 		}
 		display = displayName(id, planOf(accounts, defAcc), customPtr(cfg, id))
+		if c, ok := cfg.Custom[id]; ok && strings.EqualFold(c.QueryType, display) {
+			// "MiniMax (minimax)" is noise; the id already carries it.
+			queryTyp = ""
+		}
 
 		state := i18n.T("output.provider.list.disabled")
 		if enabled {
 			state = i18n.T("output.provider.list.enabled")
 		}
-		marker := "  "
-		if defAcc != "" {
-			marker = "-> "
-		}
-		fmt.Fprintf(&b, "  %s%-14s %-22s %-9s %s", marker, id, display+queryTyp, state, i18n.T("output.provider.list.accounts", len(accounts)))
+		fmt.Fprintf(&b, "  %-14s %-22s %-9s %s", id, display+queryTyp, state, i18n.T("output.provider.list.accounts", len(accounts)))
 		if defAcc != "" {
 			fmt.Fprintf(&b, "  "+i18n.T("output.provider.list.default"), defAcc)
 		}
@@ -127,6 +128,9 @@ func renderProviderList(cfg *config.Config) string {
 			}
 			if acc.Plan != "" {
 				detail += "  plan: " + acc.Plan
+			}
+			if acc.OpencodeAuth != "" {
+				detail += "  opencode-auth: " + acc.OpencodeAuth
 			}
 			fmt.Fprintf(&b, "      %-16s %s\n", name, detail)
 		}
@@ -174,6 +178,7 @@ var (
 	addProfile      string
 	addLocalRef     string
 	addArkcliHome   string
+	addOpencodeAuth string
 )
 
 var providerAddCmd = &cobra.Command{
@@ -181,13 +186,14 @@ var providerAddCmd = &cobra.Command{
 	Short: "Add a provider (preset or custom)",
 	Long: `Add a provider interactively, or non-interactively with flags.
 
-Presets: opencode, claude, codex, volcengine
+Presets: opencode, claude, codex, antigravity, volcengine
 Custom:  provider add custom --name <id> --query-type <zai-glm|kimi|minimax|deepseek|openai-compatible>
          --base-url <url> --key <api-key>
 
-Preset providers detect local logins (Claude Code, Codex, opencode.json) and
-offer to reuse them without modifying those files. The Volcano Engine preset
-reads its API key from ~/.config/opencode/opencode.json automatically.
+Preset providers detect local logins (Claude Code, Codex, opencode.json,
+Antigravity CLI) and offer to reuse them without modifying those files. The
+Volcano Engine preset reads its API key from ~/.config/opencode/opencode.json
+automatically.
 
 Custom providers are validated with a live quota query before being saved:
 if the query fails (bad key, unreachable URL, no quota endpoint) nothing is
@@ -195,6 +201,7 @@ written and the reason is printed.
 
 Examples:
   token-usage provider add                        # interactive menu
+  token-usage provider add antigravity --use-local
   token-usage provider add volcengine --plan coding --use-local
   token-usage provider add custom --name my-glm --query-type zai-glm \
       --base-url https://api.z.ai --key <api-key>`,
@@ -228,8 +235,12 @@ Examples:
 			providerType = presetMenuItems[idx].id
 		}
 
+		if addOpencodeAuth != "" && providerType != "custom" {
+			return errors.New(i18n.T("error.account.opencode_auth_custom_only"))
+		}
+
 		switch providerType {
-		case "opencode", "claude", "codex", "volcengine":
+		case "opencode", "claude", "codex", "antigravity", "volcengine":
 			return addPresetProvider(cfg, cfgPath, reader, providerType, addOpts{
 				name:     addAccountName,
 				apiKey:   addAPIKey,
@@ -241,13 +252,14 @@ Examples:
 			})
 		case "custom":
 			return addCustomProvider(cfg, cfgPath, reader, addOpts{
-				name:      addAccountName,
-				apiKey:    addAPIKey,
-				queryType: addQueryType,
-				baseURL:   addBaseURL,
+				name:         addAccountName,
+				apiKey:       addAPIKey,
+				queryType:    addQueryType,
+				baseURL:      addBaseURL,
+				opencodeAuth: addOpencodeAuth,
 			})
 		default:
-			return fmt.Errorf("unknown provider type '%s' (presets: opencode, claude, codex, volcengine; or 'custom')", providerType)
+			return fmt.Errorf("%s", i18n.T("error.provider.unknown_type", providerType))
 		}
 	},
 }
@@ -255,15 +267,16 @@ Examples:
 // addOpts carries the non-interactive flags shared by `provider add` and
 // `account add`. Empty values trigger interactive prompts.
 type addOpts struct {
-	name      string
-	apiKey    string
-	useLocal  bool
-	plan      string
-	queryType string
-	baseURL   string
-	profile   string // volcengine: arkcli profile (multi-account)
-	localRef  string // volcengine: opencode.json provider entry (multi-account)
-	home      string // volcengine: alternate arkcli HOME with its own login
+	name         string
+	apiKey       string
+	useLocal     bool
+	plan         string
+	queryType    string
+	baseURL      string
+	profile      string // volcengine: arkcli profile (multi-account)
+	localRef     string // volcengine: opencode.json provider entry (multi-account)
+	home         string // volcengine: alternate arkcli HOME with its own login
+	opencodeAuth string // custom/local: read the key from opencode auth.json
 }
 
 // arkcliProfileOptions renders one picker line per arkcli profile:
@@ -307,13 +320,26 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 			plan = opts2[idx]
 		}
 		if plan != provider.PlanCoding && plan != provider.PlanAgent {
-			return fmt.Errorf("plan must be 'coding' or 'agent'")
+			return fmt.Errorf("%s", i18n.T("error.provider.plan_invalid"))
 		}
 	}
 
 	// Local detection.
 	localDesc := detectLocalAccount(cfg, providerType)
 	useLocal := opts.useLocal
+	if providerType == "antigravity" {
+		// Antigravity is CLI-only: there is no API key to paste, and the
+		// login lives inside agy. Validate the live query before writing
+		// the account so a signed-out CLI never reaches the config.
+		if localDesc == "" {
+			return fmt.Errorf("%s", i18n.T("provider.antigravity.cli_required"))
+		}
+		useLocal = true
+		fmt.Println("  " + i18n.T("output.provider.add.validating_query"))
+		if _, err := provider.NewAntigravityProvider().GetUsage(); err != nil {
+			return fmt.Errorf("%s", i18n.T("error.antigravity.login_failed", err))
+		}
+	}
 	if localDesc != "" && !useLocal && opts.apiKey == "" {
 		yes, err := promptYesNo(reader, fmt.Sprintf("  Detected local account (%s). Use it?", localDesc), true)
 		if err != nil {
@@ -359,6 +385,13 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 			accountName = "local"
 		}
 		acc = config.Account{Source: config.SourceLocal, Plan: plan, CreatedAt: timeNow()}
+		if providerType == "opencode" {
+			// Pin the auth.json entry and keep the key tail for display.
+			if key, keyErr := opencodeAuthKey("opencode-go"); keyErr == nil {
+				acc.OpencodeAuth = "opencode-go"
+				acc.KeyID = auth.ExtractKeyID(key)
+			}
+		}
 		ensureProviderEnabled(cfg, providerType, true)
 	case providerType == "volcengine" && profile != "":
 		// Profile-only account: the arkcli login IS the credential, no API
@@ -413,12 +446,12 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 
 		// Validate now so broken keys never reach the config.
 		fmt.Println("  " + i18n.T("output.provider.add.validating_key"))
-		if err := validateProviderKey(providerType, plan, apiKey); err != nil {
+		if err := validateProviderKey(providerType, plan, apiKey, p.Endpoint); err != nil {
 			return fmt.Errorf("%s", i18n.T("error.account.key_validation_failed", err))
 		}
 
 		if err := auth.StoreAPIKey("token-usage", providerType+"/"+accountName, apiKey); err != nil {
-			return fmt.Errorf("failed to store API key: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.account.key_store_failed", err))
 		}
 		acc = config.Account{
 			Source:    config.SourceManual,
@@ -610,7 +643,7 @@ func deriveVolcengineAccountName(opencodeID string) string {
 func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader, opts addOpts) error {
 	name := opts.name
 	if name == "" {
-		v, err := promptInput(reader, i18n.T("prompt.base_url"))
+		v, err := promptInput(reader, i18n.T("prompt.provider_name"))
 		if err != nil {
 			return err
 		}
@@ -651,7 +684,18 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	baseURL = strings.TrimSuffix(baseURL, "/")
 
 	apiKey := opts.apiKey
-	if apiKey == "" {
+	source := config.SourceManual
+	if opts.opencodeAuth != "" {
+		if apiKey != "" {
+			return errors.New(i18n.T("error.account.key_and_opencode_auth"))
+		}
+		key, keyErr := opencodeAuthKey(opts.opencodeAuth)
+		if keyErr != nil {
+			return keyErr
+		}
+		apiKey = key
+		source = config.SourceLocal
+	} else if apiKey == "" {
 		v, err := promptSecret(i18n.T("prompt.api_key"))
 		if err != nil {
 			return err
@@ -673,9 +717,6 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	}
 
 	accName := "main"
-	if opts.name != "" && opts.name != name {
-		accName = opts.name
-	}
 
 	cfg.Custom[name] = config.CustomProvider{
 		QueryType:      queryType,
@@ -685,19 +726,24 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		DefaultAccount: accName,
 		Accounts: map[string]config.Account{
 			accName: {
-				Source:       config.SourceManual,
+				Source:       source,
 				KeyID:        auth.ExtractKeyID(apiKey),
+				OpencodeAuth: opts.opencodeAuth,
 				CreatedAt:    timeNow(),
 				LastVerified: timeNow(),
 			},
 		},
 	}
-	if err := auth.StoreAPIKey("token-usage", name+"/"+accName, apiKey); err != nil {
-		delete(cfg.Custom, name)
-		return fmt.Errorf("failed to store API key: %w", err)
+	if source == config.SourceManual {
+		if err := auth.StoreAPIKey("token-usage", name+"/"+accName, apiKey); err != nil {
+			delete(cfg.Custom, name)
+			return fmt.Errorf("%s", i18n.T("error.account.key_store_failed", err))
+		}
 	}
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
-		_ = auth.DeleteAPIKey("token-usage", name+"/"+accName)
+		if source == config.SourceManual {
+			_ = auth.DeleteAPIKey("token-usage", name+"/"+accName)
+		}
 		delete(cfg.Custom, name)
 		return err
 	}
@@ -714,6 +760,10 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 func detectLocalAccount(cfg *config.Config, providerType string) string {
 	home, _ := os.UserHomeDir()
 	switch providerType {
+	case "opencode":
+		if key, err := opencodeAuthKey("opencode-go"); err == nil && key != "" {
+			return "OpenCode login at " + opencodeAuthPath()
+		}
 	case "claude":
 		p := cfg.Providers["claude"]
 		path := p.CredentialPath(providerType, home)
@@ -725,6 +775,13 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 		path := p.CredentialPath(providerType, home)
 		if fileExists(path) {
 			return "Codex login at " + path
+		}
+	case "antigravity":
+		if provider.AntigravityAvailable() {
+			if path := provider.AntigravityTokenPath(); fileExists(path) {
+				return "Antigravity CLI login at " + path
+			}
+			return "Antigravity CLI (agy)"
 		}
 	case "volcengine":
 		p := cfg.Providers["volcengine"]
@@ -844,7 +901,7 @@ func setProviderEnabled(id string, enabled bool) error {
 }
 
 func init() {
-	providerAddCmd.Flags().StringVar(&addProviderType, "type", "", "provider type (opencode|claude|codex|volcengine|custom)")
+	providerAddCmd.Flags().StringVar(&addProviderType, "type", "", "provider type (opencode|claude|codex|antigravity|volcengine|custom)")
 	providerAddCmd.Flags().StringVar(&addAccountName, "name", "", "account/provider name")
 	providerAddCmd.Flags().StringVar(&addQueryType, "query-type", "", "custom query implementation (zai-glm|kimi|minimax|deepseek|openai-compatible)")
 	providerAddCmd.Flags().StringVar(&addBaseURL, "base-url", "", "custom provider base URL")
@@ -854,6 +911,7 @@ func init() {
 	providerAddCmd.Flags().StringVar(&addProfile, "profile", "", "volcengine arkcli profile (multi-account)")
 	providerAddCmd.Flags().StringVar(&addLocalRef, "opencode-provider", "", "volcengine: opencode.json provider entry to read the key from (multi-account)")
 	providerAddCmd.Flags().StringVar(&addArkcliHome, "arkcli-home", "", "volcengine: alternate arkcli HOME directory holding a separate login (multi-account)")
+	providerAddCmd.Flags().StringVar(&addOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
 
 	providerCmd.AddCommand(providerListCmd)
 	providerCmd.AddCommand(providerAddCmd)

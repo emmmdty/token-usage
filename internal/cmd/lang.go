@@ -17,7 +17,7 @@ var langCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
 			current := i18n.GetLanguage()
-			fmt.Printf("Current language: %s\n", current)
+			fmt.Printf(i18n.T("lang.current")+"\n", current)
 			return nil
 		}
 		newLang := args[0]

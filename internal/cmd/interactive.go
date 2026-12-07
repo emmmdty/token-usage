@@ -16,7 +16,7 @@ func promptLine(reader *bufio.Reader, prompt string) (string, error) {
 	fmt.Print(prompt)
 	line, err := reader.ReadString('\n')
 	if err != nil {
-		return "", fmt.Errorf("failed to read input: %w", err)
+		return "", fmt.Errorf("%s", i18n.T("error.prompt.read", err))
 	}
 	return strings.TrimSpace(line), nil
 }
@@ -40,7 +40,7 @@ func promptSecret(prompt string) (string, error) {
 	b, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Println()
 	if err != nil {
-		return "", fmt.Errorf("failed to read input: %w", err)
+		return "", fmt.Errorf("%s", i18n.T("error.prompt.read", err))
 	}
 	return strings.TrimSpace(string(b)), nil
 }

@@ -28,7 +28,16 @@ func LookupKeyQuery(queryType string) (KeyQuery, bool) {
 }
 
 var keyQueries = map[string]KeyQuery{
-	"opencode":          opencodeKeyQuery,
+	"opencode": opencodeKeyQuery,
+	// Pasted OAuth access tokens are how extra Claude/Codex accounts are
+	// added without touching the CLI login files. They use the same
+	// providers as the local-source accounts.
+	"claude": func(token, baseURL string) (*Usage, error) {
+		return NewClaudeProviderWithToken(token, baseURL).GetUsage()
+	},
+	"codex": func(token, baseURL string) (*Usage, error) {
+		return NewCodexProviderWithToken(token, baseURL).GetUsage()
+	},
 	"zai-glm":           zaiGLMQuery,
 	"kimi":              kimiQuery,
 	"minimax":           minimaxQuery,
@@ -152,7 +161,11 @@ func clampPercent(p int) int {
 }
 
 func rawToPercent(raw json.RawMessage) (int, bool) {
-	s := strings.Trim(string(raw), `"`)
+	s := strings.TrimSpace(strings.Trim(string(raw), `"`))
+	s = strings.TrimSuffix(s, "%")
+	if s == "" || s == "null" {
+		return 0, false
+	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
 		return int(f), true
 	}
@@ -246,40 +259,86 @@ func windowFromDetail(d struct {
 	return w
 }
 
-// --- MiniMax Coding Plan ------------------------------------------------------
-// GET https://api.minimax.io/v1/api/openplatform/coding_plan/remains
+// miniMaxRemain is one model bucket from either the current Token Plan
+// endpoint or the legacy Coding Plan endpoint. Both shapes are represented;
+// the percentage fields are authoritative when present.
+type miniMaxRemain struct {
+	ModelName string `json:"model_name"`
+
+	// Current Token Plan shape. Percentages are 0..100 and already
+	// inverted by the server: "remaining" is what is left.
+	CurrentIntervalRemainingPercent json.RawMessage `json:"current_interval_remaining_percent"`
+	CurrentIntervalUsedPercent      json.RawMessage `json:"current_interval_used_percent"`
+	CurrentIntervalStatus           *int            `json:"current_interval_status"`
+	CurrentIntervalTotalCount       *float64        `json:"current_interval_total_count"`
+	CurrentIntervalUsageCount       *float64        `json:"current_interval_usage_count"`
+	StartTime                       *int64          `json:"start_time"`
+	EndTime                         *int64          `json:"end_time"`
+	RemainsTime                     *int64          `json:"remains_time"`
+
+	CurrentWeeklyRemainingPercent json.RawMessage `json:"current_weekly_remaining_percent"`
+	CurrentWeeklyUsedPercent      json.RawMessage `json:"current_weekly_used_percent"`
+	CurrentWeeklyStatus           *int            `json:"current_weekly_status"`
+	CurrentWeeklyTotalCount       *float64        `json:"current_weekly_total_count"`
+	CurrentWeeklyUsageCount       *float64        `json:"current_weekly_usage_count"`
+	WeeklyStartTime               *int64          `json:"weekly_start_time"`
+	WeeklyEndTime                 *int64          `json:"weekly_end_time"`
+	WeeklyRemainsTime             *int64          `json:"weekly_remains_time"`
+
+	// Legacy Coding Plan shape.
+	Total            *float64 `json:"total"`
+	Remaining        *float64 `json:"remaining"`
+	RemainingPercent *float64 `json:"remaining_percent"`
+	Status           *int     `json:"status"`
+}
+
+type miniMaxResp struct {
+	BaseResp struct {
+		StatusCode *int   `json:"status_code"`
+		StatusMsg  string `json:"status_msg"`
+	} `json:"base_resp"`
+	ModelRemains          []miniMaxRemain `json:"model_remains"`
+	CurrentSubscribeTitle string          `json:"current_subscribe_title"`
+	PlanName              string          `json:"plan_name"`
+}
+
+// --- MiniMax M Plan / Token Plan ---------------------------------------------
+// GET https://api.minimax.io/v1/token_plan/remains
 // (CN host: api.minimaxi.com — override via base URL)
-// Bearer. Response: {"base_resp":{"status_code":0},
-// "model_remains":[{"model_name":..,"total":..,"remaining":..,
-// "remaining_percent":..,"end_time":..}], "current_subscribe_title":..}
+// Bearer. The current response carries server-computed remaining percentages:
+//
+//	{"base_resp":{"status_code":0,"status_msg":"success"},
+//	 "model_remains":[{"model_name":"general",
+//	   "current_interval_remaining_percent":81,
+//	   "current_weekly_remaining_percent":64,
+//	   "start_time":...,"end_time":...,"weekly_end_time":...}]}
+//
+// Legacy Token Plan subscribers may still be served by the older
+// /v1/api/openplatform/coding_plan/remains endpoint, which reports
+// total/remaining/remaining_percent instead. Both shapes are accepted.
 func minimaxQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
 		base = "https://api.minimax.io"
 	}
 
-	type miniRemain struct {
-		ModelName        string   `json:"model_name"`
-		Total            *float64 `json:"total"`
-		Remaining        *float64 `json:"remaining"`
-		RemainingPercent *float64 `json:"remaining_percent"`
-		Status           *int     `json:"status"`
-		EndTime          *int64   `json:"end_time"`
+	var out miniMaxResp
+	status, err := getJSON(base+"/v1/token_plan/remains", "Bearer "+apiKey, &out)
+	if err != nil && (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) {
+		// Older Token Plan / Coding Plan accounts are only served by the
+		// legacy endpoint.
+		out = miniMaxResp{}
+		_, err = getJSON(base+"/v1/api/openplatform/coding_plan/remains", "Bearer "+apiKey, &out)
 	}
-	type miniResp struct {
-		BaseResp struct {
-			StatusCode *int `json:"status_code"`
-		} `json:"base_resp"`
-		ModelRemains          []miniRemain `json:"model_remains"`
-		CurrentSubscribeTitle string       `json:"current_subscribe_title"`
-	}
-
-	var out miniResp
-	if _, err := getJSON(base+"/v1/api/openplatform/coding_plan/remains", "Bearer "+apiKey, &out); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	if out.BaseResp.StatusCode != nil && *out.BaseResp.StatusCode != 0 {
-		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.minimax.rejected", *out.BaseResp.StatusCode))
+		msg := out.BaseResp.StatusMsg
+		if msg == "" {
+			msg = fmt.Sprintf("status_code %d", *out.BaseResp.StatusCode)
+		}
+		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.minimax.rejected", msg))
 	}
 	if len(out.ModelRemains) == 0 {
 		return nil, errors.New(i18n.T("provider.vendors.minimax.no_entries"))
@@ -287,39 +346,180 @@ func minimaxQuery(apiKey, baseURL string) (*Usage, error) {
 
 	usage := &Usage{
 		Provider: "minimax",
-		PlanType: "coding-plan",
+		PlanType: "M Plan",
 		Rolling:  QuotaWindow{Status: StatusUnknown},
 		Weekly:   QuotaWindow{Status: StatusUnknown},
-		Monthly:  QuotaWindow{Status: StatusUnknown},
+		Monthly:  QuotaWindow{Status: StatusNone},
 	}
-	if out.CurrentSubscribeTitle != "" {
-		usage.PlanType = "coding-plan (" + out.CurrentSubscribeTitle + ")"
+	title := out.CurrentSubscribeTitle
+	if title == "" {
+		title = out.PlanName
+	}
+	if title != "" {
+		usage.PlanType = "M Plan (" + title + ")"
 	}
 
-	// Multiple model buckets: the tightest one drives the headline percent;
-	// every bucket lands in RawData for the JSON view.
-	worst := 0
-	for _, m := range out.ModelRemains {
-		pct := 0
-		switch {
-		case m.RemainingPercent != nil:
-			pct = clampPercent(100 - int(*m.RemainingPercent))
-		case m.Total != nil && *m.Total > 0 && m.Remaining != nil:
-			pct = clampPercent(int((*m.Total - *m.Remaining) / *m.Total * 100))
-		}
-		if pct > worst {
-			worst = pct
-		}
-	}
-	usage.Rolling = QuotaWindow{Status: "ok", Percent: worst}
-	for _, m := range out.ModelRemains {
-		if m.EndTime != nil && *m.EndTime > 0 && usage.Rolling.ResetAt.IsZero() {
-			usage.Rolling.ResetAt = time.Unix(*m.EndTime, 0)
+	// "general" is the text/coding quota. Video/image buckets are separate
+	// pools and must not drive the headline windows.
+	selected := -1
+	for i := range out.ModelRemains {
+		if strings.EqualFold(out.ModelRemains[i].ModelName, "general") {
+			selected = i
 			break
 		}
 	}
+	if selected < 0 {
+		for i := range out.ModelRemains {
+			if !strings.Contains(strings.ToLower(out.ModelRemains[i].ModelName), "video") {
+				selected = i
+				break
+			}
+		}
+	}
+	if selected < 0 {
+		selected = 0
+	}
+
+	usage.Rolling, usage.Weekly = minimaxWindows(&out.ModelRemains[selected])
+	if usage.Rolling.Status == StatusUnknown && usage.Weekly.Status == StatusUnknown {
+		// A response may omit "general" while carrying another usable
+		// bucket; fall back to the first one with real percentages.
+		for i := range out.ModelRemains {
+			if i == selected {
+				continue
+			}
+			r, w := minimaxWindows(&out.ModelRemains[i])
+			if r.Status != StatusUnknown || w.Status != StatusUnknown {
+				usage.Rolling, usage.Weekly = r, w
+				break
+			}
+		}
+	}
+	if usage.Rolling.Status == StatusUnknown && usage.Weekly.Status == StatusUnknown {
+		return nil, errors.New(i18n.T("provider.vendors.minimax.no_windows"))
+	}
+
 	usage.RawData = out.ModelRemains
 	return usage, nil
+}
+
+func minimaxWindows(m *miniMaxRemain) (rolling, weekly QuotaWindow) {
+	rolling = minimaxWindow(
+		m.CurrentIntervalRemainingPercent,
+		m.CurrentIntervalUsedPercent,
+		m.CurrentIntervalTotalCount,
+		m.CurrentIntervalUsageCount,
+		m.CurrentIntervalStatus,
+		minimaxReset(m.EndTime, m.RemainsTime),
+	)
+	weekly = minimaxWindow(
+		m.CurrentWeeklyRemainingPercent,
+		m.CurrentWeeklyUsedPercent,
+		m.CurrentWeeklyTotalCount,
+		m.CurrentWeeklyUsageCount,
+		m.CurrentWeeklyStatus,
+		minimaxReset(m.WeeklyEndTime, m.WeeklyRemainsTime),
+	)
+
+	// Legacy shape: one remaining_percent / total / remaining set applies
+	// to the rolling window.
+	if rolling.Status == StatusUnknown {
+		if m.RemainingPercent != nil {
+			rolling = minimaxWindowFromRemaining(*m.RemainingPercent, m.Status, minimaxReset(m.EndTime, m.RemainsTime))
+		} else if m.Total != nil && *m.Total > 0 && m.Remaining != nil {
+			used := (*m.Total - *m.Remaining) / *m.Total * 100
+			rolling = minimaxWindowFromUsed(used, m.Status, minimaxReset(m.EndTime, m.RemainsTime))
+		}
+	}
+	return rolling, weekly
+}
+
+func minimaxWindow(remainingRaw, usedRaw json.RawMessage, total, usage *float64, status *int, reset time.Time) QuotaWindow {
+	remaining, hasRemaining := rawToPercent(remainingRaw)
+	if hasRemaining {
+		return minimaxWindowFromRemaining(float64(remaining), status, reset)
+	}
+	if used, ok := rawToPercent(usedRaw); ok {
+		return minimaxWindowFromUsed(float64(used), status, reset)
+	}
+	return minimaxWindowFromCounts(total, usage, status, reset)
+}
+
+func minimaxWindowFromRemaining(remaining float64, status *int, reset time.Time) QuotaWindow {
+	w := minimaxStatusWindow(status, remaining, reset)
+	if w.Status == StatusExhausted {
+		w.Percent = 100
+		return w
+	}
+	w.Percent = clampPercent(int((100 - remaining) + 0.5))
+	if w.Percent >= 100 {
+		w.Status = StatusExhausted
+	}
+	return w
+}
+
+func minimaxWindowFromUsed(used float64, status *int, reset time.Time) QuotaWindow {
+	w := minimaxStatusWindow(status, 100-used, reset)
+	if w.Status == StatusExhausted {
+		w.Percent = 100
+		return w
+	}
+	w.Percent = clampPercent(int(used + 0.5))
+	if w.Percent >= 100 {
+		w.Status = StatusExhausted
+	}
+	return w
+}
+
+// minimaxStatusWindow decides the status before a percentage is known.
+// Status 3 means the bucket has no applicable quota (a model outside the
+// plan, or no 5-hour window on the Scale tier), so it must render as "none"
+// rather than a healthy 0% used.
+func minimaxStatusWindow(status *int, remaining float64, reset time.Time) QuotaWindow {
+	w := QuotaWindow{Status: "ok", ResetAt: reset}
+	if status == nil {
+		return w
+	}
+	switch *status {
+	case 0:
+		w.Status = StatusExhausted
+	case 3:
+		if remaining >= 99.5 {
+			w.Status = StatusNone
+		}
+	}
+	return w
+}
+
+func minimaxWindowFromCounts(total, usage *float64, status *int, reset time.Time) QuotaWindow {
+	if total == nil || *total <= 0 || usage == nil {
+		if status != nil && *status == 3 {
+			return QuotaWindow{Status: StatusNone, ResetAt: reset}
+		}
+		return QuotaWindow{Status: StatusUnknown, ResetAt: reset}
+	}
+	// The count fields have changed meaning across MiniMax endpoints
+	// (usage vs. remaining). They are only a last resort when no
+	// percentage is present; current responses always carry percentages.
+	return minimaxWindowFromUsed(*usage / *total * 100, status, reset)
+}
+
+// minimaxReset prefers the absolute window end (epoch seconds or
+// milliseconds, depending on the account/endpoint), falling back to the
+// relative remains_time in milliseconds.
+func minimaxReset(end, remains *int64) time.Time {
+	if end != nil && *end > 0 {
+		switch {
+		case *end > 1_000_000_000_000:
+			return time.UnixMilli(*end)
+		case *end > 1_000_000_000:
+			return time.Unix(*end, 0)
+		}
+	}
+	if remains != nil && *remains > 0 {
+		return time.Now().Add(time.Duration(*remains) * time.Millisecond)
+	}
+	return time.Time{}
 }
 
 // --- DeepSeek (pay-as-you-go balance) ------------------------------------------

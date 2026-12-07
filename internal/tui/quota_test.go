@@ -12,7 +12,7 @@ import (
 func TestFormatQuotaOverviewEmpty(t *testing.T) {
 	results := []AccountResult{}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "")
+	output := FormatQuotaOverview(results, style)
 	if !strings.Contains(output, "No accounts") {
 		t.Errorf("expected 'No accounts' message, got: %s", output)
 	}
@@ -30,7 +30,7 @@ func TestFormatQuotaOverviewSingleAccount(t *testing.T) {
 		},
 	}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "")
+	output := FormatQuotaOverview(results, style)
 	if !strings.Contains(output, "work") {
 		t.Errorf("expected 'work' in output, got: %s", output)
 	}
@@ -42,7 +42,8 @@ func TestFormatQuotaOverviewSingleAccount(t *testing.T) {
 	}
 }
 
-func TestFormatQuotaOverviewCurrentAccount(t *testing.T) {
+// Subscriptions are peers: the overview must not invent an "active" one.
+func TestFormatQuotaOverviewNoActiveMarker(t *testing.T) {
 	results := []AccountResult{
 		{Name: "work", Usage: &models.Usage{
 			Rolling: models.QuotaWindow{Status: "ok", Percent: 35, ResetsAt: time.Now().Add(8 * time.Hour)},
@@ -56,12 +57,17 @@ func TestFormatQuotaOverviewCurrentAccount(t *testing.T) {
 		}},
 	}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "work")
-	if !strings.Contains(output, "Active:") {
-		t.Errorf("expected 'Active:' marker, got: %s", output)
+	output := FormatQuotaOverview(results, style)
+	if strings.Contains(output, "Active:") || strings.Contains(output, "当前：") {
+		t.Errorf("overview should not show an active account: %s", output)
 	}
-	if !strings.Contains(output, "work") {
-		t.Errorf("expected 'work' as active account, got: %s", output)
+	if strings.Contains(output, "→") {
+		t.Errorf("overview should not mark an active row: %s", output)
+	}
+	for _, name := range []string{"work", "personal"} {
+		if !strings.Contains(output, name) {
+			t.Errorf("expected %q in output, got: %s", name, output)
+		}
 	}
 }
 
@@ -75,7 +81,7 @@ func TestFormatQuotaOverviewPartialFailure(t *testing.T) {
 		{Name: "backup", Error: "API error: HTTP 401"},
 	}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "")
+	output := FormatQuotaOverview(results, style)
 	if !strings.Contains(output, "work") {
 		t.Errorf("expected 'work' in output")
 	}
@@ -101,7 +107,7 @@ func TestFormatQuotaOverviewCJK(t *testing.T) {
 		}},
 	}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "")
+	output := FormatQuotaOverview(results, style)
 	if !strings.Contains(output, "生产环境") {
 		t.Errorf("expected '生产环境' in output")
 	}
@@ -240,7 +246,7 @@ func TestFormatQuotaOverviewCompactWidth(t *testing.T) {
 		}},
 	}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "")
+	output := FormatQuotaOverview(results, style)
 	if !strings.Contains(output, "work") {
 		t.Errorf("compact mode should still show account name")
 	}
@@ -293,7 +299,7 @@ func TestQuotaTableColumnAlignment(t *testing.T) {
 		},
 	}
 	style := DefaultQuotaStyle()
-	output := FormatQuotaOverview(results, style, "")
+	output := FormatQuotaOverview(results, style)
 
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	if len(lines) < 4 {

@@ -30,13 +30,19 @@ func resolveLanguage() {
 }
 
 func refreshCmd(cmd *cobra.Command) {
-	// Map command names to i18n key prefixes
-	keyPrefix := "cmd." + cmd.Name()
-	if cmd.Name() == "token-usage" {
-		keyPrefix = "cmd.root"
+	// Map the full command path to its i18n key prefix:
+	//   token-usage provider list -> cmd.provider.list
+	// Using only cmd.Name() would look up "cmd.list" and replace every
+	// subcommand's help with the literal key.
+	keyPrefix := "cmd.root"
+	if cmd != rootCmd {
+		parts := strings.Fields(cmd.CommandPath())
+		if len(parts) > 1 {
+			keyPrefix = "cmd." + strings.Join(parts[1:], ".")
+		}
 	}
-	cmd.Short = i18n.T(keyPrefix + ".short")
-	cmd.Long = i18n.T(keyPrefix + ".long")
+	cmd.Short = translateOrKeep(keyPrefix+".short", cmd.Short)
+	cmd.Long = translateOrKeep(keyPrefix+".long", cmd.Long)
 
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		key := "flag." + f.Name
@@ -58,6 +64,16 @@ func refreshCmd(cmd *cobra.Command) {
 
 // installCustomHelp installs a help function that translates cobra framework
 // labels (Usage:, Available Commands:, etc.) based on current language.
+// translateOrKeep returns the translation when the key exists, otherwise
+// the command's current (hardcoded) text. Commands without a .long entry
+// must not end up displaying the literal key.
+func translateOrKeep(key, current string) string {
+	if v := i18n.T(key); v != key {
+		return v
+	}
+	return current
+}
+
 func installCustomHelp(cmd *cobra.Command) {
 	cmd.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
 		w := cmd.OutOrStdout()

@@ -16,6 +16,18 @@ func TestProviderInterface(t *testing.T) {
 	var _ Provider = (*ClaudeProvider)(nil)
 	var _ Provider = (*CodexProvider)(nil)
 	var _ Provider = (*OpenCodeProvider)(nil)
+	var _ Provider = (*AntigravityProvider)(nil)
+}
+
+// Pasted OAuth tokens are a supported way to add extra Claude/Codex
+// accounts; the query registry must resolve them (previously the account
+// saved but quota silently skipped it).
+func TestKeyQueryRegistryIncludesManualOAuthProviders(t *testing.T) {
+	for _, id := range []string{"opencode", "claude", "codex", "minimax"} {
+		if _, ok := LookupKeyQuery(id); !ok {
+			t.Errorf("missing key query for %q", id)
+		}
+	}
 }
 
 func TestClaudeProvider_GetUsage(t *testing.T) {

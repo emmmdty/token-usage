@@ -138,6 +138,30 @@ func TestLangCmd_Alias(t *testing.T) {
 	}
 }
 
+// Subcommand help must use its full command path key (cmd.provider.list),
+// not just the leaf name (cmd.list). This used to replace every nested
+// command's help with the literal missing-key string.
+func TestRefreshCmdUsesFullCommandPath(t *testing.T) {
+	i18n.SetLanguage("en")
+	defer i18n.SetLanguage("en")
+
+	refreshCmd(providerListCmd)
+	if strings.Contains(providerListCmd.Long, "cmd.list.long") {
+		t.Fatalf("nested help still rendered the literal key: %q", providerListCmd.Long)
+	}
+	if !strings.Contains(providerListCmd.Long, "List configured providers") {
+		t.Errorf("provider list help not translated: %q", providerListCmd.Long)
+	}
+
+	// Commands without a .long translation keep their hardcoded text
+	// instead of showing a missing-key placeholder.
+	before := versionCmd.Long
+	refreshCmd(versionCmd)
+	if versionCmd.Long != before {
+		t.Errorf("version long help changed from %q to %q", before, versionCmd.Long)
+	}
+}
+
 func captureOutput(t *testing.T, fn func()) string {
 	t.Helper()
 	old := os.Stdout

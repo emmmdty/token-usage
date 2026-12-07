@@ -25,12 +25,12 @@ it defaults to the alphabetically first opencode account.`,
 		if len(args) > 0 {
 			accountName = args[0]
 		}
-		apiKey, err := getAPIKeyForCommand(accountName)
+		apiKey, endpoint, err := getAPIKeyForCommand(accountName)
 		if err != nil {
 			return err
 		}
 
-		c := client.NewClient(apiKey, "")
+		c := client.NewClient(apiKey, endpoint)
 		models, err := c.GetModels()
 		if err != nil {
 			return err
@@ -56,23 +56,30 @@ it defaults to the alphabetically first opencode account.`,
 // getAPIKeyForCommand resolves an opencode account key. Accepts either the
 // bare account name or "provider/account"; defaults to the first opencode
 // account.
-func getAPIKeyForCommand(accountName string) (string, error) {
+func getAPIKeyForCommand(accountName string) (key, endpoint string, err error) {
 	configPath, err := getConfigPath()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	cfg, err := config.LoadOrCreateConfig(configPath)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	configureAuthFromConfig(cfg)
 
+	endpoint = cfg.Providers["opencode"].Endpoint
 	if accountName != "" {
 		if idx := strings.Index(accountName, "/"); idx >= 0 {
-			return resolveStoredKey(accountName[:idx], accountName[idx+1:])
+			providerID, acct := accountName[:idx], accountName[idx+1:]
+			if providerID != "opencode" {
+				return "", "", fmt.Errorf("%s", i18n.T("error.models.opencode_only", providerID))
+			}
+			key, err = resolveAccountKey(cfg, providerID, acct)
+			return key, endpoint, err
 		}
-		return resolveStoredKey("opencode", accountName)
+		key, err = resolveAccountKey(cfg, "opencode", accountName)
+		return key, endpoint, err
 	}
 
 	var names []string
@@ -82,11 +89,40 @@ func getAPIKeyForCommand(accountName string) (string, error) {
 		}
 	}
 	if len(names) == 0 {
-		return "", errors.New(i18n.T("error.account.no_opencode_accounts"))
+		return "", "", errors.New(i18n.T("error.account.no_opencode_accounts"))
 	}
 	sort.Strings(names)
 
-	return resolveStoredKey("opencode", names[0])
+	key, err = resolveAccountKey(cfg, "opencode", names[0])
+	return key, endpoint, err
+}
+
+// resolveAccountKey returns the plain API key for a provider/account,
+// following the same local-vs-manual rules as quota queries.
+func resolveAccountKey(cfg *config.Config, providerID, account string) (string, error) {
+	if c, ok := cfg.Custom[providerID]; ok {
+		acc := c.Accounts[account]
+		if acc.Source == config.SourceLocal && acc.OpencodeAuth != "" {
+			return opencodeAuthKey(acc.OpencodeAuth)
+		}
+		return resolveStoredKey(providerID, account)
+	}
+	p, ok := cfg.Providers[providerID]
+	if !ok {
+		return "", fmt.Errorf("%s", i18n.T("error.provider.not_found", providerID))
+	}
+	acc := p.Accounts[account]
+	if acc.Source == config.SourceLocal {
+		if providerID != "opencode" {
+			return "", fmt.Errorf("%s", i18n.T("error.models.no_plain_key", providerID))
+		}
+		id := acc.OpencodeAuth
+		if id == "" {
+			id = "opencode-go"
+		}
+		return opencodeAuthKey(id)
+	}
+	return resolveStoredKey(providerID, account)
 }
 
 func init() {

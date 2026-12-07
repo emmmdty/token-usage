@@ -94,7 +94,7 @@ func (p *OpenCodeProvider) GetUsage() (*Usage, error) {
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+		return nil, fmt.Errorf("%s", i18n.T("provider.opencode.decode_response", err))
 	}
 
 	usage := &Usage{

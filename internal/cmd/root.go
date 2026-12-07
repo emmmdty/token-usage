@@ -40,9 +40,9 @@ var rootCmd = &cobra.Command{
 	Short:   "Multi-provider AI coding tool usage monitor",
 	Long: `Token Usage — monitor quota usage across AI coding providers.
 
-Supported providers: OpenCode Go, Claude, Codex, Volcano Engine (Coding/Agent
-Plan), and user-defined custom providers (Z.ai GLM, Kimi, MiniMax, DeepSeek,
-openai-compatible).`,
+Supported providers: OpenCode Go, Claude, Codex, Antigravity (Google AI Pro),
+Volcano Engine (Coding/Agent Plan), and user-defined custom providers
+(Z.ai GLM, Kimi, MiniMax M Plan, DeepSeek, openai-compatible).`,
 	Version: version.Version,
 	Args:    cobra.MaximumNArgs(1),
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {

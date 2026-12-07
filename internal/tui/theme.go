@@ -52,7 +52,6 @@ type Theme struct {
 	Bold      lipgloss.Style
 	Error     lipgloss.Style
 	Account   lipgloss.Style
-	Active    lipgloss.Style
 	BarFilled lipgloss.Style
 	BarEmpty  lipgloss.Style
 }
@@ -72,7 +71,6 @@ func NewTheme() Theme {
 			Bold:      lipgloss.NewStyle().Bold(true),
 			Error:     lipgloss.NewStyle().Bold(true),
 			Account:   lipgloss.NewStyle(),
-			Active:    lipgloss.NewStyle().Bold(true),
 			BarFilled: lipgloss.NewStyle(),
 			BarEmpty:  lipgloss.NewStyle(),
 		}
@@ -91,7 +89,6 @@ func NewTheme() Theme {
 		Bold:      lipgloss.NewStyle().Bold(true),
 		Error:     lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true),
 		Account:   lipgloss.NewStyle().Foreground(lipgloss.Color("252")),
-		Active:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("62")),
 		BarFilled: lipgloss.NewStyle().Foreground(lipgloss.Color("62")),
 		BarEmpty:  lipgloss.NewStyle().Foreground(lipgloss.Color("240")),
 	}

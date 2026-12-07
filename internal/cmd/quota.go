@@ -24,7 +24,6 @@ type accountResult struct {
 	PlanType        string        `json:"plan_type,omitempty"`
 	Usage           *models.Usage `json:"quota,omitempty"`
 	Error           string        `json:"error,omitempty"`
-	IsCurrent       bool          `json:"is_current,omitempty"`
 }
 
 type quotaResponse struct {
@@ -96,7 +95,6 @@ func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, js
 			ProviderDisplay: r.Target.Display,
 			Account:         r.Target.Account,
 			Name:            r.Target.Name,
-			IsCurrent:       r.Target.IsCurrent,
 		}
 		if r.Err != nil {
 			ar.Error = r.Err.Error()
@@ -179,7 +177,7 @@ func printQuotaTable(results []accountResult, cfg *config.Config) error {
 		style.DangerThreshold = 80
 	}
 
-	output := tui.FormatQuotaOverview(toTuiResults(results), style, "")
+	output := tui.FormatQuotaOverview(toTuiResults(results), style)
 	return writeOutput(output)
 }
 
@@ -200,7 +198,6 @@ func toTuiResults(results []accountResult) []tui.AccountResult {
 			Usage:           r.Usage,
 			Error:           r.Error,
 			Note:            note,
-			IsCurrent:       r.IsCurrent,
 		}
 	}
 	return tuiResults

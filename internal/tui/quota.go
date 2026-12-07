@@ -27,7 +27,6 @@ type AccountResult struct {
 	Usage        *models.Usage
 	Error        string
 	Note         string
-	IsCurrent    bool
 }
 
 // providerCell returns what the provider column shows: the code when the
@@ -54,18 +53,12 @@ func DefaultQuotaStyle() QuotaStyle {
 	}
 }
 
-func FormatQuotaOverview(results []AccountResult, style QuotaStyle, currentAccount string) string {
+func FormatQuotaOverview(results []AccountResult, style QuotaStyle) string {
 	theme := NewTheme()
 	width := GetTerminalWidth()
 
 	if len(results) == 0 {
 		return theme.Muted.Render("  " + i18n.T("tui.empty") + "\n")
-	}
-
-	for i := range results {
-		if results[i].Name == currentAccount {
-			results[i].IsCurrent = true
-		}
 	}
 
 	if width < 60 {
@@ -85,9 +78,9 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 		usable = 40
 	}
 
-	// Row anatomy: indent(2) marker(2) code(codeW) gap(2) account(acctW)
+	// Row anatomy: indent(2) code(codeW) gap(2) account(acctW)
 	// gap(2) col gap(2) col gap(2) col.
-	fixedTotal := 2 + 2 + codeW + 2 + acctW + 2 + 2 + 2
+	fixedTotal := 2 + codeW + 2 + acctW + 2 + 2 + 2
 	availCols := usable - fixedTotal
 	if availCols < 0 {
 		availCols = 0
@@ -109,7 +102,6 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 	// 表头与内容对齐：所有列标签与数据列同宽且左对齐；提供商列表头
 	// 留空（宽度只由缩写码决定），缩写的含义由表格下方的图例解释。
 	header := "  " +
-		theme.Header.Render("  ") +
 		strings.Repeat(" ", codeW) +
 		"  " +
 		lipgloss.PlaceHorizontal(acctW, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.account"))) +
@@ -121,7 +113,7 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.monthly"))) +
 		"\n"
 	b.WriteString(header)
-	sepLen := 4 + codeW + 2 + acctW + 2 + 3*colWidth + 4
+	sepLen := 2 + codeW + 2 + acctW + 2 + 3*colWidth + 2
 	if sepLen > usable {
 		sepLen = usable
 	}
@@ -144,13 +136,6 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 	summary := computeSummary(results, style)
 	b.WriteString("  " + theme.Muted.Render(summary) + "\n")
 
-	for _, r := range results {
-		if r.IsCurrent {
-			b.WriteString("  " + theme.Muted.Render(i18n.T("tui.active")) + theme.Active.Render(providerCell(r)) + "\n")
-			break
-		}
-	}
-
 	best := findBestAccount(results)
 	if best != "" {
 		b.WriteString("  " + theme.Muted.Render(i18n.T("tui.best_available")) + theme.Success.Render(best) + "\n")
@@ -163,8 +148,7 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 
 	b.WriteString("\n  " + theme.Success.Render("●") + theme.Muted.Render(" "+i18n.T("tui.legend.healthy")+"  ") +
 		theme.Warning.Render("▲") + theme.Muted.Render(" "+i18n.T("tui.legend.warning")+"  ") +
-		theme.Danger.Render("●") + theme.Muted.Render(" "+i18n.T("tui.legend.critical")+"  ") +
-		theme.Active.Render("→") + theme.Muted.Render(" "+i18n.T("tui.legend.active")) + "\n")
+		theme.Danger.Render("●") + theme.Muted.Render(" "+i18n.T("tui.legend.critical")) + "\n")
 
 	return b.String()
 }
@@ -243,18 +227,10 @@ func formatCompact(results []AccountResult, style QuotaStyle, theme Theme) strin
 
 	for _, result := range results {
 		if result.Error != "" {
-			marker := "  "
-			if result.IsCurrent {
-				marker = theme.Active.Render("→ ")
-			}
-			b.WriteString(fmt.Sprintf("  %s%s  %s\n", marker, theme.Bold.Render(result.Name), theme.Error.Render(i18n.T("tui.error"))))
+			b.WriteString(fmt.Sprintf("  %s  %s\n", theme.Bold.Render(result.Name), theme.Error.Render(i18n.T("tui.error"))))
 			b.WriteString(fmt.Sprintf("    %s\n", theme.Muted.Render(truncateError(result.Error, 40))))
 		} else {
-			marker := "  "
-			if result.IsCurrent {
-				marker = theme.Active.Render("→ ")
-			}
-			b.WriteString(fmt.Sprintf("  %s%s\n", marker, theme.Bold.Render(result.Name)))
+			b.WriteString(fmt.Sprintf("  %s\n", theme.Bold.Render(result.Name)))
 			b.WriteString(fmt.Sprintf("    5H: %s  W: %s  M: %s\n",
 				formatPercentCompact(result.Usage.Rolling, style, theme),
 				formatPercentCompact(result.Usage.Weekly, style, theme),
@@ -267,13 +243,6 @@ func formatCompact(results []AccountResult, style QuotaStyle, theme Theme) strin
 
 	summary := computeSummary(results, style)
 	b.WriteString("\n  " + theme.Muted.Render(summary) + "\n")
-
-	for _, r := range results {
-		if r.IsCurrent {
-			b.WriteString("  " + theme.Muted.Render(i18n.T("tui.active")) + theme.Active.Render(r.Name) + "\n")
-			break
-		}
-	}
 
 	best := findBestAccount(results)
 	if best != "" {
@@ -316,29 +285,20 @@ func formatPercentCompact(window models.QuotaWindow, style QuotaStyle, theme The
 }
 
 func formatErrorRow(result AccountResult, codeW, acctW int, theme Theme) string {
-	marker := "  "
-	if result.IsCurrent {
-		marker = theme.Active.Render("→ ")
-	}
 	code := providerCell(result)
 	name := theme.Bold.Render(padRight(code, codeW) + "  " + padRight(accountCell(result), acctW))
 	errText := theme.Error.Render("✗ " + truncateError(result.Error, 50))
-	return fmt.Sprintf("  %s%s  %s\n", marker, name, errText)
+	return fmt.Sprintf("  %s  %s\n", name, errText)
 }
 
 func formatQuotaRow(result AccountResult, codeW, acctW, colWidth, barWidth int, style QuotaStyle, theme Theme) string {
-	marker := "  "
-	if result.IsCurrent {
-		marker = theme.Active.Render("→ ")
-	}
-
 	codeCol := theme.Account.Render(padRight(providerCell(result), codeW))
 	acctCol := theme.Bold.Render(padRight(accountCell(result), acctW))
 	rolling := formatQuotaCell(result.Usage.Rolling, barWidth, style, theme)
 	weekly := formatQuotaCell(result.Usage.Weekly, barWidth, style, theme)
 	monthly := formatQuotaCell(result.Usage.Monthly, barWidth, style, theme)
 
-	row := "  " + marker + codeCol + "  " + acctCol + "  " +
+	row := "  " + codeCol + "  " + acctCol + "  " +
 		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, rolling) +
 		"  " +
 		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, weekly) +
@@ -559,10 +519,26 @@ func findBestAccount(results []AccountResult) string {
 		}
 		if maxPercent < bestPercent {
 			bestPercent = maxPercent
-			bestName = providerCell(r)
+			bestName = accountIdentity(r)
 		}
 	}
 	return bestName
+}
+
+// accountIdentity names a concrete subscription row ("Gemini · user@x").
+// The provider alone is not enough once multiple accounts share a provider,
+// but generic single-account labels ("local", "main") add no information.
+func accountIdentity(r AccountResult) string {
+	provider := providerCell(r)
+	account := accountCell(r)
+	if account == "" || account == provider || account == r.Name ||
+		account == "local" || account == "main" {
+		return provider
+	}
+	if !strings.Contains(r.Name, " · ") && !strings.Contains(account, "@") {
+		return provider
+	}
+	return provider + " · " + account
 }
 
 func findNextReset(results []AccountResult) string {
@@ -578,7 +554,7 @@ func findNextReset(results []AccountResult) string {
 			}
 			if earliest.IsZero() || resetTime.Before(earliest) {
 				earliest = resetTime
-				name = providerCell(r)
+				name = accountIdentity(r)
 			}
 		}
 	}

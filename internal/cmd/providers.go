@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -11,7 +12,7 @@ import (
 var providersCmd = &cobra.Command{
 	Use:     "providers [provider]",
 	Aliases: []string{"p"},
-	Short:   "View usage grouped by provider (OpenCode, Claude, Codex, Volcano Engine, custom)",
+	Short:   "View usage grouped by provider (OpenCode, Claude, Codex, Antigravity, Volcano Engine, custom)",
 	Long: `View usage across providers; this is the default view when running
 'token-usage' with no subcommand.
 
@@ -45,7 +46,7 @@ func runProvidersOverview(providerFilter string, jsonOut bool, outPath string) e
 	// Same engine as quota; the only difference is the default filter scope
 	// (all providers) and grouped rendering.
 	if _, _, err := cfg.FindProvider(providerFilter); providerFilter != "" && err != nil {
-		return fmt.Errorf("provider '%s' not found or not configured", providerFilter)
+		return fmt.Errorf("%s", i18n.T("error.provider.not_found_or_configured", providerFilter))
 	}
 
 	results, err := fetchAndRender(cfg, providerFilter, "", jsonOut)
@@ -79,7 +80,7 @@ func printProvidersTable(results []providerResult, cfg *config.Config) error {
 		style.DangerThreshold = 80
 	}
 
-	output := tui.FormatQuotaOverview(toTuiResults(results), style, "")
+	output := tui.FormatQuotaOverview(toTuiResults(results), style)
 	return writeOutput(output)
 }
 

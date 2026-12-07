@@ -8,17 +8,17 @@ English | [简体中文](README.zh-CN.md)
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Multi-provider AI coding tool usage monitor — query quota usage and available models across OpenCode Go, Claude, Codex, Volcano Engine, and user-defined custom coding-plan providers.
+Multi-provider AI coding tool usage monitor — query quota usage and available models across OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine, and user-defined custom coding-plan providers.
 
 ## Features
 
-- **Multi-provider support** — OpenCode Go, Claude, Codex, Volcano Engine (Coding/Agent Plan), plus custom providers (Z.ai GLM, Kimi, MiniMax, DeepSeek, openai-compatible)
+- **Multi-provider support** — OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine (Coding/Agent Plan), plus custom providers (Z.ai GLM, Kimi, MiniMax M Plan, DeepSeek, openai-compatible)
 - **Provider → account hierarchy** — every provider supports multiple accounts
-- **Local login detection** — Claude/Codex/Opencode logins are auto-detected and offered for reuse without touching those files
+- **Local login detection** — Claude/Codex/Opencode/Antigravity logins are auto-detected and offered for reuse without touching those files
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
 - **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view
 - **Model listing** — see available models for your plan
-- **Diagnostics** — `doctor` checks config, keyring, arkcli, network, and connectivity
+- **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
 - **Secure storage** — API keys stored in system keyring, with fallback to encrypted config
@@ -31,12 +31,31 @@ Multi-provider AI coding tool usage monitor — query quota usage and available 
 | **OpenCode Go** | API Key | 5h / Weekly / Monthly |
 | **Claude** | OAuth (auto-detected from Claude Code) | 5h / 7d |
 | **Codex** | OAuth (auto-detected from Codex) | 5h / 7d |
+| **Antigravity (Google AI Pro/Ultra)** | Official `agy` CLI login | 5h / Weekly |
 | **Volcano Engine (Coding Plan)** | API key probe or official `arkcli` | session / Weekly / Monthly |
 | **Z.ai GLM (Coding Plan)** | API Key | token/credit limits |
 | **Kimi (Coding Plan)** | API Key | 5h / Weekly |
-| **MiniMax (Coding Plan)** | API Key | per-model remaining quota |
+| **MiniMax (M Plan / Token Plan)** | Subscription Key | 5h / Weekly |
 | **DeepSeek** | API Key | balance (pay-as-you-go) |
 | **openai-compatible** | API Key | billing endpoints when available |
+
+### Antigravity (Google AI Pro/Ultra) quota
+
+Antigravity does not expose subscription quota through a public HTTP API.
+`token-usage` therefore uses the official Antigravity CLI (version 1.5.22+),
+which reports the same numbers as its `/usage` panel:
+
+```bash
+token-usage provider add antigravity --use-local
+token-usage quota
+```
+
+The provider shells out to `agy usage --json` (read-only) and maps the
+Gemini group's 5-hour and weekly windows onto the usual columns. The shared
+Claude/GPT group is shown as a note under the row. Make sure `agy` is
+installed and signed in (`agy`); direct calls to Google's internal quota
+endpoints are intentionally not used — they violate Antigravity's terms and
+can put paid accounts at risk.
 
 ### Volcano Engine quota
 
@@ -132,7 +151,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.7.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.8.0`).
 
 ### Go install
 
@@ -184,9 +203,17 @@ token-usage provider add
 # Add the Volcano Engine coding plan detected from opencode.json
 token-usage provider add volcengine --plan coding --use-local
 
+# Add the Antigravity CLI login (Google AI Pro quota)
+token-usage provider add antigravity --use-local
+
 # Add a custom provider non-interactively (saved only if quota query works)
 token-usage provider add custom --name my-glm --query-type zai-glm \
   --base-url https://api.z.ai --key <api-key>
+
+# MiniMax M Plan. Reuse the key already configured in opencode's auth.json
+# (entry id "minimax-cn" for the China region; use api.minimax.io globally).
+token-usage provider add custom --name minimax --query-type minimax \
+  --base-url https://api.minimaxi.com --from-opencode minimax-cn
 
 # Disable/remove
 token-usage provider disable claude
@@ -200,13 +227,19 @@ token-usage provider remove my-glm
 token-usage account add claude
 token-usage account add opencode work
 
+# Reuse the key currently configured in opencode's own auth.json
+token-usage account add opencode local --use-local
+
 # Register one account per Volcano entry found in opencode.json
 token-usage account add volcengine --use-local
 
-# List accounts grouped by provider (-> marks the current one)
+# Reuse the Antigravity CLI login
+token-usage account add antigravity --use-local
+
+# List accounts grouped by provider (-> marks the default account)
 token-usage account list
 
-# Mark the current account for a provider
+# Set the default account for a provider
 token-usage account switch volcengine coding
 
 # For opencode this also updates opencode's own auth.json
@@ -339,6 +372,9 @@ providers:
     enabled: true
     default_account: work
     accounts:
+      local:
+        source: local         # reads opencode-go from ~/.local/share/opencode/auth.json
+        opencode_auth: opencode-go
       work:
         source: manual        # key stored in the credential store
         key_id: "abc123"      # last 6 chars only
@@ -356,6 +392,11 @@ providers:
     accounts:
       local:
         source: local
+  antigravity:
+    enabled: true
+    accounts:
+      local:
+        source: local         # uses the agy CLI login (Google AI Pro)
   volcengine:
     enabled: true
     accounts:
@@ -363,8 +404,17 @@ providers:
         source: local         # API key auto-read from opencode.json
         plan: coding          # coding | agent
 custom:
+  minimax:
+    query_type: minimax       # zai-glm | kimi | minimax (M Plan) | deepseek | openai-compatible
+    base_url: https://api.minimaxi.com
+    display_name: MiniMax
+    enabled: true
+    accounts:
+      main:
+        source: local         # key read from opencode auth.json
+        opencode_auth: minimax-cn
   my-glm:
-    query_type: zai-glm       # zai-glm | kimi | minimax | deepseek | openai-compatible
+    query_type: zai-glm
     base_url: https://api.z.ai
     enabled: true
     accounts:
@@ -383,7 +433,9 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | Enable/disable provider |
 | `providers.*.endpoint` | - | Custom API endpoint |
-| `providers.*.default_account` | - | Current-account marker |
+| `providers.*.default_account` | - | Default account for `account switch` and OpenCode auth sync |
+| `providers.*.accounts.*.source` | manual | `manual` (credential store) or `local` (tool login) |
+| `providers.*.accounts.*.opencode_auth` | - | opencode auth.json entry for a local account (`opencode-go`, `minimax-cn`, ...) |
 | `custom.*.query_type` | required | Built-in query implementation |
 | `color_thresholds.warning` | 50 | Quota percentage to trigger warning color |
 | `color_thresholds.danger` | 80 | Quota percentage to trigger danger color |

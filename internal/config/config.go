@@ -42,8 +42,8 @@ type Config struct {
 }
 
 // PresetProvider is a built-in provider (opencode, claude, codex,
-// volcengine). Optional path fields default to well-known locations when
-// empty.
+// antigravity, volcengine). Optional path fields default to well-known
+// locations when empty.
 type PresetProvider struct {
 	Enabled        bool               `yaml:"enabled"`
 	Endpoint       string             `yaml:"endpoint,omitempty"`        // API endpoint override
@@ -72,6 +72,10 @@ type Account struct {
 	// OpencodeProvider pins which provider.<id> entry of opencode.json a
 	// volcengine "local" account reads its key from (multi-account).
 	OpencodeProvider string `yaml:"opencode_provider,omitempty"`
+	// OpencodeAuth pins which entry of opencode's auth.json a "local"
+	// account reads its key from (e.g. "opencode-go", "minimax-cn").
+	// This keeps subscription keys in one place instead of copying them.
+	OpencodeAuth string `yaml:"opencode_auth,omitempty"`
 	// ArkcliHome points at an alternate arkcli HOME directory holding a
 	// separate login (volcengine multi-account: arkcli keeps a single
 	// identity per HOME).
@@ -94,6 +98,8 @@ func (p *PresetProvider) CredentialPath(providerID, home string) string {
 			return p.AuthPath
 		}
 		return filepath.Join(home, ".codex", "auth.json")
+	case "opencode":
+		return filepath.Join(home, ".local", "share", "opencode", "auth.json")
 	case "volcengine":
 		if p.OpencodeJSON != "" {
 			return p.OpencodeJSON
@@ -185,7 +191,7 @@ func getDefaultConfig() *Config {
 	// account is inert when its credential file does not exist.
 	cfg.Providers["opencode"] = PresetProvider{
 		Enabled:  true,
-		Accounts: map[string]Account{},
+		Accounts: map[string]Account{"local": {Source: SourceLocal}},
 	}
 	cfg.Providers["claude"] = PresetProvider{
 		Enabled:  true,
@@ -194,6 +200,13 @@ func getDefaultConfig() *Config {
 	cfg.Providers["codex"] = PresetProvider{
 		Enabled:  true,
 		Accounts: map[string]Account{"local": {Source: SourceLocal}},
+	}
+	// Antigravity quota comes from the official `agy` CLI, so the provider
+	// ships without an implicit account: users add the local CLI login with
+	// `provider add antigravity --use-local`.
+	cfg.Providers["antigravity"] = PresetProvider{
+		Enabled:  true,
+		Accounts: map[string]Account{},
 	}
 	cfg.Providers["volcengine"] = PresetProvider{
 		Enabled:  false,
@@ -246,6 +259,16 @@ func LoadOrCreateConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s", i18n.T("error.config.missing_version"))
 	default:
 		return nil, fmt.Errorf("%s", i18n.T("error.config.unsupported_version", probe.Version, CurrentVersion))
+	}
+
+	// Empty maps are omitted from YAML (omitempty); make them writable
+	// again so commands like 'provider add custom' can insert the first
+	// entry without a nil-map panic.
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]PresetProvider{}
+	}
+	if cfg.Custom == nil {
+		cfg.Custom = map[string]CustomProvider{}
 	}
 
 	// Only persist when the on-disk format actually changed (v2 migration).
@@ -339,6 +362,7 @@ func migrateV2ToV3(old *legacyV2Config) *Config {
 	// Flat v2 accounts become opencode accounts.
 	if len(old.Accounts) > 0 {
 		oc := cfg.Providers["opencode"]
+		var migrated []string
 		for name, acc := range old.Accounts {
 			oc.Accounts[name] = Account{
 				Source:       SourceManual,
@@ -346,9 +370,13 @@ func migrateV2ToV3(old *legacyV2Config) *Config {
 				CreatedAt:    acc.CreatedAt,
 				LastVerified: acc.LastVerified,
 			}
+			migrated = append(migrated, name)
 		}
 		if oc.DefaultAccount == "" {
-			oc.DefaultAccount = defaultAccountName(oc.Accounts)
+			// Prefer an explicitly migrated v2 account over the implicit
+			// opencode/local account shipped by the default config.
+			sort.Strings(migrated)
+			oc.DefaultAccount = migrated[0]
 		}
 		cfg.Providers["opencode"] = oc
 	}
@@ -367,20 +395,6 @@ func migrateV2ToV3(old *legacyV2Config) *Config {
 	}
 
 	return cfg
-}
-
-func defaultAccountName(accounts map[string]Account) string {
-	// Map iteration order is randomized in Go; sort so migrations are
-	// deterministic (first account alphabetically).
-	names := make([]string, 0, len(accounts))
-	for name := range accounts {
-		names = append(names, name)
-	}
-	sortStrings(names)
-	if len(names) == 0 {
-		return ""
-	}
-	return names[0]
 }
 
 func sortStrings(s []string) { sort.Strings(s) }

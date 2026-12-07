@@ -18,6 +18,7 @@ func TestDisplayName(t *testing.T) {
 		{"opencode", "", "OpenCode Go"},
 		{"claude", "", "Claude"},
 		{"codex", "", "Codex"},
+		{"antigravity", "", "Gemini"},
 		{"volcengine", "coding", "Volcano Engine (Coding Plan)"},
 		{"volcengine", "agent", "Volcano Engine (Agent Plan)"},
 		{"volcengine", "", "Volcano Engine (Coding Plan)"},
@@ -29,6 +30,9 @@ func TestDisplayName(t *testing.T) {
 	}
 	if got := displayName("my-glm", "", &config.CustomProvider{DisplayName: "GLM Coding"}); got != "GLM Coding" {
 		t.Errorf("custom display name = %q", got)
+	}
+	if got := displayName("minimax", "", &config.CustomProvider{QueryType: "minimax"}); got != "MiniMax" {
+		t.Errorf("minimax default display name = %q, want MiniMax", got)
 	}
 }
 
@@ -140,6 +144,10 @@ func TestVolcenginePlanProfile(t *testing.T) {
 
 func TestBuildTargetsVolcengineArkcliSource(t *testing.T) {
 	isolateHome(t)
+	origArkcli := arkcliAvailable
+	arkcliAvailable = func() bool { return true }
+	t.Cleanup(func() { arkcliAvailable = origArkcli })
+
 	cfg := config.DefaultTestConfig()
 	volc := cfg.Providers["volcengine"]
 	volc.Enabled = true

@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"errors"
+
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
@@ -28,7 +30,6 @@ type queryTarget struct {
 	AccountLabel string // plain account name for the account column
 	Plan         string // volcengine: coding | agent
 	Name         string // row name: display, plus " · account" when ambiguous
-	IsCurrent    bool
 	query        func() (*provider.Usage, error)
 }
 
@@ -37,6 +38,9 @@ func displayName(providerID, plan string, custom *config.CustomProvider) string 
 	if custom != nil {
 		if custom.DisplayName != "" {
 			return custom.DisplayName
+		}
+		if name := defaultCustomDisplayName(custom.QueryType); name != "" {
+			return name
 		}
 		return providerID
 	}
@@ -47,6 +51,8 @@ func displayName(providerID, plan string, custom *config.CustomProvider) string 
 		return "Claude"
 	case "codex":
 		return "Codex"
+	case "antigravity":
+		return "Gemini"
 	case "volcengine":
 		if plan == provider.PlanAgent {
 			return "Volcano Engine (Agent Plan)"
@@ -54,6 +60,23 @@ func displayName(providerID, plan string, custom *config.CustomProvider) string 
 		return "Volcano Engine (Coding Plan)"
 	}
 	return providerID
+}
+
+// defaultCustomDisplayName maps known query implementations to a friendly
+// label so existing custom providers (e.g. id "minimax") don't render as a
+// lowercase id.
+func defaultCustomDisplayName(queryType string) string {
+	switch queryType {
+	case "zai-glm":
+		return "Z.ai GLM"
+	case "kimi":
+		return "Kimi"
+	case "minimax":
+		return "MiniMax"
+	case "deepseek":
+		return "DeepSeek"
+	}
+	return ""
 }
 
 // resolveStoredKey fetches a manual credential under "provider/account",
@@ -80,18 +103,27 @@ func resolveStoredKey(providerID, account string) (string, error) {
 func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*provider.Usage, error), error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve home directory: %w", err)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.home", err))
 	}
 	preset, ok := cfg.Providers[providerID]
 	if !ok {
-		return nil, fmt.Errorf("provider '%s' does not support local credentials", providerID)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.provider_no_local", providerID))
+	}
+	// Antigravity has no credential file to read: its quota is served by
+	// the official CLI, which owns the OAuth login.
+	if providerID == "antigravity" {
+		if !provider.AntigravityAvailable() {
+			return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.cli_required"))
+		}
+		p := provider.NewAntigravityProvider()
+		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	}
 	credPath := preset.CredentialPath(providerID, home)
 	if credPath == "" {
-		return nil, fmt.Errorf("no credential path for provider '%s'", providerID)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.no_cred_path", providerID))
 	}
 	if _, err := os.Stat(credPath); err != nil && !(providerID == "volcengine" && preset.Accounts[account].Profile != "") {
-		return nil, fmt.Errorf("local credentials not found at %s", credPath)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.local_not_found", credPath))
 	}
 
 	switch providerID {
@@ -100,6 +132,18 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	case "codex":
 		p := provider.NewCodexProviderWithEndpoint(credPath, preset.Endpoint)
+		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+	case "opencode":
+		acc := preset.Accounts[account]
+		authID := acc.OpencodeAuth
+		if authID == "" {
+			authID = "opencode-go"
+		}
+		key, err := opencodeAuthKey(authID)
+		if err != nil {
+			return nil, err
+		}
+		p := provider.NewOpenCodeProviderWithEndpoint(key, preset.Endpoint)
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	case "volcengine":
 		acc := preset.Accounts[account]
@@ -113,10 +157,16 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 		if keyErr != nil && acc.Profile == "" {
 			return nil, keyErr
 		}
+		// A profile is only useful when arkcli is installed. Without a
+		// key or the CLI there is nothing to query, so skip the account
+		// instead of rendering a permanent error row.
+		if apiKey == "" && !arkcliAvailable() {
+			return nil, errors.New(i18n.T("provider.volcengine.no_key_no_arkcli"))
+		}
 		p := provider.NewVolcengineProvider(apiKey, plan, acc.Profile, acc.ArkcliHome)
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	}
-	return nil, fmt.Errorf("provider '%s' does not support local credentials", providerID)
+	return nil, fmt.Errorf("%s", i18n.T("error.query.provider_no_local", providerID))
 }
 
 // volcengineOpencodeEntry is one Volcano provider entry in opencode.json.
@@ -131,7 +181,7 @@ type volcengineOpencodeEntry struct {
 func volcengineOpencodeEntries(path string) ([]volcengineOpencodeEntry, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("opencode.json not readable (%s): %w", path, err)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.opencode_json_read", path, err))
 	}
 	var doc struct {
 		Provider map[string]struct {
@@ -141,7 +191,7 @@ func volcengineOpencodeEntries(path string) ([]volcengineOpencodeEntry, error) {
 		} `json:"provider"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("failed to parse %s: %w", path, err)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.opencode_json_parse", path, err))
 	}
 	var entries []volcengineOpencodeEntry
 	for id, p := range doc.Provider {
@@ -168,7 +218,7 @@ func volcengineKeyForEntry(path, ref string) (string, error) {
 				return e.Key, nil
 			}
 		}
-		return "", fmt.Errorf("no provider '%s' in %s", ref, path)
+		return "", fmt.Errorf("%s", i18n.T("error.query.volcengine_entry_not_found", ref, path))
 	}
 	for _, candidate := range []string{"volcengine-coding-plan", "coding-plan"} {
 		for _, e := range entries {
@@ -180,18 +230,30 @@ func volcengineKeyForEntry(path, ref string) (string, error) {
 	if len(entries) > 0 {
 		return entries[0].Key, nil
 	}
-	return "", fmt.Errorf("no API key found in %s (provider.<id>.options.apiKey)", path)
+	return "", fmt.Errorf("%s", i18n.T("error.query.no_api_key", path))
 }
 
 // resolveCustomKey returns the query closure for a custom provider account.
 func resolveCustomKey(custom config.CustomProvider, providerID, account string) (func() (*provider.Usage, error), error) {
 	q, ok := provider.LookupKeyQuery(custom.QueryType)
 	if !ok {
-		return nil, fmt.Errorf("unknown query type '%s'", custom.QueryType)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.unknown_type", custom.QueryType))
 	}
-	key, err := resolveStoredKey(providerID, account)
+	acc := custom.Accounts[account]
+	var (
+		key string
+		err error
+	)
+	if acc.Source == config.SourceLocal {
+		if acc.OpencodeAuth == "" {
+			return nil, errors.New(i18n.T("error.query.custom_local_no_auth", providerID, account))
+		}
+		key, err = opencodeAuthKey(acc.OpencodeAuth)
+	} else {
+		key, err = resolveStoredKey(providerID, account)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("credential not found: %w", err)
+		return nil, fmt.Errorf("%s", i18n.T("error.query.credential_not_found", err))
 	}
 	return func() (*provider.Usage, error) { return q(key, custom.BaseURL) }, nil
 }
@@ -242,7 +304,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				return resolveCustomKey(*custom, pa.ProviderID, pa.Account)
 			case pa.Data.Source == config.SourceArkcli:
 				if pa.ProviderID != "volcengine" {
-					return nil, fmt.Errorf("source 'arkcli' is only supported for the volcengine provider")
+					return nil, fmt.Errorf("%s", i18n.T("error.query.arkcli_source_only"))
+				}
+				if !arkcliAvailable() {
+					return nil, errors.New(i18n.T("provider.volcengine.arkcli_required"))
 				}
 				// Credential-free: arkcli's login state (selected via the
 				// account's profile) is the credential.
@@ -264,9 +329,13 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 					return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 				}
 				if q, ok := provider.LookupKeyQuery(pa.ProviderID); ok {
-					return func() (*provider.Usage, error) { return q(key, "") }, nil
+					endpoint := ""
+					if p, ok := cfg.Providers[pa.ProviderID]; ok {
+						endpoint = p.Endpoint
+					}
+					return func() (*provider.Usage, error) { return q(key, endpoint) }, nil
 				}
-				return nil, fmt.Errorf("no query implementation for provider '%s'", pa.ProviderID)
+				return nil, fmt.Errorf("%s", i18n.T("error.query.no_query_impl", pa.ProviderID))
 			}
 		}
 
@@ -283,7 +352,6 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			AccountLabel: pa.Account,
 			Plan:         pa.Data.Plan,
 			Name:         name,
-			IsCurrent:    isCurrentAccount(cfg, pa.ProviderID, pa.Account),
 			query:        query,
 		})
 	}
@@ -307,10 +375,16 @@ func providerCode(providerID, plan string, custom *config.CustomProvider, taken 
 		}
 	case "claude", "codex", "opencode":
 		return ""
+	case "antigravity":
+		return ""
 	default:
 		name := providerID
-		if custom != nil && custom.DisplayName != "" {
-			name = custom.DisplayName
+		if custom != nil {
+			if custom.DisplayName != "" {
+				name = custom.DisplayName
+			} else if friendly := defaultCustomDisplayName(custom.QueryType); friendly != "" {
+				name = friendly
+			}
 		}
 		if runewidth.StringWidth(name) <= 10 {
 			return ""
@@ -382,19 +456,6 @@ func volcenginePlanProfile(cfg *config.Config, account string) (plan, profile st
 	return plan, profile
 }
 
-// isCurrentAccount reports whether (provider, account) is marked current:
-// either via the per-provider default_account, or — for opencode — via the
-// key currently configured in opencode's own auth.json.
-func isCurrentAccount(cfg *config.Config, providerID, account string) bool {
-	if p, ok := cfg.Providers[providerID]; ok && p.DefaultAccount == account {
-		return true
-	}
-	if c, ok := cfg.Custom[providerID]; ok && c.DefaultAccount == account {
-		return true
-	}
-	return false
-}
-
 // runQueryTargets executes all targets concurrently and returns per-target
 // results in stable (provider, account) order.
 type queryResult struct {
@@ -406,6 +467,10 @@ type queryResult struct {
 // queryOverallTimeout bounds a whole quota run: one wedged provider must
 // not hold the entire report hostage. Variable for test injection.
 var queryOverallTimeout = 60 * time.Second
+
+// arkcliAvailable is a variable so target-building tests can simulate an
+// installed Volcano CLI without shelling out.
+var arkcliAvailable = provider.ArkcliAvailable
 
 func runQueryTargets(cfg *config.Config, targets []queryTarget) []queryResult {
 	if len(targets) == 0 {
@@ -502,12 +567,36 @@ func opencodeAuthPath() string {
 	return filepath.Join(home, ".local", "share", "opencode", "auth.json")
 }
 
+type opencodeAuthEntry struct {
+	Type string `json:"type"`
+	Key  string `json:"key"`
+}
+
+// opencodeAuthKey reads one API key from opencode's own auth.json. Local
+// accounts use this instead of copying subscription keys into token-usage.
+func opencodeAuthKey(id string) (string, error) {
+	path := opencodeAuthPath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s", i18n.T("error.query.opencode_auth_read", path, err))
+	}
+	var providers map[string]opencodeAuthEntry
+	if err := json.Unmarshal(data, &providers); err != nil {
+		return "", fmt.Errorf("%s", i18n.T("error.query.opencode_auth_parse", path, err))
+	}
+	entry, ok := providers[id]
+	if !ok || entry.Key == "" {
+		return "", fmt.Errorf("%s", i18n.T("error.query.opencode_auth_missing", id, path))
+	}
+	return entry.Key, nil
+}
+
 func timeNow() time.Time { return time.Now() }
 
 func filepathDir(path string) string { return filepath.Dir(path) }
 
 // validateProviderKey does a live check of a key before persisting it.
-func validateProviderKey(providerType, plan, apiKey string) error {
+func validateProviderKey(providerType, plan, apiKey, endpoint string) error {
 	switch providerType {
 	case "volcengine":
 		p := provider.NewVolcengineProvider(apiKey, plan, "", "")
@@ -515,18 +604,18 @@ func validateProviderKey(providerType, plan, apiKey string) error {
 		return err
 	case "opencode":
 		q, _ := provider.LookupKeyQuery("opencode")
-		_, err := q(apiKey, "")
+		_, err := q(apiKey, endpoint)
 		return err
 	case "claude":
-		p := provider.NewClaudeProviderWithToken(apiKey, "")
+		p := provider.NewClaudeProviderWithToken(apiKey, endpoint)
 		_, err := p.GetUsage()
 		return err
 	case "codex":
-		p := provider.NewCodexProviderWithToken(apiKey, "")
+		p := provider.NewCodexProviderWithToken(apiKey, endpoint)
 		_, err := p.GetUsage()
 		return err
 	}
-	return fmt.Errorf("no validation for provider '%s'", providerType)
+	return fmt.Errorf("%s", i18n.T("error.query.no_validation", providerType))
 }
 
 // formatRelativeTime renders a timestamp as a human-friendly relative time.

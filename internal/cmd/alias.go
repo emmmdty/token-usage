@@ -51,11 +51,14 @@ Restart your terminal or re-source the rc file afterwards.`,
 		}
 		homeDir, err := os.UserHomeDir()
 		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.alias.home", err))
 		}
 		rcFile := rcFileFor(os.Getenv("SHELL"), homeDir)
 
 		if aliasExists(rcFile, "tu") {
+			if !toolAliasExists(rcFile, "tu") {
+				return fmt.Errorf("%s", i18n.T("error.alias.foreign_exists", rcFile))
+			}
 			fmt.Printf("%s", i18n.T("output.alias.already_exists", rcFile)+"\n")
 			fmt.Print(i18n.T("output.alias.overwrite") + " (y/N): ")
 
@@ -66,6 +69,11 @@ Restart your terminal or re-source the rc file afterwards.`,
 			if response != "y" && response != "Y" {
 				fmt.Println(i18n.T("output.alias.cancelled"))
 				return nil
+			}
+			// Replace the existing tool alias instead of appending a
+			// second alias line.
+			if err := removeAlias(rcFile, "tu"); err != nil {
+				return err
 			}
 		}
 
@@ -101,11 +109,11 @@ Detects your shell from $SHELL: zsh writes to ~/.zshrc, anything else to
 		}
 		homeDir, err := os.UserHomeDir()
 		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
+			return fmt.Errorf("%s", i18n.T("error.alias.home", err))
 		}
 		rcFile := rcFileFor(os.Getenv("SHELL"), homeDir)
 
-		if !aliasExists(rcFile, "tu") {
+		if !toolAliasExists(rcFile, "tu") {
 			fmt.Printf("%s", i18n.T("output.alias.not_found", rcFile)+"\n")
 			return nil
 		}
@@ -138,6 +146,26 @@ func aliasExists(rcFile, alias string) bool {
 	return false
 }
 
+// toolAliasExists reports whether the alias line was installed by this
+// tool (it points at token-usage), so a user's own `alias tu=...` is never
+// overwritten.
+func toolAliasExists(rcFile, alias string) bool {
+	file, err := os.Open(rcFile)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "alias "+alias+"=") && strings.Contains(line, "token-usage") {
+			return true
+		}
+	}
+	return false
+}
+
 func removeAlias(rcFile, alias string) error {
 	info, err := os.Stat(rcFile)
 	if err != nil {
@@ -152,7 +180,7 @@ func removeAlias(rcFile, alias string) error {
 
 	// Back up the original content before touching a user file.
 	if err := os.WriteFile(rcFile+".tu-bak", data, perm); err != nil {
-		return fmt.Errorf("failed to write backup %s.tu-bak: %w", rcFile, err)
+		return fmt.Errorf("%s", i18n.T("error.alias.backup", rcFile, err))
 	}
 
 	// Preserve the original line ending style.

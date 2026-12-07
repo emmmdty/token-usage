@@ -8,17 +8,17 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-多供应商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、火山引擎以及用户自定义编码计划供应商的配额用量与可用模型。
+多供应商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎以及用户自定义编码计划供应商的配额用量与可用模型。
 
 ## 功能特性
 
-- **多供应商支持** —— OpenCode Go、Claude、Codex、火山引擎（Coding/Agent Plan），以及自定义供应商（Z.ai GLM、Kimi、MiniMax、DeepSeek、openai 兼容）
+- **多供应商支持** —— OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎（Coding/Agent Plan），以及自定义供应商（Z.ai GLM、Kimi、MiniMax M Plan、DeepSeek、openai 兼容）
 - **供应商 → 账户层级** —— 每个供应商支持多个账户
-- **本地登录检测** —— 自动检测 Claude/Codex/Opencode 的本地登录并提议复用，不改动这些文件本身
+- **本地登录检测** —— 自动检测 Claude/Codex/Opencode/Antigravity 的本地登录并提议复用，不改动这些文件本身
 - **自定义供应商实时校验** —— 只有配额查询真正可用的自定义供应商才会被保存
 - **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览
 - **模型列表** —— 查看你的套餐内可用模型
-- **诊断** —— `doctor` 检查配置、keyring、arkcli、网络与连通性
+- **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
 - **安全存储** —— API 密钥存入系统 keyring，不可用时回退到加密配置文件
@@ -31,12 +31,28 @@
 | **OpenCode Go** | API Key | 5h / 每周 / 每月 |
 | **Claude** | OAuth（自动检测 Claude Code 登录） | 5h / 7d |
 | **Codex** | OAuth（自动检测 Codex 登录） | 5h / 7d |
+| **Antigravity（Google AI Pro/Ultra）** | 官方 `agy` CLI 登录 | 5h / 每周 |
 | **火山引擎（Coding Plan）** | API key 探测或官方 `arkcli` | 会话 / 每周 / 每月 |
 | **Z.ai GLM（Coding Plan）** | API Key | token/credit 限额 |
 | **Kimi（Coding Plan）** | API Key | 5h / 每周 |
-| **MiniMax（Coding Plan）** | API Key | 按模型剩余配额 |
+| **MiniMax（M Plan / Token Plan）** | Subscription Key | 5h / 每周 |
 | **DeepSeek** | API Key | 余额（按量付费） |
 | **openai 兼容** | API Key | 计费端点（如可用） |
+
+### Antigravity（Google AI Pro/Ultra）配额
+
+Antigravity 不通过公开 HTTP API 暴露订阅配额。`token-usage` 因此调用官方
+Antigravity CLI（1.5.22+），读取与其 `/usage` 面板一致的数据：
+
+```bash
+token-usage provider add antigravity --use-local
+token-usage quota
+```
+
+该 Provider 以只读方式执行 `agy usage --json`，把 Gemini 分组的 5 小时与每周
+窗口映射到常规列；Claude/GPT 共享分组会作为行下备注显示。请确保 `agy` 已安装
+并登录（直接运行 `agy`）。不会直接调用 Google 的内部配额接口——那违反
+Antigravity 的服务条款，可能导致付费账号被封禁。
 
 ### 火山引擎配额
 
@@ -122,7 +138,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.7.0` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.8.0` 固定版本）。
 
 ### Go install
 
@@ -174,9 +190,17 @@ token-usage provider add
 # 添加从 opencode.json 检测到的火山引擎编码计划
 token-usage provider add volcengine --plan coding --use-local
 
+# 添加 Antigravity CLI 登录（Google AI Pro 配额）
+token-usage provider add antigravity --use-local
+
 # 非交互式添加自定义供应商（配额查询可用时才会保存）
 token-usage provider add custom --name my-glm --query-type zai-glm \
   --base-url https://api.z.ai --key <api-key>
+
+# MiniMax M Plan。复用 opencode auth.json 中已配置的 Key
+# （中国区条目 id 为 minimax-cn；国际区使用 api.minimax.io）
+token-usage provider add custom --name minimax --query-type minimax \
+  --base-url https://api.minimaxi.com --from-opencode minimax-cn
 
 # 停用/删除
 token-usage provider disable claude
@@ -190,13 +214,19 @@ token-usage provider remove my-glm
 token-usage account add claude
 token-usage account add opencode work
 
+# 复用 opencode 自身 auth.json 中当前配置的 Key
+token-usage account add opencode local --use-local
+
 # 为 opencode.json 中检测到的每个火山账号各注册一个账户
 token-usage account add volcengine --use-local
 
-# 按供应商分组列出账户（-> 标记当前账户）
+# 复用 Antigravity CLI 登录
+token-usage account add antigravity --use-local
+
+# 按供应商分组列出账户（-> 标记默认账户）
 token-usage account list
 
-# 标记供应商的当前账户
+# 设置供应商的默认账户
 token-usage account switch volcengine coding
 
 # 对 opencode 同时会更新 opencode 自己的 auth.json
@@ -328,6 +358,9 @@ providers:
     enabled: true
     default_account: work
     accounts:
+      local:
+        source: local         # 读取 ~/.local/share/opencode/auth.json 的 opencode-go
+        opencode_auth: opencode-go
       work:
         source: manual        # 密钥存于凭据存储
         key_id: "abc123"      # 仅存最后 6 位
@@ -345,6 +378,11 @@ providers:
     accounts:
       local:
         source: local
+  antigravity:
+    enabled: true
+    accounts:
+      local:
+        source: local         # 使用 agy CLI 登录（Google AI Pro）
   volcengine:
     enabled: true
     accounts:
@@ -352,8 +390,17 @@ providers:
         source: local         # API key 自动读取自 opencode.json
         plan: coding          # coding | agent
 custom:
+  minimax:
+    query_type: minimax       # zai-glm | kimi | minimax（M Plan）| deepseek | openai-compatible
+    base_url: https://api.minimaxi.com
+    display_name: MiniMax
+    enabled: true
+    accounts:
+      main:
+        source: local         # 从 opencode auth.json 读取
+        opencode_auth: minimax-cn
   my-glm:
-    query_type: zai-glm       # zai-glm | kimi | minimax | deepseek | openai-compatible
+    query_type: zai-glm
     base_url: https://api.z.ai
     enabled: true
     accounts:
@@ -372,7 +419,9 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | 启用/停用供应商 |
 | `providers.*.endpoint` | - | 自定义 API 端点 |
-| `providers.*.default_account` | - | "当前账户"标记 |
+| `providers.*.default_account` | - | `account switch` 的默认账户，并用于同步 OpenCode 认证 |
+| `providers.*.accounts.*.source` | manual | `manual`（凭据存储）或 `local`（工具自身登录） |
+| `providers.*.accounts.*.opencode_auth` | - | local 账户读取的 opencode auth.json 条目（`opencode-go`、`minimax-cn` 等） |
 | `custom.*.query_type` | 必填 | 内置查询实现 |
 | `color_thresholds.warning` | 50 | 触发警告颜色的配额百分比 |
 | `color_thresholds.danger` | 80 | 触发危险颜色的配额百分比 |

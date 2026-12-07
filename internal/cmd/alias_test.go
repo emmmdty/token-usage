@@ -95,3 +95,22 @@ func TestRcFileForShell(t *testing.T) {
 		}
 	}
 }
+
+func TestToolAliasExists(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(dir, "foreign")
+	if err := os.WriteFile(foreign, []byte("alias tu='my-custom-thing'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if toolAliasExists(foreign, "tu") {
+		t.Error("a user-owned alias must not be treated as a tool alias")
+	}
+
+	tool := filepath.Join(dir, "tool")
+	if err := os.WriteFile(tool, []byte("# token-usage alias\nalias tu='token-usage'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !toolAliasExists(tool, "tu") {
+		t.Error("expected the token-usage alias to be recognized")
+	}
+}

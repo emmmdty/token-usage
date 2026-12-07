@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -94,8 +93,9 @@ var doctorCmd = &cobra.Command{
 	Long: `Diagnose configuration and connectivity issues.
 
 Checks: config file readability, account/provider counts, credential store
-(keyring or encrypted fallback), arkcli availability (full Volcano Engine
-quota windows), network reachability, and opencode's auth.json presence.`,
+(keyring or encrypted fallback), arkcli/agy availability (full Volcano Engine
+and Antigravity quota windows), network reachability, and opencode's auth.json
+presence.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		theme := newDoctorTheme()
 		checks := []doctorCheck{}
@@ -116,17 +116,29 @@ quota windows), network reachability, and opencode's auth.json presence.`,
 					status: "OK",
 					detail: i18n.T("output.doctor.accounts_detail", len(accounts), countProviders(cfg)),
 				})
-				// arkcli availability matters for full Volcano quota windows.
-				if provider.ArkcliAvailable() {
-					checks = append(checks, doctorCheck{name: i18n.T("output.doctor.arkcli"), status: "OK", detail: i18n.T("output.doctor.arkcli_ok")})
-				} else {
-					checks = append(checks, doctorCheck{
-						name:   i18n.T("output.doctor.arkcli"),
-						status: "WARN",
-						detail: i18n.T("output.doctor.arkcli_warn"),
-					})
+				// arkcli availability only matters when a Volcano account
+				// is configured; don't warn users who never enabled it.
+				if volc, ok := cfg.Providers["volcengine"]; ok && volc.Enabled && len(volc.Accounts) > 0 {
+					if provider.ArkcliAvailable() {
+						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.arkcli"), status: "OK", detail: i18n.T("output.doctor.arkcli_ok")})
+					} else {
+						checks = append(checks, doctorCheck{
+							name:   i18n.T("output.doctor.arkcli"),
+							status: "WARN",
+							detail: i18n.T("output.doctor.arkcli_warn"),
+						})
+					}
 				}
 				checks = checkArkcliSso(cfg, checks)
+				// Antigravity needs its official CLI on PATH; only warn
+				// when an account actually depends on it.
+				if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && len(ag.Accounts) > 0 {
+					if provider.AntigravityAvailable() {
+						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "OK", detail: i18n.T("output.doctor.agy_ok")})
+					} else {
+						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "WARN", detail: i18n.T("output.doctor.agy_warn")})
+					}
+				}
 			}
 		}
 
@@ -142,16 +154,11 @@ quota windows), network reachability, and opencode's auth.json presence.`,
 			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.network"), status: "OK", detail: i18n.T("output.doctor.network_ok")})
 		}
 
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: err.Error()})
+		authPath := opencodeAuthPath()
+		if _, err := os.Stat(authPath); err == nil {
+			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "OK", detail: i18n.T("output.doctor.opencode_auth_ok")})
 		} else {
-			authPath := filepath.Join(homeDir, ".local", "share", "opencode", "auth.json")
-			if _, err := os.Stat(authPath); err == nil {
-				checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "OK", detail: i18n.T("output.doctor.opencode_auth_ok")})
-			} else {
-				checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: i18n.T("output.doctor.opencode_auth_warn")})
-			}
+			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: i18n.T("output.doctor.opencode_auth_warn")})
 		}
 
 		var out strings.Builder
