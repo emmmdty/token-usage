@@ -186,18 +186,22 @@ tu add
 
 ### 添加账户 / Provider
 
-大部分时候 `add` 只负责给已有 Provider 添加账户。Provider 要先通过
-`provider add` 创建或启用（内置模板都在那里）；传入不存在的 Provider id 会直接提示
-你先运行 `provider add`。
+`add` 既可以给已有 Provider 添加账户，也可以直接选择内置模板
+（Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow），
+一次创建 Provider 和它的第一个账户。只有“只想定义 Provider、暂不加账户”时才需要
+`provider add`。
 
 ```bash
-# 交互式：只列出已经有账户的 Provider
+# 交互式：选择已有 Provider 或内置模板
 token-usage add
 
 # 给已有 Provider 添加账户（预设会先检测本地登录）
 token-usage add claude
 token-usage add opencode work
 token-usage add opencode local --use-local
+
+# 选择模板后一次创建 Provider + 第一个账户
+token-usage add deepseek main --key <api-key>
 
 # 火山引擎 / Antigravity
 token-usage add volcengine --plan coding --use-local

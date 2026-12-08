@@ -199,18 +199,22 @@ tu add
 
 ### Adding accounts / providers
 
-Most of the time `add` only adds an account to an existing provider. Create
-or enable the provider first with `provider add` (which has the built-in
-templates); an unknown provider id tells you to do exactly that.
+`add` adds an account to an existing provider, or picks a built-in template
+(Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) to
+create the provider and its first account in one step. Use `provider add`
+only when you want to define a provider without an account yet.
 
 ```bash
-# Interactive: pick a provider that already has accounts
+# Interactive: choose an existing provider or a built-in template
 token-usage add
 
 # Add an account to an existing provider (presets detect local logins first)
 token-usage add claude
 token-usage add opencode work
 token-usage add opencode local --use-local
+
+# Create a template provider + its first account in one step
+token-usage add deepseek main --key <api-key>
 
 # Volcano Engine / Antigravity
 token-usage add volcengine --plan coding --use-local

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
 )
@@ -130,6 +131,31 @@ func findTemplate(queryType, baseURL string) (providerTemplate, bool) {
 		}
 	}
 	return providerTemplate{}, false
+}
+
+func findTemplateByID(id string) (providerTemplate, bool) {
+	for _, t := range customProviderTemplates {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return providerTemplate{}, false
+}
+
+// availableTemplatesForAdd returns templates whose suggested provider id is
+// not configured yet. Existing providers are offered separately.
+func availableTemplatesForAdd(cfg *config.Config) []providerTemplate {
+	var out []providerTemplate
+	for _, t := range customProviderTemplates {
+		if _, ok := cfg.Providers[t.ID]; ok {
+			continue
+		}
+		if _, ok := cfg.Custom[t.ID]; ok {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // promptProviderID asks for a provider id, offering the template's suggested

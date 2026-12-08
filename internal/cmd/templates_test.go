@@ -3,6 +3,7 @@ package cmd
 import (
 	"testing"
 
+	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/provider"
 )
 
@@ -32,5 +33,23 @@ func TestFindTemplate(t *testing.T) {
 	}
 	if _, ok := findTemplate("deepseek", "https://example.com"); ok {
 		t.Error("unknown base URL should not match a template")
+	}
+	if tmpl, ok := findTemplateByID("openrouter"); !ok || tmpl.QueryType != "openrouter" {
+		t.Errorf("openrouter template = %+v, ok=%v", tmpl, ok)
+	}
+}
+
+func TestAvailableTemplatesForAdd(t *testing.T) {
+	cfg := config.DefaultTestConfig()
+	cfg.Custom["deepseek"] = config.CustomProvider{QueryType: "deepseek"}
+
+	available := availableTemplatesForAdd(cfg)
+	for _, tmpl := range available {
+		if tmpl.ID == "deepseek" {
+			t.Error("template whose id is already configured should be hidden")
+		}
+	}
+	if len(available) != len(customProviderTemplates)-1 {
+		t.Errorf("expected %d templates, got %d", len(customProviderTemplates)-1, len(available))
 	}
 }

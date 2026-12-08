@@ -4,8 +4,8 @@
   "cmd.version.short": "显示版本信息",
   "cmd.update.short": "检查并安装更新",
   "cmd.update.long": "检查 GitHub Releases 是否有新版本并自动更新。\n\n当有新版本时，会从 GitHub Releases 下载对应平台的二进制文件并替换当前可执行文件。跳过降级。如果触发 GitHub API 速率限制，可安装 gh CLI、设置 GITHUB_TOKEN 或等待限制重置。",
-  "cmd.add.short": "向已有 Provider 添加账户",
-  "cmd.add.long": "向已有 Provider 添加账户。\n\n不带参数时只列出已经有账户的 Provider。新建 Provider（包括内置模板）请先运行\n'token-usage provider add'。\n\n预设会检测本地登录（Claude Code、Codex、opencode auth.json、Antigravity CLI、\n火山引擎）并提供复用选项。\n\n示例：\n  token-usage add claude --use-local\n  token-usage add opencode work --key sk-...\n  token-usage add volcengine --plan coding --use-local\n  token-usage add antigravity --use-local",
+  "cmd.add.short": "添加账户（已有 Provider 或内置模板）",
+  "cmd.add.long": "向 Provider 添加账户。\n\n不带参数时可以选择已有 Provider，或选择内置模板（Z.ai GLM、Kimi、MiniMax、\nDeepSeek、Moonshot、OpenRouter、SiliconFlow）一次创建 Provider 和它的第一个账户。\n预设会检测本地登录（Claude Code、Codex、opencode auth.json、Antigravity CLI、\n火山引擎）并提供复用选项。\n\n如果只想定义 Provider、不添加账户，请使用 'token-usage provider add'。\n\n示例：\n  token-usage add claude --use-local\n  token-usage add opencode work --key sk-...\n  token-usage add volcengine --plan coding --use-local\n  token-usage add antigravity --use-local\n  token-usage add deepseek main --key <api-key>",
   "cmd.rm.short": "移除账户",
   "cmd.rm.long": "移除账户及其存储的 API Key。\n\n接受的参数形式：\n  token-usage rm <provider> <account>\n  token-usage rm <provider>/<account>\n  token-usage rm <account>       # 仅当名称唯一时\n  token-usage rm                 # 交互选择\n\n自定义 Provider 的最后一个账户被移除后，Provider 会自动删除。",
   "cmd.ls.short": "按 Provider 分组列出账户",
@@ -300,7 +300,7 @@
   "error.query.opencode_auth_missing": "opencode auth.json 中没有 %q 的 API Key（%s）",
   "error.query.custom_local_no_auth": "自定义账户 %s/%s 使用 source local，但未绑定 opencode_auth",
   "prompt.provider_name": "  Provider 名称：",
-  "prompt.provider_select": "选择 Provider：",
+  "prompt.provider_select": "选择 Provider 或模板：",
   "error.alias.foreign_exists": "%s 中已存在 'tu' 别名，且不是 token-usage 安装的；请手动修改",
   "error.account.export_serialize": "序列化 JSON 失败：%w",
   "error.account.import_read": "读取文件失败：%w",
@@ -378,5 +378,5 @@
   "prompt.provider_base_url": "选择 Base URL：",
   "prompt.provider_id_default": "  Provider ID [%s]：",
   "error.provider.not_found_add_hint": "Provider '%s' 未找到；请先运行 'token-usage provider add %s' 创建",
-  "error.provider.none_configured": "尚未配置带账户的 Provider；请先运行 'token-usage provider add'"
+  "prompt.account_name_default": "  账户名称 [%s]："
 }

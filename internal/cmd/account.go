@@ -29,15 +29,6 @@ var (
 	acctOpencodeAuth string
 )
 
-func appendUnique(list []string, v string) []string {
-	for _, item := range list {
-		if item == v {
-			return list
-		}
-	}
-	return append(list, v)
-}
-
 func isCustom(cfg *config.Config, id string) bool {
 	_, ok := cfg.Custom[id]
 	return ok
@@ -110,6 +101,9 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		OpencodeAuth: opencodeAuth,
 		CreatedAt:    timeNow(),
 		LastVerified: timeNow(),
+	}
+	if custom.DefaultAccount == "" {
+		custom.DefaultAccount = accountName
 	}
 	custom.Enabled = true
 	cfg.Custom[providerID] = custom

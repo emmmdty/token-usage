@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
@@ -89,34 +90,111 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 	reader := bufio.NewReader(os.Stdin)
 	if providerID == "" {
-		providerID, err = pickProviderToAdd(cfg, reader)
+		target, err := pickAddTarget(cfg, reader)
 		if err != nil {
 			return err
 		}
-	}
-
-	if _, _, err := cfg.FindProvider(providerID); err != nil {
+		if target.isTemplate {
+			return addTemplateAccount(cfg, cfgPath, reader, target.tmpl, accountName)
+		}
+		providerID = target.providerID
+	} else if _, _, err := cfg.FindProvider(providerID); err != nil {
+		if t, ok := findTemplateByID(providerID); ok {
+			return addTemplateAccount(cfg, cfgPath, reader, t, accountName)
+		}
 		return fmt.Errorf("%s", i18n.T("error.provider.not_found_add_hint", providerID, providerID))
 	}
 	return addToProvider(cfg, cfgPath, reader, providerID, accountName)
 }
 
-// pickProviderToAdd lists providers that already have at least one account.
-func pickProviderToAdd(cfg *config.Config, reader *bufio.Reader) (string, error) {
-	var known []string
-	for _, pa := range cfg.AllAccounts() {
-		known = appendUnique(known, pa.ProviderID)
-	}
-	if len(known) == 0 {
-		return "", errors.New(i18n.T("error.provider.none_configured"))
-	}
-	sort.Strings(known)
+type addTarget struct {
+	providerID string
+	tmpl       providerTemplate
+	isTemplate bool
+}
 
-	idx, err := promptSelect(reader, i18n.T("prompt.provider_select"), known)
-	if err != nil {
-		return "", err
+// pickAddTarget lists configured providers plus built-in templates whose
+// suggested id is still free, and a manual OpenAI-compatible option.
+func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) {
+	var existing []string
+	for id := range cfg.Providers {
+		existing = append(existing, id)
 	}
-	return known[idx], nil
+	for id := range cfg.Custom {
+		existing = append(existing, id)
+	}
+	sort.Strings(existing)
+
+	templates := availableTemplatesForAdd(cfg)
+	options := make([]string, 0, len(existing)+len(templates)+1)
+	options = append(options, existing...)
+	for _, t := range templates {
+		options = append(options, templateLabel(t))
+	}
+	options = append(options, customBaseURLOption())
+
+	idx, err := promptSelect(reader, i18n.T("prompt.provider_select"), options)
+	if err != nil {
+		return addTarget{}, err
+	}
+	if idx < len(existing) {
+		return addTarget{providerID: existing[idx]}, nil
+	}
+	idx -= len(existing)
+	if idx < len(templates) {
+		return addTarget{tmpl: templates[idx], isTemplate: true}, nil
+	}
+	return addTarget{
+		tmpl:       providerTemplate{QueryType: "openai-compatible"},
+		isTemplate: true,
+	}, nil
+}
+
+// addTemplateAccount creates a provider from a template and adds its first
+// account in one flow.
+func addTemplateAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, tmpl providerTemplate, accountName string) error {
+	if tmpl.BaseURL == "" {
+		v, err := promptInput(reader, i18n.T("prompt.base_url"))
+		if err != nil {
+			return err
+		}
+		tmpl.BaseURL = strings.TrimSuffix(v, "/")
+	}
+
+	name := tmpl.ID
+	if name == "" {
+		var err error
+		name, err = promptProviderID(reader, "")
+		if err != nil {
+			return err
+		}
+	}
+	if strings.ContainsAny(name, " \n\x00:") {
+		return errors.New(i18n.T("error.provider.name_spaces"))
+	}
+	if _, exists := cfg.Providers[name]; exists {
+		return fmt.Errorf("%s", i18n.T("error.provider.name_conflicts", name))
+	}
+	if _, exists := cfg.Custom[name]; exists {
+		return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", name))
+	}
+
+	if accountName == "" {
+		var err error
+		accountName, err = promptInputDefault(reader, i18n.T("prompt.account_name_default", "main"), "main")
+		if err != nil {
+			return err
+		}
+	}
+
+	cfg.Custom[name] = config.CustomProvider{
+		QueryType:   tmpl.QueryType,
+		BaseURL:     tmpl.BaseURL,
+		DisplayName: tmpl.DisplayName,
+		Enabled:     true,
+		Accounts:    map[string]config.Account{},
+	}
+	return addCustomAccount(cfg, cfgPath, reader, name, accountName, acctOpencodeAuth)
 }
 
 // addToProvider adds an account to an existing preset or custom provider.

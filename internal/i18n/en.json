@@ -4,8 +4,8 @@
   "cmd.version.short": "Show version information",
   "cmd.update.short": "Check for and install updates",
   "cmd.update.long": "Check GitHub Releases for a newer version and self-update.\n\nWhen a newer release exists, the matching platform binary is downloaded\nfrom GitHub Releases and replaces the running executable. Downgrades are\nskipped. If the GitHub API rate limit is hit, install the gh CLI, set\nGITHUB_TOKEN, or wait for the limit to reset.",
-  "cmd.add.short": "Add an account to an existing provider",
-  "cmd.add.long": "Add an account to an existing provider.\n\nRun without arguments to pick a provider that already has accounts. To create\na new provider (including the built-in templates), use\n'token-usage provider add' first.\n\nPresets detect local logins (Claude Code, Codex, opencode auth.json,\nAntigravity CLI, Volcano Engine) and offer to reuse them.\n\nExamples:\n  token-usage add claude --use-local\n  token-usage add opencode work --key sk-...\n  token-usage add volcengine --plan coding --use-local\n  token-usage add antigravity --use-local",
+  "cmd.add.short": "Add an account (existing provider or built-in template)",
+  "cmd.add.long": "Add an account to a provider.\n\nRun without arguments to choose an existing provider, or a built-in template\n(Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) to\ncreate the provider and its first account in one step. Presets detect local\nlogins (Claude Code, Codex, opencode auth.json, Antigravity CLI, Volcano\nEngine) and offer to reuse them.\n\nTo define a provider without adding an account, use 'token-usage provider add'.\n\nExamples:\n  token-usage add claude --use-local\n  token-usage add opencode work --key sk-...\n  token-usage add volcengine --plan coding --use-local\n  token-usage add antigravity --use-local\n  token-usage add deepseek main --key <api-key>",
   "cmd.rm.short": "Remove an account",
   "cmd.rm.long": "Remove an account and its stored API key.\n\nAccepted argument forms:\n  token-usage rm <provider> <account>\n  token-usage rm <provider>/<account>\n  token-usage rm <account>       # only when the name is unique\n  token-usage rm                 # pick interactively\n\nA custom provider is removed automatically once its last account is gone.",
   "cmd.ls.short": "List accounts grouped by provider",
@@ -300,7 +300,7 @@
   "error.query.opencode_auth_missing": "opencode auth.json has no API key for %q (%s)",
   "error.query.custom_local_no_auth": "custom account %s/%s uses source local but has no opencode_auth binding",
   "prompt.provider_name": "  Provider name: ",
-  "prompt.provider_select": "Provider:",
+  "prompt.provider_select": "Choose a provider or template:",
   "error.alias.foreign_exists": "alias 'tu' already exists in %s and was not installed by token-usage; edit it manually",
   "error.account.export_serialize": "failed to serialize JSON: %w",
   "error.account.import_read": "failed to read file: %w",
@@ -378,5 +378,5 @@
   "prompt.provider_base_url": "Choose a Base URL:",
   "prompt.provider_id_default": "  Provider id [%s]: ",
   "error.provider.not_found_add_hint": "provider '%s' not found; create it with 'token-usage provider add %s'",
-  "error.provider.none_configured": "no providers with accounts configured; run 'token-usage provider add' first"
+  "prompt.account_name_default": "  Account name [%s]: "
 }
