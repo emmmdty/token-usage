@@ -11,7 +11,6 @@ import (
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/models"
 	"github.com/emmmdty/token-usage/internal/tui"
-	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
 
@@ -29,32 +28,6 @@ type accountResult struct {
 type quotaResponse struct {
 	Version  string          `json:"version"`
 	Accounts []accountResult `json:"accounts"`
-}
-
-var quotaCmd = &cobra.Command{
-	Use:     "quota [account]",
-	Aliases: []string{"q"},
-	Short:   "View quota usage for all configured accounts",
-	Long: `View quota usage for every enabled provider account.
-
-Accepts an optional filter, in any of these forms:
-  token-usage quota                    # everything
-  token-usage quota <account>          # unique bare account name
-  token-usage quota <provider>         # whole provider (e.g. volcengine)
-  token-usage quota <provider>/<account>
-The -n/--account global flag accepts the same forms.
-
-Windows that a provider cannot resolve are shown as n/a; probe-only
-providers (e.g. Volcano without arkcli) print a note under their row.
-Use --json for machine-readable output.`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		accountFilter := account
-		if len(args) > 0 {
-			accountFilter = args[0]
-		}
-		return runQuotaOverview(accountFilter, jsonOutput, outputFile)
-	},
 }
 
 // fetchAndRender resolves targets, queries them concurrently, and hands the
@@ -201,8 +174,4 @@ func toTuiResults(results []accountResult) []tui.AccountResult {
 		}
 	}
 	return tuiResults
-}
-
-func init() {
-	rootCmd.AddCommand(quotaCmd)
 }

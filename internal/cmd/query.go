@@ -539,28 +539,6 @@ func defaultAccountFor(cfg *config.Config, providerID string) string {
 	return ""
 }
 
-// touchLastVerified stamps last_verified for a successfully queried account.
-func touchLastVerified(cfg *config.Config, providerID, account string, path string) {
-	stamp := func(acc config.Account) config.Account {
-		acc.LastVerified = time.Now()
-		return acc
-	}
-	if p, ok := cfg.Providers[providerID]; ok {
-		if acc, ok := p.Accounts[account]; ok {
-			p.Accounts[account] = stamp(acc)
-			cfg.Providers[providerID] = p
-		}
-	} else if c, ok := cfg.Custom[providerID]; ok {
-		if acc, ok := c.Accounts[account]; ok {
-			c.Accounts[account] = stamp(acc)
-			cfg.Custom[providerID] = c
-		}
-	}
-	if err := config.SaveConfig(cfg, path); err != nil {
-		fmt.Fprintf(os.Stderr, "%s\n", i18n.T("warning.config.save_failed", err))
-	}
-}
-
 // opencodeAuthPath is where opencode stores the active provider keys.
 func opencodeAuthPath() string {
 	home, _ := os.UserHomeDir()
@@ -593,8 +571,6 @@ func opencodeAuthKey(id string) (string, error) {
 
 func timeNow() time.Time { return time.Now() }
 
-func filepathDir(path string) string { return filepath.Dir(path) }
-
 // validateProviderKey does a live check of a key before persisting it.
 func validateProviderKey(providerType, plan, apiKey, endpoint string) error {
 	switch providerType {
@@ -623,25 +599,25 @@ func formatRelativeTime(t time.Time) string {
 	d := time.Since(t)
 	switch {
 	case d < time.Minute:
-		return "just now"
+		return i18n.T("time.just_now")
 	case d < time.Hour:
 		mins := int(d.Minutes())
 		if mins == 1 {
-			return "1 min ago"
+			return i18n.T("time.minute_ago")
 		}
-		return fmt.Sprintf("%d mins ago", mins)
+		return i18n.T("time.minutes_ago", mins)
 	case d < 24*time.Hour:
 		hours := int(d.Hours())
 		if hours == 1 {
-			return "1 hour ago"
+			return i18n.T("time.hour_ago")
 		}
-		return fmt.Sprintf("%d hours ago", hours)
+		return i18n.T("time.hours_ago", hours)
 	case d < 30*24*time.Hour:
 		days := int(d.Hours() / 24)
 		if days == 1 {
-			return "1 day ago"
+			return i18n.T("time.day_ago")
 		}
-		return fmt.Sprintf("%d days ago", days)
+		return i18n.T("time.days_ago", days)
 	default:
 		return t.Format("2006-01-02")
 	}

@@ -38,7 +38,9 @@ func promptInput(reader *bufio.Reader, prompt string) (string, error) {
 
 // promptSecret reads a secret line with masked echo: every character becomes
 // a '*' so typing or pasting is visibly acknowledged without exposing the
-// secret. When stdin is not a terminal it falls back to a plain line read.
+// secret. Empty input re-prompts; the received character count is printed as
+// a final confirmation. When stdin is not a terminal it falls back to a plain
+// line read.
 func promptSecret(prompt string) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
@@ -47,32 +49,50 @@ func promptSecret(prompt string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s", i18n.T("error.prompt.read", err))
 		}
-		return strings.TrimSpace(line), nil
+		secret := strings.TrimSpace(line)
+		if secret != "" {
+			fmt.Printf("  "+i18n.T("prompt.api_key_received")+"\n", len([]rune(secret)))
+		}
+		return secret, nil
 	}
 
-	// Enter raw mode before showing the prompt so nothing is echoed by the
-	// terminal driver in the gap between prompt and read.
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		fmt.Print(prompt)
-		// Raw mode unavailable: fall back to fully hidden input.
-		b, rerr := term.ReadPassword(fd)
-		fmt.Println()
-		if rerr != nil {
-			return "", fmt.Errorf("%s", i18n.T("error.prompt.read", rerr))
-		}
-		return strings.TrimSpace(string(b)), nil
-	}
 	fmt.Print(prompt)
-	secret, readErr := readMasked(os.Stdin, os.Stdout)
-	if restoreErr := term.Restore(fd, state); restoreErr != nil && readErr == nil {
-		readErr = restoreErr
+	for {
+		state, err := term.MakeRaw(fd)
+		if err != nil {
+			// Raw mode unavailable: fall back to fully hidden input.
+			b, rerr := term.ReadPassword(fd)
+			fmt.Println()
+			if rerr != nil {
+				return "", fmt.Errorf("%s", i18n.T("error.prompt.read", rerr))
+			}
+			secret := strings.TrimSpace(string(b))
+			if secret == "" {
+				fmt.Println("  " + i18n.T("prompt.api_key_empty_retry"))
+				fmt.Print(prompt)
+				continue
+			}
+			fmt.Printf("  "+i18n.T("prompt.api_key_received")+"\n", len([]rune(secret)))
+			return secret, nil
+		}
+
+		secret, readErr := readMasked(os.Stdin, os.Stdout)
+		if restoreErr := term.Restore(fd, state); restoreErr != nil && readErr == nil {
+			readErr = restoreErr
+		}
+		fmt.Println()
+		if readErr != nil {
+			return "", readErr
+		}
+		secret = strings.TrimSpace(secret)
+		if secret == "" {
+			fmt.Println("  " + i18n.T("prompt.api_key_empty_retry"))
+			fmt.Print(prompt)
+			continue
+		}
+		fmt.Printf("  "+i18n.T("prompt.api_key_received")+"\n", len([]rune(secret)))
+		return secret, nil
 	}
-	fmt.Println()
-	if readErr != nil {
-		return "", readErr
-	}
-	return strings.TrimSpace(secret), nil
 }
 
 // readMasked consumes bytes until Enter, echoing one '*' per accepted byte and
@@ -129,6 +149,9 @@ func readPlainLine(r io.Reader) (string, error) {
 	for {
 		if _, err := io.ReadFull(r, buf); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				if len(line) == 0 {
+					return "", io.EOF
+				}
 				return string(line), nil
 			}
 			return "", err

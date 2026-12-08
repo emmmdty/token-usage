@@ -35,7 +35,7 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:     "token-usage [provider]",
+	Use:     "token-usage [provider|account|provider/account]",
 	Aliases: []string{"tu"},
 	Short:   "Multi-provider AI coding tool usage monitor",
 	Long: `Token Usage — monitor quota usage across AI coding providers.
@@ -56,11 +56,11 @@ Volcano Engine (Coding/Agent Plan), and user-defined custom providers
 		}
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		providerFilter := ""
+		filter := account
 		if len(args) > 0 {
-			providerFilter = args[0]
+			filter = args[0]
 		}
-		return runProvidersOverview(providerFilter, jsonOutput, outputFile)
+		return runQuotaOverview(filter, jsonOutput, outputFile)
 	},
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -83,6 +83,8 @@ func writeOutput(content string) error {
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Show version information",
+	Long:  "Print the token-usage version, commit and build date.",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return writeOutput(version.GetVersionInfo() + "\n")
 	},
@@ -105,6 +107,7 @@ When a newer release exists, the matching platform binary is downloaded
 from GitHub Releases and replaces the running executable. Downgrades are
 skipped. If the GitHub API rate limit is hit, install the gh CLI, set
 GITHUB_TOKEN, or wait for the limit to reset.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Printf("%s", i18n.T("output.update.current_version", version.Version)+"\n")
 		fmt.Println(i18n.T("output.update.checking"))

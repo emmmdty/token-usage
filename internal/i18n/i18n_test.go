@@ -53,14 +53,31 @@ func TestT_UnknownKey(t *testing.T) {
 	}
 }
 
+// Both catalogs must stay in sync: a key that exists in only one language
+// silently falls back to English at runtime.
+func TestDictionariesHaveSameKeys(t *testing.T) {
+	loadDictionaries()
+
+	for key := range enDict {
+		if _, ok := zhDict[key]; !ok {
+			t.Errorf("key %q exists in en.json but not zh.json", key)
+		}
+	}
+	for key := range zhDict {
+		if _, ok := enDict[key]; !ok {
+			t.Errorf("key %q exists in zh.json but not en.json", key)
+		}
+	}
+}
+
 // Dictionary strings use %w like fmt.Errorf would; T() renders via
 // Sprintf, which does not understand %w, so the verb must be translated
 // to %v or every wrapped error prints as "%!w(*errors.errorString=...)".
 func TestT_WrapsErrorVerb(t *testing.T) {
 	SetLanguage("en")
 	defer SetLanguage("en")
-	result := T("error.config.read_failed", errors.New("permission denied"))
-	expected := "failed to read config: permission denied"
+	result := T("error.config.file_write", errors.New("permission denied"))
+	expected := "failed to write file: permission denied"
 	if result != expected {
 		t.Errorf("expected %q, got %q", expected, result)
 	}

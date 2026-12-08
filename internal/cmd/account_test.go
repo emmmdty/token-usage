@@ -10,6 +10,71 @@ import (
 	"github.com/emmmdty/token-usage/internal/config"
 )
 
+func TestRemoveAccount(t *testing.T) {
+	cfg := config.DefaultTestConfig()
+	p := cfg.Providers["opencode"]
+	p.Accounts["work"] = config.Account{Source: config.SourceManual}
+	p.DefaultAccount = "work"
+	cfg.Providers["opencode"] = p
+	cfg.Custom["my"] = config.CustomProvider{
+		Enabled:        true,
+		DefaultAccount: "one",
+		Accounts: map[string]config.Account{
+			"one": {Source: config.SourceManual},
+			"two": {Source: config.SourceManual},
+		},
+	}
+
+	// Removing one of several custom accounts keeps the provider.
+	if removed := removeAccount(cfg, "my", "one"); removed {
+		t.Error("provider should not be removed while another account remains")
+	}
+	if len(cfg.Custom["my"].Accounts) != 1 {
+		t.Errorf("expected 1 account left, got %d", len(cfg.Custom["my"].Accounts))
+	}
+	if cfg.Custom["my"].DefaultAccount != "" {
+		t.Error("default account marker should be cleared")
+	}
+
+	// Removing the last custom account also removes its provider.
+	if removed := removeAccount(cfg, "my", "two"); !removed {
+		t.Error("empty custom provider should be removed")
+	}
+	if _, ok := cfg.Custom["my"]; ok {
+		t.Error("custom provider still present after its last account was removed")
+	}
+
+	// Presets are never removed, only emptied.
+	if removed := removeAccount(cfg, "opencode", "work"); removed {
+		t.Error("preset provider should never be removed")
+	}
+	if _, ok := cfg.Providers["opencode"].Accounts["work"]; ok {
+		t.Error("account still present after removal")
+	}
+}
+
+func TestTopLevelAccountCommands(t *testing.T) {
+	for _, name := range []string{"add", "rm", "ls", "export", "import"} {
+		c, _, err := rootCmd.Find([]string{name})
+		if err != nil || c.Name() != name {
+			t.Errorf("top-level command %q not registered (cmd=%v err=%v)", name, c, err)
+		}
+	}
+	if c, _, err := rootCmd.Find([]string{"a"}); err != nil || c.Name() != "add" {
+		t.Errorf("alias 'a' should resolve to add, got %v (err=%v)", c, err)
+	}
+
+	// Removed commands must be gone.
+	for _, name := range []string{"account", "current", "models", "providers", "quota", "switch", "test"} {
+		if c, _, err := rootCmd.Find([]string{name}); err == nil && c.Name() == name {
+			t.Errorf("command %q should have been removed", name)
+		}
+	}
+	if c, _, err := rootCmd.Find([]string{"provider", "add"}); err != nil || c.Name() != "add" {
+		t.Errorf("provider add should be registered, got %v (err=%v)", c, err)
+	}
+}
+
 func TestDisplayName(t *testing.T) {
 	cases := []struct {
 		id, plan string

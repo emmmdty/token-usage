@@ -35,6 +35,10 @@ func checkAliasPlatform() error {
 var aliasCmd = &cobra.Command{
 	Use:   "alias",
 	Short: "Manage shell aliases",
+	Long: `Manage the 'tu' shell alias for token-usage.
+
+Use 'alias install' to add it to your shell rc file, or 'alias uninstall'
+to remove it.`,
 }
 
 var aliasInstallCmd = &cobra.Command{
@@ -45,6 +49,7 @@ var aliasInstallCmd = &cobra.Command{
 Detects your shell from $SHELL: zsh writes to ~/.zshrc, anything else to
 ~/.bashrc. Re-running replaces an existing 'tu' alias after confirmation.
 Restart your terminal or re-source the rc file afterwards.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := checkAliasPlatform(); err != nil {
 			return err
@@ -103,6 +108,7 @@ var aliasUninstallCmd = &cobra.Command{
 
 Detects your shell from $SHELL: zsh writes to ~/.zshrc, anything else to
 ~/.bashrc. Does nothing when the alias is not present.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := checkAliasPlatform(); err != nil {
 			return err

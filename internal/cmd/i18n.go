@@ -26,7 +26,59 @@ func resolveLanguage() {
 
 	// Update help template and command descriptions for current language
 	installCustomHelp(rootCmd)
+	installHelpCommand()
 	refreshCmd(rootCmd)
+	translateBuiltinFlags()
+}
+
+// installHelpCommand replaces cobra's English-only help command.
+func installHelpCommand() {
+	helpCmd := &cobra.Command{
+		Use:   "help [command]",
+		Short: i18n.T("cmd.help.short"),
+		Long:  i18n.T("cmd.help.long"),
+		Run: func(c *cobra.Command, args []string) {
+			target, _, err := c.Root().Find(args)
+			if target == nil || err != nil {
+				fmt.Fprintf(c.OutOrStdout(), i18n.T("help.unknown_topic")+"\n", args)
+				_ = c.Root().Usage()
+				return
+			}
+			target.InitDefaultHelpFlag()
+			target.InitDefaultVersionFlag()
+			_ = target.Help()
+		},
+	}
+	helpCmd.InitDefaultHelpFlag()
+	if f := helpCmd.Flags().Lookup("help"); f != nil {
+		f.Usage = i18n.T("flag.help")
+	}
+	rootCmd.SetHelpCommand(helpCmd)
+}
+
+// translateBuiltinFlags localizes the flags cobra adds on its own.
+func translateBuiltinFlags() {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		c.InitDefaultHelpFlag()
+		if f := c.Flags().Lookup("help"); f != nil {
+			if v := i18n.T("flag.help"); v != "flag.help" {
+				f.Usage = v
+			}
+		}
+		if c == rootCmd {
+			c.InitDefaultVersionFlag()
+			if f := c.Flags().Lookup("version"); f != nil {
+				if v := i18n.T("flag.version"); v != "flag.version" {
+					f.Usage = v
+				}
+			}
+		}
+		for _, child := range c.Commands() {
+			walk(child)
+		}
+	}
+	walk(rootCmd)
 }
 
 func refreshCmd(cmd *cobra.Command) {
@@ -45,13 +97,13 @@ func refreshCmd(cmd *cobra.Command) {
 	cmd.Long = translateOrKeep(keyPrefix+".long", cmd.Long)
 
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		key := "flag." + f.Name
+		key := "flag." + strings.ReplaceAll(f.Name, "-", "_")
 		if desc := i18n.T(key); desc != key {
 			f.Usage = desc
 		}
 	})
 	cmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		key := "flag." + f.Name
+		key := "flag." + strings.ReplaceAll(f.Name, "-", "_")
 		if desc := i18n.T(key); desc != key {
 			f.Usage = desc
 		}

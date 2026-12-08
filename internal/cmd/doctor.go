@@ -96,6 +96,7 @@ Checks: config file readability, account/provider counts, credential store
 (keyring or encrypted fallback), arkcli/agy availability (full Volcano Engine
 and Antigravity quota windows), network reachability, and opencode's auth.json
 presence.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		theme := newDoctorTheme()
 		checks := []doctorCheck{}

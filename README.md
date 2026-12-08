@@ -8,7 +8,7 @@ English | [简体中文](README.zh-CN.md)
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Multi-provider AI coding tool usage monitor — query quota usage and available models across OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine, and user-defined custom coding-plan providers.
+Multi-provider AI coding tool usage monitor — query quota usage across OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine, and user-defined custom coding-plan providers.
 
 ## Features
 
@@ -17,7 +17,6 @@ Multi-provider AI coding tool usage monitor — query quota usage and available 
 - **Local login detection** — Claude/Codex/Opencode/Antigravity logins are auto-detected and offered for reuse without touching those files
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
 - **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
-- **Model listing** — see available models for your plan
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
@@ -46,8 +45,8 @@ Antigravity does not expose subscription quota through a public HTTP API.
 which reports the same numbers as its `/usage` panel:
 
 ```bash
-token-usage provider add antigravity --use-local
-token-usage quota
+token-usage add antigravity --use-local
+token-usage
 ```
 
 The provider shells out to `agy usage --json` (read-only) and maps the
@@ -81,7 +80,7 @@ per phone number). `token-usage` reads them all and registers one account
 per entry, each pinned to its own key:
 
 ```bash
-token-usage account add volcengine --use-local
+token-usage add volcengine --use-local
 # Detected 2 Volcano accounts in opencode.json. Add all of them? [Y/n]
 ```
 
@@ -98,7 +97,7 @@ mkdir -p ~/.config/token-usage/arkcli-homes/coding-plan{,-2}
 HOME=~/.config/token-usage/arkcli-homes/coding-plan   arkcli auth login volc-sso  # phone 1
 HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 arkcli auth login volc-sso  # phone 2
 
-token-usage account add volcengine coding-plan \
+token-usage add volcengine coding-plan \
   --plan coding --use-local \
   --opencode-provider Volcano-Engine-coding-plan \
   --arkcli-home ~/.config/token-usage/arkcli-homes/coding-plan
@@ -187,96 +186,103 @@ token-usage
 
 # Or use the alias
 tu
+
+# First time? Add an account interactively
+tu add
 ```
 
 ## Usage
 
-### Providers
+### Adding accounts / providers
+
+Most of the time all you need is `add`: it adds an account to an existing
+provider, or creates a custom provider together with its first account.
+Running `add` with no arguments opens a picker; an unknown provider id starts
+the same creation flow.
 
 ```bash
-# List providers and their accounts
-token-usage provider list
+# Interactive: pick an existing provider, or "new custom provider"
+token-usage add
 
-# Add a provider (interactive menu: presets or custom)
-token-usage provider add
+# Add an account to an existing provider (presets detect local logins first)
+token-usage add claude
+token-usage add opencode work
+token-usage add opencode local --use-local
 
-# Add the Volcano Engine coding plan detected from opencode.json
-token-usage provider add volcengine --plan coding --use-local
+# Volcano Engine / Antigravity
+token-usage add volcengine --plan coding --use-local
+token-usage add antigravity --use-local
 
-# Add the Antigravity CLI login (Google AI Pro quota)
-token-usage provider add antigravity --use-local
-
-# Add a custom provider non-interactively (saved only if quota query works)
-token-usage provider add custom --name my-glm --query-type zai-glm \
+# Create a custom provider + its first account (saved only after a live quota check)
+token-usage add my-glm main --query-type zai-glm \
   --base-url https://api.z.ai --key <api-key>
 
-# MiniMax M Plan. Reuse the key already configured in opencode's auth.json
-# (entry id "minimax-cn" for the China region; use api.minimax.io globally).
-token-usage provider add custom --name minimax --query-type minimax \
+# MiniMax M Plan: reuse the key already configured in opencode's auth.json
+# (entry id "minimax-cn" for the China region; use api.minimax.io globally)
+token-usage add minimax main --query-type minimax \
   --base-url https://api.minimaxi.com --from-opencode minimax-cn
+```
 
-# Disable/remove
+### List / remove accounts
+
+```bash
+# List accounts grouped by provider (-> marks the default account)
+token-usage ls
+token-usage ls opencode          # filter by provider
+
+# Remove an account (interactive when omitted)
+token-usage rm opencode/work
+# Removing the last account of a custom provider removes the provider too
+```
+
+`token-usage` only queries; it never modifies opencode's own `auth.json`.
+
+### Provider management (less frequently used)
+
+```bash
+token-usage provider list
+
+# Define a custom provider without an account (add one later with 'add')
+token-usage provider add my-glm --query-type zai-glm \
+  --base-url https://api.z.ai
+
+# Enable a built-in preset
+token-usage provider add claude
+
 token-usage provider disable claude
+token-usage provider enable claude
 token-usage provider remove my-glm
 ```
 
-### Accounts (per provider)
+`provider add` only creates the provider definition. Use `token-usage add` to
+attach an account (and validate the key).
+
+`export` / `import` still work for backup and migration (no secrets):
 
 ```bash
-# Add an account to a provider (presets detect local logins first)
-token-usage account add claude
-token-usage account add opencode work
-
-# Reuse the key currently configured in opencode's own auth.json
-token-usage account add opencode local --use-local
-
-# Register one account per Volcano entry found in opencode.json
-token-usage account add volcengine --use-local
-
-# Reuse the Antigravity CLI login
-token-usage account add antigravity --use-local
-
-# List accounts grouped by provider (-> marks the default account)
-token-usage account list
-
-# Set the default account for a provider
-token-usage account switch volcengine coding
-
-# For opencode this also updates opencode's own auth.json
-token-usage account switch opencode work
-
-# Validate that quota querying works for an account
-token-usage account test opencode/work
-
-# Export/import metadata (no secrets)
-token-usage account export
-token-usage account import accounts.json
+token-usage export
+token-usage import accounts.json
 ```
+
+> Daily use is just `add` / `rm` / `ls` plus the default quota view.
 
 ### Quota
 
 ```bash
-# View quota for every account of every provider
-token-usage quota
+# Show usage for all configured accounts
+token-usage
 
 # Filter: provider, account, or provider/account
-token-usage quota volcengine
-token-usage quota -n work
-token-usage quota -n opencode/work
+token-usage volcengine
+token-usage -n work
+token-usage -n opencode/work
 
 # JSON output (percent = consumed, remaining = left)
-token-usage quota --json
+token-usage --json
 ```
 
 The human-readable table renders **remaining** percentages. A full bar means
 plenty of quota left; an empty red bar means exhausted.
-
-### Models
-
-```bash
-# List available models (opencode provider)
-token-usage models
-```
 
 ### Diagnostics
 
@@ -322,10 +328,10 @@ tu lang en
 
 ```bash
 # Use Chinese for this run only (does not persist)
-token-usage --lang zh quota
+token-usage --lang zh
 
 # Environment variable (higher priority than config)
-TOKEN_USAGE_LANG=zh token-usage quota
+TOKEN_USAGE_LANG=zh token-usage
 ```
 
 ### Language priority
@@ -340,19 +346,12 @@ TOKEN_USAGE_LANG=zh token-usage quota
 
 | Command | Alias |
 |---------|-------|
-| `providers` | `p` |
+| `add` | `a` |
+| `rm` | `remove` |
+| `ls` | `list` |
+| `export` | `ae` |
+| `import` | `ai` |
 | `provider` | `pr` |
-| `account` | `a` |
-| `account add` | `aa` |
-| `account list` | `al` |
-| `account remove` | `ar` |
-| `account switch` | `sw` |
-| `account test` | `t` |
-| `account export` | `ae` |
-| `account import` | `ai` |
-| `quota` | `q` |
-| `models` | `m` |
-| `current` | `cc` |
 | `token-usage` | `tu` (shell alias) |
 
 ## Global flags
@@ -436,7 +435,7 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | Enable/disable provider |
 | `providers.*.endpoint` | - | Custom API endpoint |
-| `providers.*.default_account` | - | Default account for `account switch` and OpenCode auth sync |
+| `providers.*.default_account` | - | Default account marker shown with `->` in listings |
 | `providers.*.accounts.*.source` | manual | `manual` (credential store) or `local` (tool login) |
 | `providers.*.accounts.*.opencode_auth` | - | opencode auth.json entry for a local account (`opencode-go`, `minimax-cn`, ...) |
 | `custom.*.query_type` | required | Built-in query implementation |

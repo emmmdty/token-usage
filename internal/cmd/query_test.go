@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,21 +86,6 @@ func TestRunQueryTargetsNoTimeoutOnHealthyRun(t *testing.T) {
 	}
 }
 
-// touchLastVerified must not silently drop persistence failures: the
-// last_verified stamp is diagnostic data and a failed save deserves a
-// warning on stderr.
-func TestTouchLastVerifiedWarnsOnSaveFailure(t *testing.T) {
-	cfg := config.DefaultTestConfig()
-	dirPath := t.TempDir()
-
-	stderr := captureStderr(t, func() {
-		touchLastVerified(cfg, "opencode", "nonexistent", dirPath)
-	})
-	if stderr == "" {
-		t.Error("expected a warning when last_verified cannot be persisted")
-	}
-}
-
 func TestOpencodeAuthKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -123,31 +107,4 @@ func TestOpencodeAuthKey(t *testing.T) {
 		t.Error("expected an error for a missing auth entry")
 	}
 
-	cfg := config.DefaultTestConfig()
-	cfg.Custom["minimax"] = config.CustomProvider{
-		QueryType: "minimax",
-		Enabled:   true,
-		Accounts: map[string]config.Account{
-			"main": {Source: config.SourceLocal, OpencodeAuth: "minimax-cn"},
-		},
-	}
-	key, err = resolveAccountKey(cfg, "minimax", "main")
-	if err != nil || key != "sk-minimax-test" {
-		t.Errorf("custom local key = %q, err=%v", key, err)
-	}
-}
-
-func captureStderr(t *testing.T, fn func()) string {
-	t.Helper()
-	orig := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("failed to create pipe: %v", err)
-	}
-	os.Stderr = w
-	fn()
-	_ = w.Close()
-	os.Stderr = orig
-	data, _ := io.ReadAll(r)
-	return string(data)
 }

@@ -8,7 +8,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-多供应商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎以及用户自定义编码计划供应商的配额用量与可用模型。
+多供应商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎以及用户自定义编码计划供应商的配额用量。
 
 ## 功能特性
 
@@ -17,7 +17,6 @@
 - **本地登录检测** —— 自动检测 Claude/Codex/Opencode/Antigravity 的本地登录并提议复用，不改动这些文件本身
 - **自定义供应商实时校验** —— 只有配额查询真正可用的自定义供应商才会被保存
 - **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
-- **模型列表** —— 查看你的套餐内可用模型
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
@@ -45,8 +44,8 @@ Antigravity 不通过公开 HTTP API 暴露订阅配额。`token-usage` 因此�
 Antigravity CLI（1.5.22+），读取与其 `/usage` 面板一致的数据：
 
 ```bash
-token-usage provider add antigravity --use-local
-token-usage quota
+token-usage add antigravity --use-local
+token-usage
 ```
 
 该 Provider 以只读方式执行 `agy usage --json`，把 Gemini 分组的 5 小时与每周
@@ -74,7 +73,7 @@ opencode.json 中每个火山账号一个 provider 条目（例如每个手机�
 `token-usage` 会读取全部条目，并为每条注册一个独立账户、各自绑定自己的 key：
 
 ```bash
-token-usage account add volcengine --use-local
+token-usage add volcengine --use-local
 # 检测到 2 个火山引擎账号（opencode.json）。全部添加？[Y/n]
 ```
 
@@ -90,7 +89,7 @@ mkdir -p ~/.config/token-usage/arkcli-homes/coding-plan{,-2}
 HOME=~/.config/token-usage/arkcli-homes/coding-plan   arkcli auth login volc-sso  # 手机号 1
 HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 arkcli auth login volc-sso  # 手机号 2
 
-token-usage account add volcengine coding-plan \
+token-usage add volcengine coding-plan \
   --plan coding --use-local \
   --opencode-provider Volcano-Engine-coding-plan \
   --arkcli-home ~/.config/token-usage/arkcli-homes/coding-plan
@@ -174,95 +173,99 @@ token-usage
 
 # 或使用别名
 tu
+
+# 首次使用：交互式添加一个账户
+tu add
 ```
 
 ## 使用方法
 
-### 供应商
+### 添加账户 / Provider
+
+大部分时候只需要 `add`：给已有 Provider 添加账户，或者一次创建自定义 Provider 和它的第一个账户。
+不带参数会打开选择菜单；传入一个不存在的 Provider id 也会进入同样的创建流程。
 
 ```bash
-# 列出供应商及其账户
-token-usage provider list
+# 交互式：选择已有 Provider，或“新建自定义 Provider”
+token-usage add
 
-# 添加供应商（交互式菜单：预设或自定义）
-token-usage provider add
+# 给已有 Provider 添加账户（预设会先检测本地登录）
+token-usage add claude
+token-usage add opencode work
+token-usage add opencode local --use-local
 
-# 添加从 opencode.json 检测到的火山引擎编码计划
-token-usage provider add volcengine --plan coding --use-local
+# 火山引擎 / Antigravity
+token-usage add volcengine --plan coding --use-local
+token-usage add antigravity --use-local
 
-# 添加 Antigravity CLI 登录（Google AI Pro 配额）
-token-usage provider add antigravity --use-local
-
-# 非交互式添加自定义供应商（配额查询可用时才会保存）
-token-usage provider add custom --name my-glm --query-type zai-glm \
+# 创建自定义 Provider + 第一个账户（实时配额查询通过后才保存）
+token-usage add my-glm main --query-type zai-glm \
   --base-url https://api.z.ai --key <api-key>
 
-# MiniMax M Plan。复用 opencode auth.json 中已配置的 Key
+# MiniMax M Plan：复用 opencode auth.json 中已配置的 Key
 # （中国区条目 id 为 minimax-cn；国际区使用 api.minimax.io）
-token-usage provider add custom --name minimax --query-type minimax \
+token-usage add minimax main --query-type minimax \
   --base-url https://api.minimaxi.com --from-opencode minimax-cn
+```
 
-# 停用/删除
+### 查看 / 删除账户
+
+```bash
+# 按 Provider 分组列出账户（-> 标记默认账户）
+token-usage ls
+token-usage ls opencode          # 只看某个 Provider
+
+# 删除账户；省略参数时交互选择
+token-usage rm opencode/work
+# 自定义 Provider 的最后一个账户被删除时，Provider 会一并移除
+```
+
+`token-usage` 只做查询，不会修改 opencode 自己的 `auth.json`。
+
+### Provider 管理（较少使用）
+
+```bash
+token-usage provider list
+
+# 只定义自定义 Provider，不添加账户（之后用 'add' 添加）
+token-usage provider add my-glm --query-type zai-glm \
+  --base-url https://api.z.ai
+
+# 启用内置预设
+token-usage provider add claude
+
 token-usage provider disable claude
+token-usage provider enable claude
 token-usage provider remove my-glm
 ```
 
-### 账户（按供应商）
+`provider add` 只创建 Provider 定义；账户和 Key 通过 `token-usage add` 添加并校验。
+
+`export` / `import` 仍可用于备份和迁移（不含密钥）：
 
 ```bash
-# 给供应商添加账户（预设会先检测本地登录）
-token-usage account add claude
-token-usage account add opencode work
-
-# 复用 opencode 自身 auth.json 中当前配置的 Key
-token-usage account add opencode local --use-local
-
-# 为 opencode.json 中检测到的每个火山账号各注册一个账户
-token-usage account add volcengine --use-local
-
-# 复用 Antigravity CLI 登录
-token-usage account add antigravity --use-local
-
-# 按供应商分组列出账户（-> 标记默认账户）
-token-usage account list
-
-# 设置供应商的默认账户
-token-usage account switch volcengine coding
-
-# 对 opencode 同时会更新 opencode 自己的 auth.json
-token-usage account switch opencode work
-
-# 校验账户的配额查询是否可用
-token-usage account test opencode/work
-
-# 导出/导入元数据（不含密钥）
-token-usage account export
-token-usage account import accounts.json
+token-usage export
+token-usage import accounts.json
 ```
+
+> 日常只需要 `add` / `rm` / `ls`，以及默认的配额视图。
 
 ### 配额
 
 ```bash
-# 查看每个供应商所有账户的配额
-token-usage quota
+# 查看所有已配置账户的用量
+token-usage
 
 # 过滤：供应商、账户，或 供应商/账户
-token-usage quota volcengine
-token-usage quota -n work
-token-usage quota -n opencode/work
+token-usage volcengine
+token-usage -n work
+token-usage -n opencode/work
 
 # JSON 输出（percent = 已用，remaining = 剩余）
-token-usage quota --json
+token-usage --json
 ```
 
 人类可读表格显示**剩余百分比**：进度条越满表示剩余越多，红色空条表示已用尽。
-
-### 模型
-
-```bash
-# 列出可用模型（opencode 供应商）
-token-usage models
-```
 
 ### 诊断
 
@@ -307,10 +310,10 @@ tu lang en
 
 ```bash
 # 仅本次运行使用中文（不持久化）
-token-usage --lang zh quota
+token-usage --lang zh
 
 # 环境变量（优先级高于配置）
-TOKEN_USAGE_LANG=zh token-usage quota
+TOKEN_USAGE_LANG=zh token-usage
 ```
 
 ### 语言优先级
@@ -325,19 +328,12 @@ TOKEN_USAGE_LANG=zh token-usage quota
 
 | 命令 | 别名 |
 |---------|-------|
-| `providers` | `p` |
+| `add` | `a` |
+| `rm` | `remove` |
+| `ls` | `list` |
+| `export` | `ae` |
+| `import` | `ai` |
 | `provider` | `pr` |
-| `account` | `a` |
-| `account add` | `aa` |
-| `account list` | `al` |
-| `account remove` | `ar` |
-| `account switch` | `sw` |
-| `account test` | `t` |
-| `account export` | `ae` |
-| `account import` | `ai` |
-| `quota` | `q` |
-| `models` | `m` |
-| `current` | `cc` |
 | `token-usage` | `tu`（shell 别名） |
 
 ## 全局标志
@@ -421,7 +417,7 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | 启用/停用供应商 |
 | `providers.*.endpoint` | - | 自定义 API 端点 |
-| `providers.*.default_account` | - | `account switch` 的默认账户，并用于同步 OpenCode 认证 |
+| `providers.*.default_account` | - | 列表中用 `->` 标记的默认账户 |
 | `providers.*.accounts.*.source` | manual | `manual`（凭据存储）或 `local`（工具自身登录） |
 | `providers.*.accounts.*.opencode_auth` | - | local 账户读取的 opencode auth.json 条目（`opencode-go`、`minimax-cn` 等） |
 | `custom.*.query_type` | 必填 | 内置查询实现 |

@@ -15,21 +15,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// presetMenu describes the built-in providers offered by `provider add`.
-type presetMenu struct {
-	id    string
-	label string
-}
-
-var presetMenuItems = []presetMenu{
-	{"opencode", "opencode-go      OpenCode Go"},
-	{"claude", "claude           Claude (uses local Claude Code login by default)"},
-	{"codex", "codex            Codex (uses local Codex login by default)"},
-	{"antigravity", "antigravity      Antigravity (Gemini via the official agy CLI)"},
-	{"volcengine", "volcengine       Volcano Engine (Coding Plan)"},
-	{"custom", "custom           Custom provider (name + base URL + API key)"},
-}
-
 var providerCmd = &cobra.Command{
 	Use:     "provider",
 	Aliases: []string{"pr"},
@@ -42,7 +27,7 @@ wrap one of the built-in query implementations (zai-glm, kimi, minimax,
 deepseek, openai-compatible) with your own base URL and API key, and are
 only saved after a live quota query succeeds.
 
-Run 'token-usage provider add' to register a new provider.`,
+Run 'token-usage add' to create a provider together with its first account.`,
 }
 
 var providerListCmd = &cobra.Command{
@@ -54,6 +39,7 @@ var providerListCmd = &cobra.Command{
 Shows, for every preset and custom provider: display name, enabled state,
 number of accounts, the default account name, and per-account details
 (credential source, masked key id, plan).`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
 		if err != nil {
@@ -67,6 +53,125 @@ number of accounts, the default account name, and per-account details
 
 		return writeOutput(renderProviderList(cfg))
 	},
+}
+
+var providerAddCmd = &cobra.Command{
+	Use:   "add [provider]",
+	Short: "Add or enable a provider",
+	Long: `Add a provider definition, or enable a built-in preset.
+
+Custom providers are defined by an id, a query implementation, and a base
+URL. They start with no accounts; add one with 'token-usage add <provider>'.
+
+Examples:
+  token-usage provider add                  # interactive
+  token-usage provider add claude           # enable a preset
+  token-usage provider add my-glm --query-type zai-glm \
+      --base-url https://api.z.ai`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: runProviderAdd,
+}
+
+// presetProviderIDs are the built-in providers that provider add can enable.
+var presetProviderIDs = []string{"opencode", "claude", "codex", "antigravity", "volcengine"}
+
+func runProviderAdd(cmd *cobra.Command, args []string) error {
+	cfgPath, err := getConfigPath()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	configureAuthFromConfig(cfg)
+
+	reader := bufio.NewReader(os.Stdin)
+	id := ""
+	if len(args) > 0 {
+		id = args[0]
+	}
+
+	if id == "" {
+		options := append([]string{}, presetProviderIDs...)
+		options = append(options, i18n.T("prompt.provider_add_custom"))
+		idx, err := promptSelect(reader, i18n.T("prompt.provider_add_type"), options)
+		if err != nil {
+			return err
+		}
+		if idx < len(presetProviderIDs) {
+			id = presetProviderIDs[idx]
+		}
+	}
+
+	if id == "custom" {
+		id = ""
+	}
+
+	if id != "" {
+		if _, ok := cfg.Providers[id]; ok {
+			ensureProviderEnabled(cfg, id, true)
+			if err := config.SaveConfig(cfg, cfgPath); err != nil {
+				return err
+			}
+			fmt.Printf(i18n.T("output.provider.add_preset")+"\n", id, id)
+			return nil
+		}
+		if _, ok := cfg.Custom[id]; ok {
+			return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", id))
+		}
+	}
+
+	name := id
+	if name == "" {
+		v, err := promptInput(reader, i18n.T("prompt.provider_name"))
+		if err != nil {
+			return err
+		}
+		name = v
+	}
+	if strings.ContainsAny(name, " \n\x00:") {
+		return errors.New(i18n.T("error.provider.name_spaces"))
+	}
+	if _, exists := cfg.Providers[name]; exists {
+		return fmt.Errorf("%s", i18n.T("error.provider.name_conflicts", name))
+	}
+	if _, exists := cfg.Custom[name]; exists {
+		return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", name))
+	}
+
+	if addQueryType == "" {
+		opts := append([]string{}, provider.BuiltinKeyQueries...)
+		idx, err := promptSelect(reader, i18n.T("prompt.query_impl"), opts)
+		if err != nil {
+			return err
+		}
+		addQueryType = opts[idx]
+	}
+	if _, ok := provider.LookupKeyQuery(addQueryType); !ok {
+		return fmt.Errorf("%s", i18n.T("error.provider.unknown_query_type", addQueryType, strings.Join(provider.BuiltinKeyQueries, ", ")))
+	}
+
+	baseURL := strings.TrimSuffix(addBaseURL, "/")
+	if baseURL == "" {
+		v, err := promptInput(reader, i18n.T("prompt.base_url"))
+		if err != nil {
+			return err
+		}
+		baseURL = strings.TrimSuffix(v, "/")
+	}
+
+	cfg.Custom[name] = config.CustomProvider{
+		QueryType: addQueryType,
+		BaseURL:   baseURL,
+		Enabled:   true,
+		Accounts:  map[string]config.Account{},
+	}
+	if err := config.SaveConfig(cfg, cfgPath); err != nil {
+		return err
+	}
+	fmt.Printf(i18n.T("output.provider.add_custom")+"\n", name, name)
+	return nil
 }
 
 func renderProviderList(cfg *config.Config) string {
@@ -168,106 +273,15 @@ func sortedAccountNames(accounts map[string]config.Account) []string {
 }
 
 var (
-	addProviderType string
-	addAccountName  string
-	addQueryType    string
-	addBaseURL      string
-	addAPIKey       string
-	addPlan         string
-	addUseLocal     bool
-	addProfile      string
-	addLocalRef     string
-	addArkcliHome   string
-	addOpencodeAuth string
+	addQueryType string
+	addBaseURL   string
 )
 
-var providerAddCmd = &cobra.Command{
-	Use:   "add [type]",
-	Short: "Add a provider (preset or custom)",
-	Long: `Add a provider interactively, or non-interactively with flags.
-
-Presets: opencode, claude, codex, antigravity, volcengine
-Custom:  provider add custom --name <id> --query-type <zai-glm|kimi|minimax|deepseek|openai-compatible>
-         --base-url <url> --key <api-key>
-
-Preset providers detect local logins (Claude Code, Codex, opencode.json,
-Antigravity CLI) and offer to reuse them without modifying those files. The
-Volcano Engine preset reads its API key from ~/.config/opencode/opencode.json
-automatically.
-
-Custom providers are validated with a live quota query before being saved:
-if the query fails (bad key, unreachable URL, no quota endpoint) nothing is
-written and the reason is printed.
-
-Examples:
-  token-usage provider add                        # interactive menu
-  token-usage provider add antigravity --use-local
-  token-usage provider add volcengine --plan coding --use-local
-  token-usage provider add custom --name my-glm --query-type zai-glm \
-      --base-url https://api.z.ai --key <api-key>`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		providerType := addProviderType
-		if len(args) > 0 {
-			providerType = args[0]
-		}
-
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
-
-		reader := bufio.NewReader(os.Stdin)
-		if providerType == "" {
-			opts := make([]string, len(presetMenuItems))
-			for i, item := range presetMenuItems {
-				opts[i] = item.label
-			}
-			idx, err := promptSelect(reader, i18n.T("output.provider.add.provider_type"), opts)
-			if err != nil {
-				return err
-			}
-			providerType = presetMenuItems[idx].id
-		}
-
-		if addOpencodeAuth != "" && providerType != "custom" {
-			return errors.New(i18n.T("error.account.opencode_auth_custom_only"))
-		}
-
-		switch providerType {
-		case "opencode", "claude", "codex", "antigravity", "volcengine":
-			return addPresetProvider(cfg, cfgPath, reader, providerType, addOpts{
-				name:     addAccountName,
-				apiKey:   addAPIKey,
-				useLocal: addUseLocal,
-				plan:     addPlan,
-				profile:  addProfile,
-				localRef: addLocalRef,
-				home:     addArkcliHome,
-			})
-		case "custom":
-			return addCustomProvider(cfg, cfgPath, reader, addOpts{
-				name:         addAccountName,
-				apiKey:       addAPIKey,
-				queryType:    addQueryType,
-				baseURL:      addBaseURL,
-				opencodeAuth: addOpencodeAuth,
-			})
-		default:
-			return fmt.Errorf("%s", i18n.T("error.provider.unknown_type", providerType))
-		}
-	},
-}
-
-// addOpts carries the non-interactive flags shared by `provider add` and
-// `account add`. Empty values trigger interactive prompts.
+// addOpts carries the non-interactive flags used by the add command.
+// Empty values trigger interactive prompts.
 type addOpts struct {
 	name         string
+	accName      string // custom provider: first account name (default "main")
 	apiKey       string
 	useLocal     bool
 	plan         string
@@ -292,7 +306,7 @@ func arkcliProfileOptions(profiles []provider.ArkcliProfile) []string {
 			label += " [" + pr.Type + "]"
 		}
 		if pr.IsDefault {
-			label += i18n.T("output.account.switch.current_marker")
+			label += i18n.T("output.account.default_marker")
 		}
 		opts = append(opts, label)
 	}
@@ -341,7 +355,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		}
 	}
 	if localDesc != "" && !useLocal && opts.apiKey == "" {
-		yes, err := promptYesNo(reader, fmt.Sprintf("  Detected local account (%s). Use it?", localDesc), true)
+		yes, err := promptYesNo(reader, "  "+i18n.T("output.provider.add.detected_local", localDesc), true)
 		if err != nil {
 			return err
 		}
@@ -577,10 +591,9 @@ func addVolcengineLocalAccounts(cfg *config.Config, cfgPath string, p config.Pre
 
 	if !provider.ArkcliAvailable() {
 		fmt.Println()
-		fmt.Println("  NOTE: arkcli is not installed. Keys will be probed for validity,")
-		fmt.Println("  but full quota windows need the official CLI:")
-		fmt.Println("    npm i -g @volcengine/ark-cli && arkcli auth login")
-		fmt.Println("  (its installer injects skills into local AI agents; skip with ARKCLI_SKIP_POSTINSTALL=1)")
+		for _, line := range strings.Split(i18n.T("output.provider.add.arkcli_note"), "\n") {
+			fmt.Println("  " + line)
+		}
 		fmt.Println()
 	}
 	fmt.Println("  " + i18n.T("output.provider.add.run_quota"))
@@ -659,6 +672,14 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", name))
 	}
 
+	accName := opts.accName
+	if accName == "" {
+		accName = "main"
+	}
+	if strings.ContainsAny(accName, "/\n\x00:") {
+		return errors.New(i18n.T("error.account.name_invalid"))
+	}
+
 	queryType := opts.queryType
 	if queryType == "" {
 		opts2 := make([]string, 0, len(provider.BuiltinKeyQueries))
@@ -716,8 +737,6 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		return errors.New(i18n.T("error.provider.validation_failed"))
 	}
 
-	accName := "main"
-
 	cfg.Custom[name] = config.CustomProvider{
 		QueryType:      queryType,
 		BaseURL:        baseURL,
@@ -762,32 +781,32 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 	switch providerType {
 	case "opencode":
 		if key, err := opencodeAuthKey("opencode-go"); err == nil && key != "" {
-			return "OpenCode login at " + opencodeAuthPath()
+			return i18n.T("provider.local.opencode", opencodeAuthPath())
 		}
 	case "claude":
 		p := cfg.Providers["claude"]
 		path := p.CredentialPath(providerType, home)
 		if fileExists(path) {
-			return "Claude Code login at " + path
+			return i18n.T("provider.local.claude", path)
 		}
 	case "codex":
 		p := cfg.Providers["codex"]
 		path := p.CredentialPath(providerType, home)
 		if fileExists(path) {
-			return "Codex login at " + path
+			return i18n.T("provider.local.codex", path)
 		}
 	case "antigravity":
 		if provider.AntigravityAvailable() {
 			if path := provider.AntigravityTokenPath(); fileExists(path) {
-				return "Antigravity CLI login at " + path
+				return i18n.T("provider.local.antigravity_cli", path)
 			}
-			return "Antigravity CLI (agy)"
+			return i18n.T("provider.local.antigravity")
 		}
 	case "volcengine":
 		p := cfg.Providers["volcengine"]
 		path := p.CredentialPath(providerType, home)
 		if entries, err := volcengineOpencodeEntries(path); err == nil && len(entries) > 0 {
-			return fmt.Sprintf("%d API key(s) in %s", len(entries), path)
+			return i18n.T("provider.local.volcengine", len(entries), path)
 		}
 	}
 	return ""
@@ -853,7 +872,7 @@ var providerEnableCmd = &cobra.Command{
 	Use:   "enable <provider>",
 	Short: "Enable a provider",
 	Long: `Enable a provider (preset or custom). Disabled providers are skipped
-by quota/provider views and 'provider add' can also enable a preset.`,
+by quota/provider views and 'token-usage add' can also enable a preset.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return setProviderEnabled(args[0], true)
@@ -896,22 +915,13 @@ func setProviderEnabled(id string, enabled bool) error {
 	if enabled {
 		state = i18n.T("output.provider.list.enabled")
 	}
-	fmt.Printf("Provider '%s' %s\n", id, state)
+	fmt.Printf(i18n.T("output.provider.state")+"\n", id, state)
 	return nil
 }
 
 func init() {
-	providerAddCmd.Flags().StringVar(&addProviderType, "type", "", "provider type (opencode|claude|codex|antigravity|volcengine|custom)")
-	providerAddCmd.Flags().StringVar(&addAccountName, "name", "", "account/provider name")
 	providerAddCmd.Flags().StringVar(&addQueryType, "query-type", "", "custom query implementation (zai-glm|kimi|minimax|deepseek|openai-compatible)")
 	providerAddCmd.Flags().StringVar(&addBaseURL, "base-url", "", "custom provider base URL")
-	providerAddCmd.Flags().StringVar(&addAPIKey, "key", "", "API key (prompts interactively when omitted)")
-	providerAddCmd.Flags().StringVar(&addPlan, "plan", "", "volcengine plan (coding|agent)")
-	providerAddCmd.Flags().BoolVar(&addUseLocal, "use-local", false, "reuse the locally detected account")
-	providerAddCmd.Flags().StringVar(&addProfile, "profile", "", "volcengine arkcli profile (multi-account)")
-	providerAddCmd.Flags().StringVar(&addLocalRef, "opencode-provider", "", "volcengine: opencode.json provider entry to read the key from (multi-account)")
-	providerAddCmd.Flags().StringVar(&addArkcliHome, "arkcli-home", "", "volcengine: alternate arkcli HOME directory holding a separate login (multi-account)")
-	providerAddCmd.Flags().StringVar(&addOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
 
 	providerCmd.AddCommand(providerListCmd)
 	providerCmd.AddCommand(providerAddCmd)

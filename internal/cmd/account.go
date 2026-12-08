@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
-	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,21 +18,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var accountCmd = &cobra.Command{
-	Use:     "account",
-	Aliases: []string{"a"},
-	Short:   "Manage accounts per provider",
-	Long: `Manage accounts within providers.
-
-Every account belongs to a provider (e.g. opencode/work, claude/local).
-Accounts with source "manual" keep their API key in the credential store;
-accounts with source "local" are read from the tool's own login files
-(Claude Code, Codex, Antigravity CLI) or from opencode's auth.json /
-opencode.json at query time.
-
-Run 'token-usage account add' to register a new account.`,
-}
-
 var (
 	acctProvider     string
 	acctKey          string
@@ -46,88 +28,6 @@ var (
 	acctHome         string
 	acctOpencodeAuth string
 )
-
-var accountAddCmd = &cobra.Command{
-	Use:   "add [provider] [name]",
-	Short: "Add an account to a provider",
-	Long: `Add an account to a provider.
-
-Presets (opencode, claude, codex, antigravity, volcengine) detect local logins and
-to reuse them without touching those files. With no arguments this is
-interactive.
-
-For volcengine, each arkcli login profile is one Volcano account; bind a
-profile (or provide its API key) per account to track several plans.
-
-Non-interactive examples:
-  token-usage account add opencode work --key sk-...
-  token-usage account add opencode local --use-local
-  token-usage account add volcengine --plan coding --use-local
-  token-usage account add antigravity --use-local
-  token-usage account add volcengine phone2 --profile coding-plan_cn-beijing_personal_2
-  token-usage account add my-glm main --key zai-...   # custom provider`,
-	Args: cobra.MaximumNArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		providerID := acctProvider
-		name := ""
-		if len(args) > 0 {
-			providerID = args[0]
-		}
-		if len(args) > 1 {
-			name = args[1]
-		}
-
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
-
-		reader := bufio.NewReader(os.Stdin)
-		if providerID == "" {
-			var known []string
-			for _, pa := range cfg.AllAccounts() {
-				known = appendUnique(known, pa.ProviderID)
-			}
-			for id := range cfg.Providers {
-				known = appendUnique(known, id)
-			}
-			for id := range cfg.Custom {
-				known = appendUnique(known, id)
-			}
-			sort.Strings(known)
-			idx, err := promptSelect(reader, "Provider:", known)
-			if err != nil {
-				return err
-			}
-			providerID = known[idx]
-		}
-
-		if _, _, err := cfg.FindProvider(providerID); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.account.provider_not_found_add_first", providerID))
-		}
-
-		if acctOpencodeAuth != "" && !isCustom(cfg, providerID) {
-			return errors.New(i18n.T("error.account.opencode_auth_custom_only"))
-		}
-		if isCustom(cfg, providerID) {
-			return addCustomAccount(cfg, cfgPath, reader, providerID, name, acctOpencodeAuth)
-		}
-		return addPresetProvider(cfg, cfgPath, reader, providerID, addOpts{
-			name:     name,
-			apiKey:   acctKey,
-			useLocal: acctUseLocal,
-			plan:     acctPlan,
-			profile:  acctProfile,
-			localRef: acctLocalRef,
-			home:     acctHome,
-		})
-	},
-}
 
 func appendUnique(list []string, v string) []string {
 	for _, item := range list {
@@ -211,6 +111,7 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		CreatedAt:    timeNow(),
 		LastVerified: timeNow(),
 	}
+	custom.Enabled = true
 	cfg.Custom[providerID] = custom
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		if source == config.SourceManual {
@@ -222,28 +123,23 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 	return nil
 }
 
-var accountListCmd = &cobra.Command{
-	Use:     "list",
-	Aliases: []string{"al"},
-	Short:   "List accounts grouped by provider",
-	Long: `List accounts grouped by provider.
+// runAccountList loads config and renders the account list.
+func runAccountList(cmd *cobra.Command, args []string) error {
+	providerFilter := acctProvider
+	if len(args) > 0 {
+		providerFilter = args[0]
+	}
+	cfgPath, err := getConfigPath()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	configureAuthFromConfig(cfg)
 
-Each line shows provider/account, credential source, masked key id (manual
-accounts only), verification status, and the last verified time. The arrow
-(->) marks the provider's default account. Filter with --provider.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
-
-		return writeOutput(renderAccountList(cfg, acctProvider))
-	},
+	return writeOutput(renderAccountList(cfg, providerFilter))
 }
 
 func renderAccountList(cfg *config.Config, providerFilter string) string {
@@ -294,14 +190,14 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 		fmt.Fprintf(&out, "  %s\n", g.display)
 		for _, pa := range g.accounts {
 			acc := pa.Data
-			status := "unverified"
-			lastVerified := "never"
+			status := i18n.T("output.account.list.unverified")
+			lastVerified := i18n.T("output.account.list.never")
 			if !acc.LastVerified.IsZero() {
 				lastVerified = formatRelativeTime(acc.LastVerified)
 				if time.Since(acc.LastVerified) < 24*time.Hour {
-					status = "ok"
+					status = i18n.T("output.account.list.ok")
 				} else {
-					status = "stale"
+					status = i18n.T("output.account.list.stale")
 				}
 			}
 			marker := "  "
@@ -310,84 +206,125 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			}
 			keyID := ""
 			if acc.KeyID != "" {
-				keyID = "  Key: sk-..." + acc.KeyID
+				keyID = "  " + i18n.T("output.account.list.key") + ": sk-..." + acc.KeyID
 			}
 			profile := ""
 			if acc.Profile != "" {
-				profile = "  Profile: " + acc.Profile
+				profile = "  " + i18n.T("output.account.list.profile") + ": " + acc.Profile
 			}
 			home := ""
 			if acc.ArkcliHome != "" {
-				home = "  arkcli-home: " + acc.ArkcliHome
+				home = "  " + i18n.T("output.account.list.arkcli_home") + ": " + acc.ArkcliHome
 			}
 			authRef := ""
 			if acc.OpencodeAuth != "" {
-				authRef = "  opencode-auth: " + acc.OpencodeAuth
+				authRef = "  " + i18n.T("output.account.list.opencode_auth") + ": " + acc.OpencodeAuth
 			}
 			padded := pa.ProviderID + "/" + pa.Account
 			padded += strings.Repeat(" ", nameWidth-runewidth.StringWidth(padded))
-			fmt.Fprintf(&out, "  %s%s  Source: %-5s %s  Status: %-10s  Last verified: %s%s%s%s\n",
-				marker, padded, acc.Source, keyID, status, lastVerified, profile, home, authRef)
+			status += strings.Repeat(" ", max(0, 10-runewidth.StringWidth(status)))
+			fmt.Fprintf(&out, "  %s%s  %s: %-5s %s  %s: %s  %s: %s%s%s%s\n",
+				marker, padded,
+				i18n.T("output.account.list.source"), acc.Source,
+				keyID,
+				i18n.T("output.account.list.status"), status,
+				i18n.T("output.account.list.last_verified"), lastVerified,
+				profile, home, authRef)
 		}
 		out.WriteString("\n")
 	}
 	return out.String()
 }
 
-var accountRemoveCmd = &cobra.Command{
-	Use:     "remove <provider> <account>",
-	Aliases: []string{"ar"},
-	Short:   "Remove an account",
-	Long: `Remove an account and its stored API key.
+// runAccountRemove removes one account, optionally choosing it interactively.
+func runAccountRemove(cmd *cobra.Command, args []string) error {
+	cfgPath, err := getConfigPath()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	configureAuthFromConfig(cfg)
 
-Accepted argument forms:
-  token-usage account remove <provider> <account>
-  token-usage account remove <provider>/<account>
-  token-usage account remove <account>       # only when the name is unique
+	providerID, accountName, err := resolveOrPickAccount(cfg, args, i18n.T("prompt.account.select_remove"))
+	if err != nil {
+		return err
+	}
 
-For custom providers with a single account this leaves the provider
-defined but empty; use 'token-usage provider remove' to delete it fully.`,
-	Args: cobra.MaximumNArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
+	providerRemoved := removeAccount(cfg, providerID, accountName)
+	if err := config.SaveConfig(cfg, cfgPath); err != nil {
+		return err
+	}
 
-		providerID, accountName, err := resolveProviderAccount(cfg, args)
-		if err != nil {
-			return err
-		}
+	if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
+		return fmt.Errorf("%s", i18n.T("error.account.key_delete_failed", err))
+	}
+	fmt.Printf("%s", i18n.T("output.account.remove.removed", providerID, accountName))
+	if providerRemoved {
+		fmt.Printf("%s", i18n.T("output.account.remove.provider_removed", providerID))
+	}
+	return nil
+}
 
-		if p, ok := cfg.Providers[providerID]; ok {
-			delete(p.Accounts, accountName)
-			if p.DefaultAccount == accountName {
-				p.DefaultAccount = ""
-			}
-			cfg.Providers[providerID] = p
-		} else if c, ok := cfg.Custom[providerID]; ok {
-			delete(c.Accounts, accountName)
-			if c.DefaultAccount == accountName {
-				c.DefaultAccount = ""
-			}
-			cfg.Custom[providerID] = c
-		}
+// resolveOrPickAccount resolves positional arguments, or asks the user to
+// pick an account when none were given.
+func resolveOrPickAccount(cfg *config.Config, args []string, title string) (string, string, error) {
+	if len(args) > 0 {
+		return resolveProviderAccount(cfg, args)
+	}
+	return pickAccount(cfg, title)
+}
 
-		if err := config.SaveConfig(cfg, cfgPath); err != nil {
-			return err
+// pickAccount shows every configured account and returns the chosen pair.
+func pickAccount(cfg *config.Config, title string) (string, string, error) {
+	accounts := cfg.AllAccounts()
+	if len(accounts) == 0 {
+		return "", "", errors.New(i18n.T("error.account.none_configured"))
+	}
+	opts := make([]string, len(accounts))
+	for i, pa := range accounts {
+		opts[i] = pa.ProviderID + "/" + pa.Account
+		if pa.Data.KeyID != "" {
+			opts[i] += "  sk-..." + pa.Data.KeyID
 		}
+		if pa.Account == defaultAccountFor(cfg, pa.ProviderID) {
+			opts[i] += i18n.T("output.account.default_marker")
+		}
+	}
+	idx, err := promptSelect(bufio.NewReader(os.Stdin), title, opts)
+	if err != nil {
+		return "", "", err
+	}
+	return accounts[idx].ProviderID, accounts[idx].Account, nil
+}
 
-		if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.account.key_delete_failed", err))
+// removeAccount deletes one account from cfg. It reports whether the parent
+// custom provider was left empty and therefore removed too.
+func removeAccount(cfg *config.Config, providerID, accountName string) (providerRemoved bool) {
+	if p, ok := cfg.Providers[providerID]; ok {
+		delete(p.Accounts, accountName)
+		if p.DefaultAccount == accountName {
+			p.DefaultAccount = ""
 		}
-		fmt.Printf("Account '%s/%s' removed\n", providerID, accountName)
-		return nil
-	},
+		cfg.Providers[providerID] = p
+		return false
+	}
+	c, ok := cfg.Custom[providerID]
+	if !ok {
+		return false
+	}
+	delete(c.Accounts, accountName)
+	if c.DefaultAccount == accountName {
+		c.DefaultAccount = ""
+	}
+	if len(c.Accounts) == 0 {
+		delete(cfg.Custom, providerID)
+		return true
+	}
+	cfg.Custom[providerID] = c
+	return false
 }
 
 // resolveProviderAccount turns CLI args into a (provider, account) pair.
@@ -431,187 +368,6 @@ func resolveProviderAccount(cfg *config.Config, args []string) (string, string, 
 	return "", "", errors.New(i18n.T("error.account.usage_remove"))
 }
 
-var accountSwitchCmd = &cobra.Command{
-	Use:     "switch [provider] [account]",
-	Aliases: []string{"sw"},
-	Short:   "Set the default account for a provider",
-	Long: `Set the default account for its provider.
-
-Accepted argument forms (interactive picker when omitted):
-  token-usage account switch                        # pick provider + account
-  token-usage account switch <provider>             # pick account of provider
-  token-usage account switch <provider> <account>
-  token-usage account switch <provider>/<account>
-
-For the opencode provider this also writes the key into opencode's own
-auth.json (the classic switch), so the change applies to opencode after
-running /connect there. Other providers only record the default marker used
-by 'provider list' and 'account list'.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
-
-		// A single argument that names an existing provider means "pick an
-		// account of that provider interactively".
-		if len(args) == 1 && !strings.Contains(args[0], "/") {
-			if accounts, _, err := cfg.FindProvider(args[0]); err == nil {
-				names := sortedAccountNames(accounts)
-				if len(names) == 0 {
-					return fmt.Errorf("%s", i18n.T("error.account.no_accounts", args[0]))
-				}
-				if len(names) == 1 {
-					args = []string{args[0], names[0]}
-				} else {
-					reader := bufio.NewReader(os.Stdin)
-					opts := make([]string, len(names))
-					def := defaultAccountFor(cfg, args[0])
-					for i, n := range names {
-						marker := ""
-						if n == def {
-							marker = i18n.T("output.account.switch.current_marker")
-						}
-						keyID := accounts[n].KeyID
-						if keyID != "" {
-							keyID = "  sk-..." + keyID
-						}
-						opts[i] = n + keyID + marker
-					}
-					idx, err := promptSelect(reader, "Switch account for '"+args[0]+"':", opts)
-					if err != nil {
-						return err
-					}
-					args = []string{args[0], names[idx]}
-				}
-			}
-		}
-
-		providerID, accountName, err := resolveProviderAccount(cfg, args)
-		if err != nil {
-			return err
-		}
-
-		// Record the marker.
-		if p, ok := cfg.Providers[providerID]; ok {
-			p.DefaultAccount = accountName
-			cfg.Providers[providerID] = p
-		} else if c, ok := cfg.Custom[providerID]; ok {
-			c.DefaultAccount = accountName
-			cfg.Custom[providerID] = c
-		}
-		if err := config.SaveConfig(cfg, cfgPath); err != nil {
-			return err
-		}
-
-		fmt.Printf("%s", "  "+i18n.T("output.account.switch.current", providerID, accountName)+"\n")
-
-		// opencode extra behavior: sync opencode auth.json.
-		if providerID == "opencode" {
-			apiKey, err := resolveAccountKey(cfg, providerID, accountName)
-			if err != nil {
-				return fmt.Errorf("%s", i18n.T("error.account.key_retrieve_failed", err))
-			}
-			providers, err := readAuthJSON()
-			if err != nil {
-				return err
-			}
-			providers["opencode-go"] = authProvider{Type: "api", Key: apiKey}
-			if err := writeAuthJSON(providers); err != nil {
-				return err
-			}
-			fmt.Printf("%s", "  "+i18n.T("output.account.switch.auth_updated", auth.ExtractKeyID(apiKey))+"\n")
-			if switchClipboard {
-				if err := copyToClipboard(apiKey); err != nil {
-					fmt.Printf("%s", "  "+i18n.T("output.account.switch.clipboard_error", err)+"\n")
-				} else {
-					fmt.Println("  " + i18n.T("output.account.switch.clipboard_ok"))
-					fmt.Println("  " + i18n.T("output.account.switch.clipboard_warn"))
-				}
-			}
-			fmt.Println("  " + i18n.T("output.account.switch.run_connect"))
-		}
-		return nil
-	},
-}
-
-var accountTestCmd = &cobra.Command{
-	Use:     "test [provider] [account]",
-	Aliases: []string{"t"},
-	Short:   "Validate that quota querying works for an account",
-	Long: `Validate that quota querying works for an account.
-
-Performs one live quota query and prints the resolved windows plus any
-provider note (e.g. arkcli hints). On success the account's last-verified
-timestamp is refreshed.
-
-Accepted argument forms are the same as 'account remove' (pair, slash form,
-or unique bare account name).`,
-	Args: cobra.MaximumNArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
-
-		providerID, accountName, err := resolveProviderAccount(cfg, args)
-		if err != nil {
-			return err
-		}
-
-		targets, _, err := buildTargets(cfg, providerID, accountName)
-		if err != nil {
-			return err
-		}
-		if len(targets) == 0 {
-			return fmt.Errorf("%s", i18n.T("error.account.cannot_build_query", providerID, accountName))
-		}
-
-		fmt.Printf("%s", "  "+i18n.T("output.account.test.testing", providerID, accountName)+"\n")
-		usage, err := targets[0].query()
-		if err != nil {
-			return fmt.Errorf("%s", i18n.T("output.account.test.failed", err))
-		}
-		touchLastVerified(cfg, providerID, accountName, cfgPath)
-		fmt.Printf("  "+i18n.T("output.account.test.ok")+"\n",
-			usage.PlanType,
-			windowPct(usage.Rolling), windowPct(usage.Weekly), windowPct(usage.Monthly))
-		if usage.Note != "" {
-			fmt.Printf("  %s\n", usage.Note)
-		}
-		return nil
-	},
-}
-
-func windowPct(w provider.QuotaWindow) string {
-	switch w.Status {
-	case provider.StatusUnknown, provider.StatusNone:
-		return "n/a"
-	case "idle":
-		return "idle"
-	case provider.StatusExhausted:
-		return "0%"
-	}
-	used := w.Percent
-	if used < 0 {
-		used = 0
-	}
-	if used > 100 {
-		used = 100
-	}
-	return strconv.Itoa(100-used) + "%"
-}
-
 type ExportAccount struct {
 	Provider string `json:"provider"`
 	Name     string `json:"name"`
@@ -632,7 +388,7 @@ type ImportData struct {
 	Accounts []ImportAccount `json:"accounts"`
 }
 
-var accountExportCmd = &cobra.Command{
+var exportCmd = &cobra.Command{
 	Use:     "export",
 	Aliases: []string{"ae"},
 	Short:   "Export account metadata (no secrets)",
@@ -640,6 +396,7 @@ var accountExportCmd = &cobra.Command{
 
 The output contains provider id, account name, and masked key id only —
 API keys are never written. Use with --output to write to a file.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
 		if err != nil {
@@ -679,7 +436,7 @@ API keys are never written. Use with --output to write to a file.`,
 	},
 }
 
-var accountImportCmd = &cobra.Command{
+var importCmd = &cobra.Command{
 	Use:     "import <file>",
 	Aliases: []string{"ai"},
 	Short:   "Import accounts from a JSON file",
@@ -783,116 +540,7 @@ are skipped with a reason; keys are stored before the config is updated.`,
 	},
 }
 
-func readAuthJSON() (map[string]authProvider, error) {
-	data, err := os.ReadFile(opencodeAuthPath())
-	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("error.account.auth_json_read", err))
-	}
-	var providers map[string]authProvider
-	if err := json.Unmarshal(data, &providers); err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("error.account.auth_json_parse", err))
-	}
-	return providers, nil
-}
-
-func writeAuthJSON(providers map[string]authProvider) error {
-	authDir := filepathDir(opencodeAuthPath())
-	if err := os.MkdirAll(authDir, 0700); err != nil {
-		return fmt.Errorf("%s", i18n.T("error.config.file_create_dir", err))
-	}
-	data, err := json.MarshalIndent(providers, "", "  ")
-	if err != nil {
-		return fmt.Errorf("%s", i18n.T("error.config.file_marshal", err))
-	}
-	tmpFile, err := os.CreateTemp(authDir, "auth.json.tmp.*")
-	if err != nil {
-		return fmt.Errorf("%s", i18n.T("error.config.file_temp", err))
-	}
-	tmpPath := tmpFile.Name()
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", i18n.T("error.config.file_temp_write", err))
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", i18n.T("error.config.file_temp_sync", err))
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", i18n.T("error.config.file_temp_close", err))
-	}
-	if err := os.Chmod(tmpPath, 0600); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", i18n.T("error.config.file_perms", err))
-	}
-	if err := os.Rename(tmpPath, opencodeAuthPath()); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("%s", i18n.T("error.config.file_replace", err))
-	}
-	return nil
-}
-
-var switchClipboard bool
-
-func copyToClipboard(text string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("pbcopy")
-	case "linux":
-		if _, err := exec.LookPath("xclip"); err == nil {
-			cmd = exec.Command("xclip", "-selection", "clipboard")
-		} else if _, err := exec.LookPath("xsel"); err == nil {
-			cmd = exec.Command("xsel", "--clipboard", "--input")
-		} else if _, err := exec.LookPath("clip.exe"); err == nil {
-			cmd = exec.Command("clip.exe")
-		} else {
-			return errors.New(i18n.T("error.account.clipboard_not_found"))
-		}
-	case "windows":
-		cmd = exec.Command("clip")
-	default:
-		return fmt.Errorf("%s", i18n.T("error.account.clipboard_unsupported", runtime.GOOS))
-	}
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
-}
-
-var clearClipboardCmd = &cobra.Command{
-	Use:     "clear-clipboard",
-	Aliases: []string{"clc"},
-	Short:   "Clear the system clipboard",
-	Long:    "Clear the system clipboard to remove any API key that was copied by 'account switch --clipboard'.",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := copyToClipboard(""); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.account.clear_clipboard_failed", err))
-		}
-		fmt.Println("  " + i18n.T("output.account.clear_clipboard.cleared"))
-		return nil
-	},
-}
-
 func init() {
-	accountAddCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "target provider")
-	accountAddCmd.Flags().StringVar(&acctKey, "key", "", "API key (prompts interactively when omitted)")
-	accountAddCmd.Flags().BoolVar(&acctUseLocal, "use-local", false, "reuse the locally detected account")
-	accountAddCmd.Flags().StringVar(&acctPlan, "plan", "", "volcengine plan (coding|agent)")
-	accountAddCmd.Flags().StringVar(&acctProfile, "profile", "", "volcengine arkcli profile (multi-account)")
-	accountAddCmd.Flags().StringVar(&acctLocalRef, "opencode-provider", "", "volcengine: opencode.json provider entry to read the key from (multi-account)")
-	accountAddCmd.Flags().StringVar(&acctHome, "arkcli-home", "", "volcengine: alternate arkcli HOME directory holding a separate login (multi-account)")
-	accountAddCmd.Flags().StringVar(&acctOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
-	accountListCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "filter by provider")
-
-	accountCmd.AddCommand(accountAddCmd)
-	accountCmd.AddCommand(accountListCmd)
-	accountCmd.AddCommand(accountRemoveCmd)
-	accountCmd.AddCommand(accountSwitchCmd)
-	accountCmd.AddCommand(accountTestCmd)
-	accountCmd.AddCommand(accountExportCmd)
-	accountCmd.AddCommand(accountImportCmd)
-	accountCmd.AddCommand(clearClipboardCmd)
-	accountSwitchCmd.Flags().BoolVarP(&switchClipboard, "clipboard", "c", false, "copy API key to clipboard after switching (opencode only)")
-	rootCmd.AddCommand(accountCmd)
+	rootCmd.AddCommand(exportCmd)
+	rootCmd.AddCommand(importCmd)
 }
