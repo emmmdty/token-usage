@@ -293,6 +293,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		}
 
 		display := displayName(pa.ProviderID, pa.Data.Plan, custom)
+		if custom != nil {
+			// Custom providers may inherit a catalog name/region.
+			display = providerDisplayName(cfg, pa.ProviderID)
+		}
 		name := display
 		if accountCount[pa.ProviderID] > 1 {
 			name = display + " · " + pa.Account

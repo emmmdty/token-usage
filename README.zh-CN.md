@@ -15,7 +15,7 @@
 - **多供应商支持** —— OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎（Coding/Agent Plan），以及自定义供应商（Z.ai GLM、Kimi、MiniMax M Plan、DeepSeek、openai 兼容）
 - **供应商 → 账户层级** —— 每个供应商支持多个账户
 - **本地登录检测** —— 自动检测 Claude/Codex/Opencode/Antigravity 的本地登录并提议复用，不改动这些文件本身
-- **内置 Provider 模板** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
+- **内置 Provider 目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义供应商实时校验** —— 只有配额查询真正可用的自定义供应商才会被保存
 - **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
@@ -41,6 +41,15 @@
 | **OpenRouter** | API Key | credits（管理 Key 可查购买/已用） |
 | **SiliconFlow** | API Key | 余额（按量付费） |
 | **openai 兼容** | API Key | 计费端点（如可用） |
+
+Z.ai GLM、MiniMax、Moonshot、SiliconFlow 都有独立的**国际**和中国区变体
+（Base URL 不同）。已存在的 Provider 会按“查询实现 + Base URL”匹配，所以旧的
+`minimax` 条目会显示成 MiniMax M Plan (China)，不会再重复出现一个 MiniMax。
+
+所有 Provider 在同一份目录中：原生登录型（opencode、Claude Code、Codex、
+Antigravity CLI、火山引擎）和 API Key 型（Z.ai、Kimi、MiniMax、DeepSeek、
+Moonshot、OpenRouter、SiliconFlow）在 `add` / `provider add` 里统一列出，
+区别只是凭证来源。
 
 ### Antigravity（Google AI Pro/Ultra）配额
 
@@ -186,21 +195,21 @@ tu add
 
 ### 添加账户 / Provider
 
-`add` 既可以给已有 Provider 添加账户，也可以直接选择内置模板
+`add` 既可以给已有 Provider 添加账户，也可以直接选择内置 Provider
 （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow），
 一次创建 Provider 和它的第一个账户。只有“只想定义 Provider、暂不加账户”时才需要
 `provider add`。
 
 ```bash
-# 交互式：选择已有 Provider 或内置模板
+# 交互式：选择已有 Provider 或内置 Provider
 token-usage add
 
-# 给已有 Provider 添加账户（预设会先检测本地登录）
+# 给已有 Provider 添加账户（原生登录型 Provider 会先检测本地登录）
 token-usage add claude
 token-usage add opencode work
 token-usage add opencode local --use-local
 
-# 选择模板后一次创建 Provider + 第一个账户
+# 选择内置 Provider 后一次创建 Provider + 第一个账户
 token-usage add deepseek main --key <api-key>
 
 # 火山引擎 / Antigravity
@@ -227,15 +236,15 @@ token-usage rm opencode/work
 ```bash
 token-usage provider list
 
-# 交互式：启用预设，或选择内置模板
+# 交互式：启用原生登录型或内置 Provider
 # （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow）
 token-usage provider add
 
-# 非交互式定义模板（暂不含账户）
+# 非交互式定义 Provider（暂不含账户）
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
 
-# 启用内置预设
+# 启用原生登录型 Provider
 token-usage provider add claude
 
 token-usage provider disable claude

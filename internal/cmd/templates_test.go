@@ -53,3 +53,20 @@ func TestAvailableTemplatesForAdd(t *testing.T) {
 		t.Errorf("expected %d templates, got %d", len(customProviderTemplates)-1, len(available))
 	}
 }
+
+func TestTemplateDedupByIdentity(t *testing.T) {
+	cfg := config.DefaultTestConfig()
+	cfg.Custom["mm"] = config.CustomProvider{
+		QueryType: "minimax",
+		BaseURL:   "https://api.minimaxi.com/",
+	}
+
+	for _, tmpl := range availableTemplatesForAdd(cfg) {
+		if tmpl.ID == "minimax-cn" {
+			t.Error("template with the same query implementation and base URL should be hidden")
+		}
+	}
+	if got := providerDisplayName(cfg, "mm"); got != "MiniMax M Plan (China)" {
+		t.Errorf("existing Minimax should inherit the template name, got %q", got)
+	}
+}

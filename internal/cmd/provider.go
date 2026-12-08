@@ -95,8 +95,12 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 	var def providerTemplate
 	haveDef := false
 	if id == "" {
-		options := append([]string{}, presetProviderIDs...)
-		for _, t := range customProviderTemplates {
+		templates := availableTemplatesForAdd(cfg)
+		options := make([]string, 0, len(presetProviderIDs)+len(templates)+1)
+		for _, presetID := range presetProviderIDs {
+			options = append(options, providerLabel(cfg, presetID))
+		}
+		for _, t := range templates {
 			options = append(options, templateLabel(t))
 		}
 		options = append(options, customBaseURLOption())
@@ -108,8 +112,8 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 		switch {
 		case idx < len(presetProviderIDs):
 			id = presetProviderIDs[idx]
-		case idx < len(presetProviderIDs)+len(customProviderTemplates):
-			def = customProviderTemplates[idx-len(presetProviderIDs)]
+		case idx < len(presetProviderIDs)+len(templates):
+			def = templates[idx-len(presetProviderIDs)]
 			haveDef = true
 		default:
 			def, err = resolveProviderDefinition(reader, "openai-compatible", "")
@@ -207,10 +211,12 @@ func renderProviderList(cfg *config.Config) string {
 			defAcc = c.DefaultAccount
 			accounts = c.Accounts
 			if c.DisplayName == "" {
-				queryTyp = " (" + c.QueryType + ")"
+				if _, matched := findTemplate(c.QueryType, c.BaseURL); !matched {
+					queryTyp = " (" + c.QueryType + ")"
+				}
 			}
 		}
-		display = displayName(id, planOf(accounts, defAcc), customPtr(cfg, id))
+		display = providerDisplayName(cfg, id)
 		if c, ok := cfg.Custom[id]; ok && c.DisplayName == "" && strings.EqualFold(c.QueryType, display) {
 			// "MiniMax (minimax)" is noise; the id already carries it.
 			queryTyp = ""

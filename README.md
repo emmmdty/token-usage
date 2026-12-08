@@ -15,7 +15,7 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Multi-provider support** — OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine (Coding/Agent Plan), plus custom providers (Z.ai GLM, Kimi, MiniMax M Plan, DeepSeek, openai-compatible)
 - **Provider → account hierarchy** — every provider supports multiple accounts
 - **Local login detection** — Claude/Codex/Opencode/Antigravity logins are auto-detected and offered for reuse without touching those files
-- **Built-in provider templates** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
+- **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
 - **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
@@ -41,6 +41,16 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 | **OpenRouter** | API Key | credits (management key for purchased/used) |
 | **SiliconFlow** | API Key | balance (pay-as-you-go) |
 | **openai-compatible** | API Key | billing endpoints when available |
+
+Z.ai GLM, MiniMax, Moonshot, and SiliconFlow have separate **Global** and
+**China** variants (different base URLs). Existing providers are matched by
+query implementation + base URL, so an older `minimax` entry is recognized as
+MiniMax M Plan (China) instead of showing up as a second provider.
+
+All providers live in one catalog. Native-login providers (opencode, Claude
+Code, Codex, Antigravity CLI, Volcano Engine) and API-key plans (Z.ai, Kimi,
+MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) are listed together in
+`add` / `provider add`; the difference is only the credential source.
 
 ### Antigravity (Google AI Pro/Ultra) quota
 
@@ -199,7 +209,7 @@ tu add
 
 ### Adding accounts / providers
 
-`add` adds an account to an existing provider, or picks a built-in template
+`add` adds an account to an existing provider, or picks a built-in provider
 (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) to
 create the provider and its first account in one step. Use `provider add`
 only when you want to define a provider without an account yet.
@@ -208,12 +218,12 @@ only when you want to define a provider without an account yet.
 # Interactive: choose an existing provider or a built-in template
 token-usage add
 
-# Add an account to an existing provider (presets detect local logins first)
+# Add an account to an existing provider (native-login providers detect local logins first)
 token-usage add claude
 token-usage add opencode work
 token-usage add opencode local --use-local
 
-# Create a template provider + its first account in one step
+# Create a built-in provider + its first account in one step
 token-usage add deepseek main --key <api-key>
 
 # Volcano Engine / Antigravity
@@ -240,15 +250,15 @@ token-usage rm opencode/work
 ```bash
 token-usage provider list
 
-# Interactive: enable a preset, or pick a built-in template
+# Interactive: enable a native-login provider or a built-in provider
 # (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow)
 token-usage provider add
 
-# Define a template non-interactively (no account yet)
+# Define a provider non-interactively (no account yet)
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
 
-# Enable a built-in preset
+# Enable a native-login provider
 token-usage provider add claude
 
 token-usage provider disable claude

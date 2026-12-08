@@ -21,21 +21,21 @@ type providerTemplate struct {
 
 // Common coding-plan / balance providers, domestic and international.
 var customProviderTemplates = []providerTemplate{
-	{"glm", "Z.ai GLM (Coding Plan)", "zai-glm", "https://api.z.ai"},
-	{"glm-cn", "Z.ai GLM / BigModel (China)", "zai-glm", "https://open.bigmodel.cn"},
+	{"glm-global", "Z.ai GLM (Global)", "zai-glm", "https://api.z.ai"},
+	{"glm-cn", "Z.ai GLM (China)", "zai-glm", "https://open.bigmodel.cn"},
 	{"kimi", "Kimi (Coding Plan)", "kimi", "https://api.kimi.com"},
-	{"minimax", "MiniMax M Plan (Global)", "minimax", "https://api.minimax.io"},
+	{"minimax-global", "MiniMax M Plan (Global)", "minimax", "https://api.minimax.io"},
 	{"minimax-cn", "MiniMax M Plan (China)", "minimax", "https://api.minimaxi.com"},
-	{"deepseek", "DeepSeek (balance)", "deepseek", "https://api.deepseek.com"},
-	{"moonshot", "Moonshot / Kimi API (China balance)", "moonshot", "https://api.moonshot.cn"},
-	{"moonshot-global", "Moonshot / Kimi API (Global balance)", "moonshot", "https://api.moonshot.ai"},
-	{"openrouter", "OpenRouter (credits)", "openrouter", "https://openrouter.ai/api/v1"},
-	{"siliconflow", "SiliconFlow (China balance)", "siliconflow", "https://api.siliconflow.cn"},
-	{"siliconflow-global", "SiliconFlow (Global balance)", "siliconflow", "https://api.siliconflow.com"},
+	{"deepseek", "DeepSeek (Balance)", "deepseek", "https://api.deepseek.com"},
+	{"moonshot-cn", "Moonshot / Kimi API (China)", "moonshot", "https://api.moonshot.cn"},
+	{"moonshot-global", "Moonshot / Kimi API (Global)", "moonshot", "https://api.moonshot.ai"},
+	{"openrouter", "OpenRouter", "openrouter", "https://openrouter.ai/api/v1"},
+	{"siliconflow-cn", "SiliconFlow (China)", "siliconflow", "https://api.siliconflow.cn"},
+	{"siliconflow-global", "SiliconFlow (Global)", "siliconflow", "https://api.siliconflow.com"},
 }
 
 func templateLabel(t providerTemplate) string {
-	return fmt.Sprintf("%s  (%s)", t.DisplayName, t.BaseURL)
+	return fmt.Sprintf("%s [%s]", t.DisplayName, t.ID)
 }
 
 func customBaseURLOption() string {
@@ -142,20 +142,56 @@ func findTemplateByID(id string) (providerTemplate, bool) {
 	return providerTemplate{}, false
 }
 
-// availableTemplatesForAdd returns templates whose suggested provider id is
-// not configured yet. Existing providers are offered separately.
+// templateConfigured reports whether an equivalent provider already exists,
+// identified by suggested id or by the same query implementation + base URL.
+func templateConfigured(cfg *config.Config, t providerTemplate) bool {
+	if _, ok := cfg.Providers[t.ID]; ok {
+		return true
+	}
+	if _, ok := cfg.Custom[t.ID]; ok {
+		return true
+	}
+	for _, c := range cfg.Custom {
+		if c.QueryType == t.QueryType && strings.EqualFold(
+			strings.TrimSuffix(c.BaseURL, "/"), strings.TrimSuffix(t.BaseURL, "/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// availableTemplatesForAdd returns templates that are not configured yet.
 func availableTemplatesForAdd(cfg *config.Config) []providerTemplate {
 	var out []providerTemplate
 	for _, t := range customProviderTemplates {
-		if _, ok := cfg.Providers[t.ID]; ok {
-			continue
-		}
-		if _, ok := cfg.Custom[t.ID]; ok {
+		if templateConfigured(cfg, t) {
 			continue
 		}
 		out = append(out, t)
 	}
 	return out
+}
+
+// providerDisplayName resolves the human name of an existing provider. A
+// custom provider without a stored display name inherits the matching
+// template's name (e.g. an old "minimax" entry becomes "MiniMax M Plan
+// (China)").
+func providerDisplayName(cfg *config.Config, id string) string {
+	if c, ok := cfg.Custom[id]; ok {
+		if c.DisplayName != "" {
+			return c.DisplayName
+		}
+		if t, ok := findTemplate(c.QueryType, c.BaseURL); ok {
+			return t.DisplayName
+		}
+	}
+	accounts, _, _ := cfg.FindProvider(id)
+	return displayName(id, planOf(accounts, defaultAccountFor(cfg, id)), customPtr(cfg, id))
+}
+
+// providerLabel renders a provider for interactive menus.
+func providerLabel(cfg *config.Config, id string) string {
+	return fmt.Sprintf("%s [%s]", providerDisplayName(cfg, id), id)
 }
 
 // promptProviderID asks for a provider id, offering the template's suggested

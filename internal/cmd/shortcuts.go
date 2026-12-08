@@ -127,7 +127,9 @@ func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) 
 
 	templates := availableTemplatesForAdd(cfg)
 	options := make([]string, 0, len(existing)+len(templates)+1)
-	options = append(options, existing...)
+	for _, id := range existing {
+		options = append(options, providerLabel(cfg, id))
+	}
 	for _, t := range templates {
 		options = append(options, templateLabel(t))
 	}

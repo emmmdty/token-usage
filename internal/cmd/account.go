@@ -154,7 +154,7 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 		if !ok {
 			g = &group{
 				id:      pa.ProviderID,
-				display: displayName(pa.ProviderID, pa.Data.Plan, customPtr(cfg, pa.ProviderID)),
+				display: providerDisplayName(cfg, pa.ProviderID),
 				def:     defaultAccountFor(cfg, pa.ProviderID),
 			}
 			groups[pa.ProviderID] = g
