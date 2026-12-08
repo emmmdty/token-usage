@@ -186,11 +186,12 @@ tu add
 
 ### 添加账户 / Provider
 
-大部分时候只需要 `add`：给已有 Provider 添加账户，或者一次创建自定义 Provider 和它的第一个账户。
-不带参数会打开选择菜单；传入一个不存在的 Provider id 也会进入同样的创建流程。
+大部分时候 `add` 只负责给已有 Provider 添加账户。Provider 要先通过
+`provider add` 创建或启用（内置模板都在那里）；传入不存在的 Provider id 会直接提示
+你先运行 `provider add`。
 
 ```bash
-# 交互式：选择已有 Provider，或“新建自定义 Provider”
+# 交互式：只列出已经有账户的 Provider
 token-usage add
 
 # 给已有 Provider 添加账户（预设会先检测本地登录）
@@ -201,15 +202,6 @@ token-usage add opencode local --use-local
 # 火山引擎 / Antigravity
 token-usage add volcengine --plan coding --use-local
 token-usage add antigravity --use-local
-
-# 创建自定义 Provider + 第一个账户（实时配额查询通过后才保存）
-token-usage add my-glm main --query-type zai-glm \
-  --base-url https://api.z.ai --key <api-key>
-
-# MiniMax M Plan：复用 opencode auth.json 中已配置的 Key
-# （中国区条目 id 为 minimax-cn；国际区使用 api.minimax.io）
-token-usage add minimax main --query-type minimax \
-  --base-url https://api.minimaxi.com --from-opencode minimax-cn
 ```
 
 ### 查看 / 删除账户

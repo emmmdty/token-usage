@@ -17,24 +17,21 @@ import (
 var addCmd = &cobra.Command{
 	Use:     "add [provider] [account]",
 	Aliases: []string{"a"},
-	Short:   "Add an account (creates the provider when needed)",
-	Long: `Add an account to a provider.
+	Short:   "Add an account to an existing provider",
+	Long: `Add an account to an existing provider.
 
-Run without arguments to pick an existing provider, or create a new custom
-provider on the spot. Presets detect local logins (Claude Code, Codex,
-opencode auth.json, Antigravity CLI, Volcano Engine) and offer to reuse them.
+Run without arguments to pick a provider that already has accounts. To create
+a new provider (including the built-in templates), use
+'token-usage provider add' first.
 
-A custom provider created here is saved together with its first account,
-after a live quota check. To define a provider without adding an account,
-use 'token-usage provider add'.
+Presets detect local logins (Claude Code, Codex, opencode auth.json,
+Antigravity CLI, Volcano Engine) and offer to reuse them.
 
 Examples:
   token-usage add claude --use-local
   token-usage add opencode work --key sk-...
   token-usage add volcengine --plan coding --use-local
-  token-usage add antigravity --use-local
-  token-usage add my-glm main --query-type zai-glm \
-      --base-url https://api.z.ai --key <api-key>`,
+  token-usage add antigravity --use-local`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: runAdd,
 }
@@ -98,52 +95,26 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if _, _, err := cfg.FindProvider(providerID); err == nil {
-		return addToProvider(cfg, cfgPath, reader, providerID, accountName)
+	if _, _, err := cfg.FindProvider(providerID); err != nil {
+		return fmt.Errorf("%s", i18n.T("error.provider.not_found_add_hint", providerID, providerID))
 	}
-
-	// "custom" is a mode, not a provider id, when no such provider exists.
-	if providerID == "custom" {
-		providerID = ""
-	}
-
-	if providerID != "" {
-		fmt.Printf("  "+i18n.T("output.provider.add.creating")+"\n", providerID)
-	}
-
-	return addCustomProvider(cfg, cfgPath, reader, addOpts{
-		name:         providerID,
-		accName:      accountName,
-		apiKey:       acctKey,
-		queryType:    addQueryType,
-		baseURL:      addBaseURL,
-		opencodeAuth: acctOpencodeAuth,
-	})
+	return addToProvider(cfg, cfgPath, reader, providerID, accountName)
 }
 
-// pickProviderToAdd lists configured providers plus a "new custom provider"
-// entry.
+// pickProviderToAdd lists providers that already have at least one account.
 func pickProviderToAdd(cfg *config.Config, reader *bufio.Reader) (string, error) {
 	var known []string
 	for _, pa := range cfg.AllAccounts() {
 		known = appendUnique(known, pa.ProviderID)
 	}
-	for id := range cfg.Providers {
-		known = appendUnique(known, id)
-	}
-	for id := range cfg.Custom {
-		known = appendUnique(known, id)
+	if len(known) == 0 {
+		return "", errors.New(i18n.T("error.provider.none_configured"))
 	}
 	sort.Strings(known)
 
-	options := append([]string{}, known...)
-	options = append(options, i18n.T("prompt.add.new_custom"))
-	idx, err := promptSelect(reader, i18n.T("prompt.provider_select"), options)
+	idx, err := promptSelect(reader, i18n.T("prompt.provider_select"), known)
 	if err != nil {
 		return "", err
-	}
-	if idx == len(options)-1 {
-		return "custom", nil
 	}
 	return known[idx], nil
 }
@@ -176,8 +147,6 @@ func init() {
 	addCmd.Flags().StringVar(&acctLocalRef, "opencode-provider", "", "volcengine: opencode.json provider entry to read the key from (multi-account)")
 	addCmd.Flags().StringVar(&acctHome, "arkcli-home", "", "volcengine: alternate arkcli HOME directory holding a separate login (multi-account)")
 	addCmd.Flags().StringVar(&acctOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
-	addCmd.Flags().StringVar(&addQueryType, "query-type", "", "custom query implementation (zai-glm|kimi|minimax|deepseek|openai-compatible)")
-	addCmd.Flags().StringVar(&addBaseURL, "base-url", "", "custom provider base URL")
 
 	lsCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "filter by provider")
 

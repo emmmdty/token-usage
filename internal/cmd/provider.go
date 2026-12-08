@@ -284,17 +284,13 @@ var (
 // addOpts carries the non-interactive flags used by the add command.
 // Empty values trigger interactive prompts.
 type addOpts struct {
-	name         string
-	accName      string // custom provider: first account name (default "main")
-	apiKey       string
-	useLocal     bool
-	plan         string
-	queryType    string
-	baseURL      string
-	profile      string // volcengine: arkcli profile (multi-account)
-	localRef     string // volcengine: opencode.json provider entry (multi-account)
-	home         string // volcengine: alternate arkcli HOME with its own login
-	opencodeAuth string // custom/local: read the key from opencode auth.json
+	name     string
+	apiKey   string
+	useLocal bool
+	plan     string
+	profile  string // volcengine: arkcli profile (multi-account)
+	localRef string // volcengine: opencode.json provider entry (multi-account)
+	home     string // volcengine: alternate arkcli HOME with its own login
 }
 
 // arkcliProfileOptions renders one picker line per arkcli profile:
@@ -653,109 +649,6 @@ func deriveVolcengineAccountName(opencodeID string) string {
 		n = "local"
 	}
 	return n
-}
-
-// addCustomProvider collects name/template/key, validates the quota query
-// live, and only persists on success.
-func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader, opts addOpts) error {
-	def, err := resolveProviderDefinition(reader, opts.queryType, opts.baseURL)
-	if err != nil {
-		return err
-	}
-
-	name := opts.name
-	if name == "" {
-		name, err = promptProviderID(reader, def.ID)
-		if err != nil {
-			return err
-		}
-	}
-	if strings.ContainsAny(name, " \n\x00:") {
-		return errors.New(i18n.T("error.provider.name_spaces"))
-	}
-	if _, exists := cfg.Providers[name]; exists {
-		return fmt.Errorf("%s", i18n.T("error.provider.name_conflicts", name))
-	}
-	if _, exists := cfg.Custom[name]; exists {
-		return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", name))
-	}
-
-	accName := opts.accName
-	if accName == "" {
-		accName = "main"
-	}
-	if strings.ContainsAny(accName, "/\n\x00:") {
-		return errors.New(i18n.T("error.account.name_invalid"))
-	}
-
-	apiKey := opts.apiKey
-	source := config.SourceManual
-	if opts.opencodeAuth != "" {
-		if apiKey != "" {
-			return errors.New(i18n.T("error.account.key_and_opencode_auth"))
-		}
-		key, keyErr := opencodeAuthKey(opts.opencodeAuth)
-		if keyErr != nil {
-			return keyErr
-		}
-		apiKey = key
-		source = config.SourceLocal
-	} else if apiKey == "" {
-		v, err := promptSecret(i18n.T("prompt.api_key"))
-		if err != nil {
-			return err
-		}
-		apiKey = v
-	}
-	if apiKey == "" {
-		return errors.New(i18n.T("error.account.key_empty"))
-	}
-
-	// Live validation: the provider is only saved if quota querying works.
-	fmt.Println("  " + i18n.T("output.provider.add.validating_query"))
-	q, _ := provider.LookupKeyQuery(def.QueryType)
-	usage, err := q(apiKey, def.BaseURL)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "\n  %v\n", err)
-		fmt.Fprintln(os.Stderr, "  "+i18n.T("output.provider.add.not_saved"))
-		return errors.New(i18n.T("error.provider.validation_failed"))
-	}
-
-	cfg.Custom[name] = config.CustomProvider{
-		QueryType:      def.QueryType,
-		BaseURL:        def.BaseURL,
-		DisplayName:    def.DisplayName,
-		Enabled:        true,
-		DefaultAccount: accName,
-		Accounts: map[string]config.Account{
-			accName: {
-				Source:       source,
-				KeyID:        auth.ExtractKeyID(apiKey),
-				OpencodeAuth: opts.opencodeAuth,
-				CreatedAt:    timeNow(),
-				LastVerified: timeNow(),
-			},
-		},
-	}
-	if source == config.SourceManual {
-		if err := auth.StoreAPIKey("token-usage", name+"/"+accName, apiKey); err != nil {
-			delete(cfg.Custom, name)
-			return fmt.Errorf("%s", i18n.T("error.account.key_store_failed", err))
-		}
-	}
-	if err := config.SaveConfig(cfg, cfgPath); err != nil {
-		if source == config.SourceManual {
-			_ = auth.DeleteAPIKey("token-usage", name+"/"+accName)
-		}
-		delete(cfg.Custom, name)
-		return err
-	}
-
-	fmt.Printf("%s", i18n.T("output.provider.add.custom_added", name, def.QueryType))
-	if usage.Note != "" {
-		fmt.Printf("  %s\n", usage.Note)
-	}
-	return nil
 }
 
 // detectLocalAccount reports a human-readable description of the local

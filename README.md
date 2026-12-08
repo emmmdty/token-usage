@@ -199,13 +199,12 @@ tu add
 
 ### Adding accounts / providers
 
-Most of the time all you need is `add`: it adds an account to an existing
-provider, or creates a custom provider together with its first account.
-Running `add` with no arguments opens a picker; an unknown provider id starts
-the same creation flow.
+Most of the time `add` only adds an account to an existing provider. Create
+or enable the provider first with `provider add` (which has the built-in
+templates); an unknown provider id tells you to do exactly that.
 
 ```bash
-# Interactive: pick an existing provider, or "new custom provider"
+# Interactive: pick a provider that already has accounts
 token-usage add
 
 # Add an account to an existing provider (presets detect local logins first)
@@ -216,15 +215,6 @@ token-usage add opencode local --use-local
 # Volcano Engine / Antigravity
 token-usage add volcengine --plan coding --use-local
 token-usage add antigravity --use-local
-
-# Create a custom provider + its first account (saved only after a live quota check)
-token-usage add my-glm main --query-type zai-glm \
-  --base-url https://api.z.ai --key <api-key>
-
-# MiniMax M Plan: reuse the key already configured in opencode's auth.json
-# (entry id "minimax-cn" for the China region; use api.minimax.io globally)
-token-usage add minimax main --query-type minimax \
-  --base-url https://api.minimaxi.com --from-opencode minimax-cn
 ```
 
 ### List / remove accounts
