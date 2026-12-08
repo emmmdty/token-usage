@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"strings"
 	"testing"
@@ -55,6 +56,25 @@ func TestReadMaskedCtrlDOnEmpty(t *testing.T) {
 	var out bytes.Buffer
 	if _, err := readMasked(strings.NewReader("\x04"), &out); err == nil {
 		t.Fatal("expected EOF error on empty Ctrl+D")
+	}
+}
+
+func TestPromptInputDefault(t *testing.T) {
+	for _, c := range []struct {
+		input string
+		def   string
+		want  string
+	}{
+		{"\n", "deepseek", "deepseek"},
+		{"custom\n", "deepseek", "custom"},
+	} {
+		got, err := promptInputDefault(bufio.NewReader(strings.NewReader(c.input)), "id: ", c.def)
+		if err != nil {
+			t.Fatalf("promptInputDefault(%q): %v", c.input, err)
+		}
+		if got != c.want {
+			t.Errorf("promptInputDefault(%q) = %q, want %q", c.input, got, c.want)
+		}
 	}
 }
 

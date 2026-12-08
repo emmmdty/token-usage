@@ -247,3 +247,86 @@ func TestZaiGLMQueryPercentageVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestMoonshotQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/users/me/balance" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("unexpected auth header %q", r.Header.Get("Authorization"))
+		}
+		fmt.Fprint(w, `{"code":0,"status":true,"data":{"available_balance":12.5}}`)
+	}))
+	defer srv.Close()
+
+	usage, err := moonshotQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("moonshotQuery: %v", err)
+	}
+	if usage.PlanType != "pay-as-you-go" || !strings.Contains(usage.Note, "12.50") {
+		t.Errorf("unexpected usage: %+v", usage)
+	}
+}
+
+func TestSiliconFlowQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/user/info" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("unexpected auth header %q", r.Header.Get("Authorization"))
+		}
+		fmt.Fprint(w, `{"code":20000,"status":true,"data":{"balance":"1.00","chargeBalance":"1.00","totalBalance":"2.50"}}`)
+	}))
+	defer srv.Close()
+
+	usage, err := siliconflowQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("siliconflowQuery: %v", err)
+	}
+	if usage.PlanType != "pay-as-you-go" || !strings.Contains(usage.Note, "2.50") {
+		t.Errorf("unexpected usage: %+v", usage)
+	}
+}
+
+func TestOpenRouterQueryCredits(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/credits" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"data":{"total_credits":100.5,"total_usage":25.75}}`)
+	}))
+	defer srv.Close()
+
+	usage, err := openRouterQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("openRouterQuery: %v", err)
+	}
+	if !strings.Contains(usage.Note, "74.75") {
+		t.Errorf("expected remaining credits in note, got %q", usage.Note)
+	}
+}
+
+func TestOpenRouterQueryFallsBackToKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/credits":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"code":403,"message":"Only management keys can perform this operation"}}`)
+		case "/key":
+			fmt.Fprint(w, `{"data":{"usage":1.25,"limit":10,"limit_remaining":8.75}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	usage, err := openRouterQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("openRouterQuery fallback: %v", err)
+	}
+	if !strings.Contains(usage.Note, "8.75") {
+		t.Errorf("expected remaining key limit in note, got %q", usage.Note)
+	}
+}

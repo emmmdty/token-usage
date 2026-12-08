@@ -92,15 +92,31 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 		id = args[0]
 	}
 
+	var def providerTemplate
+	haveDef := false
 	if id == "" {
 		options := append([]string{}, presetProviderIDs...)
-		options = append(options, i18n.T("prompt.provider_add_custom"))
+		for _, t := range customProviderTemplates {
+			options = append(options, templateLabel(t))
+		}
+		options = append(options, customBaseURLOption())
+
 		idx, err := promptSelect(reader, i18n.T("prompt.provider_add_type"), options)
 		if err != nil {
 			return err
 		}
-		if idx < len(presetProviderIDs) {
+		switch {
+		case idx < len(presetProviderIDs):
 			id = presetProviderIDs[idx]
+		case idx < len(presetProviderIDs)+len(customProviderTemplates):
+			def = customProviderTemplates[idx-len(presetProviderIDs)]
+			haveDef = true
+		default:
+			def, err = resolveProviderDefinition(reader, "openai-compatible", "")
+			if err != nil {
+				return err
+			}
+			haveDef = true
 		}
 	}
 
@@ -122,13 +138,19 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	name := id
-	if name == "" {
-		v, err := promptInput(reader, i18n.T("prompt.provider_name"))
+	if !haveDef {
+		def, err = resolveProviderDefinition(reader, addQueryType, addBaseURL)
 		if err != nil {
 			return err
 		}
-		name = v
+	}
+
+	name := id
+	if name == "" {
+		name, err = promptProviderID(reader, def.ID)
+		if err != nil {
+			return err
+		}
 	}
 	if strings.ContainsAny(name, " \n\x00:") {
 		return errors.New(i18n.T("error.provider.name_spaces"))
@@ -140,32 +162,12 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", name))
 	}
 
-	if addQueryType == "" {
-		opts := append([]string{}, provider.BuiltinKeyQueries...)
-		idx, err := promptSelect(reader, i18n.T("prompt.query_impl"), opts)
-		if err != nil {
-			return err
-		}
-		addQueryType = opts[idx]
-	}
-	if _, ok := provider.LookupKeyQuery(addQueryType); !ok {
-		return fmt.Errorf("%s", i18n.T("error.provider.unknown_query_type", addQueryType, strings.Join(provider.BuiltinKeyQueries, ", ")))
-	}
-
-	baseURL := strings.TrimSuffix(addBaseURL, "/")
-	if baseURL == "" {
-		v, err := promptInput(reader, i18n.T("prompt.base_url"))
-		if err != nil {
-			return err
-		}
-		baseURL = strings.TrimSuffix(v, "/")
-	}
-
 	cfg.Custom[name] = config.CustomProvider{
-		QueryType: addQueryType,
-		BaseURL:   baseURL,
-		Enabled:   true,
-		Accounts:  map[string]config.Account{},
+		QueryType:   def.QueryType,
+		BaseURL:     def.BaseURL,
+		DisplayName: def.DisplayName,
+		Enabled:     true,
+		Accounts:    map[string]config.Account{},
 	}
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
@@ -204,10 +206,12 @@ func renderProviderList(cfg *config.Config) string {
 			enabled = c.Enabled
 			defAcc = c.DefaultAccount
 			accounts = c.Accounts
-			queryTyp = " (" + c.QueryType + ")"
+			if c.DisplayName == "" {
+				queryTyp = " (" + c.QueryType + ")"
+			}
 		}
 		display = displayName(id, planOf(accounts, defAcc), customPtr(cfg, id))
-		if c, ok := cfg.Custom[id]; ok && strings.EqualFold(c.QueryType, display) {
+		if c, ok := cfg.Custom[id]; ok && c.DisplayName == "" && strings.EqualFold(c.QueryType, display) {
 			// "MiniMax (minimax)" is noise; the id already carries it.
 			queryTyp = ""
 		}
@@ -651,16 +655,20 @@ func deriveVolcengineAccountName(opencodeID string) string {
 	return n
 }
 
-// addCustomProvider collects name/type/base URL/key, validates the quota
-// query live, and only persists on success.
+// addCustomProvider collects name/template/key, validates the quota query
+// live, and only persists on success.
 func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader, opts addOpts) error {
+	def, err := resolveProviderDefinition(reader, opts.queryType, opts.baseURL)
+	if err != nil {
+		return err
+	}
+
 	name := opts.name
 	if name == "" {
-		v, err := promptInput(reader, i18n.T("prompt.provider_name"))
+		name, err = promptProviderID(reader, def.ID)
 		if err != nil {
 			return err
 		}
-		name = v
 	}
 	if strings.ContainsAny(name, " \n\x00:") {
 		return errors.New(i18n.T("error.provider.name_spaces"))
@@ -679,30 +687,6 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	if strings.ContainsAny(accName, "/\n\x00:") {
 		return errors.New(i18n.T("error.account.name_invalid"))
 	}
-
-	queryType := opts.queryType
-	if queryType == "" {
-		opts2 := make([]string, 0, len(provider.BuiltinKeyQueries))
-		opts2 = append(opts2, provider.BuiltinKeyQueries...)
-		idx, err := promptSelect(reader, i18n.T("prompt.query_impl"), opts2)
-		if err != nil {
-			return err
-		}
-		queryType = provider.BuiltinKeyQueries[idx]
-	}
-	if _, ok := provider.LookupKeyQuery(queryType); !ok {
-		return fmt.Errorf("%s", i18n.T("error.provider.unknown_query_type", queryType, strings.Join(provider.BuiltinKeyQueries, ", ")))
-	}
-
-	baseURL := opts.baseURL
-	if baseURL == "" {
-		v, err := promptInput(reader, i18n.T("prompt.base_url"))
-		if err != nil {
-			return err
-		}
-		baseURL = v
-	}
-	baseURL = strings.TrimSuffix(baseURL, "/")
 
 	apiKey := opts.apiKey
 	source := config.SourceManual
@@ -729,8 +713,8 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 
 	// Live validation: the provider is only saved if quota querying works.
 	fmt.Println("  " + i18n.T("output.provider.add.validating_query"))
-	q, _ := provider.LookupKeyQuery(queryType)
-	usage, err := q(apiKey, baseURL)
+	q, _ := provider.LookupKeyQuery(def.QueryType)
+	usage, err := q(apiKey, def.BaseURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\n  %v\n", err)
 		fmt.Fprintln(os.Stderr, "  "+i18n.T("output.provider.add.not_saved"))
@@ -738,9 +722,9 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	}
 
 	cfg.Custom[name] = config.CustomProvider{
-		QueryType:      queryType,
-		BaseURL:        baseURL,
-		DisplayName:    "",
+		QueryType:      def.QueryType,
+		BaseURL:        def.BaseURL,
+		DisplayName:    def.DisplayName,
 		Enabled:        true,
 		DefaultAccount: accName,
 		Accounts: map[string]config.Account{
@@ -767,7 +751,7 @@ func addCustomProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		return err
 	}
 
-	fmt.Printf("%s", i18n.T("output.provider.add.custom_added", name, queryType))
+	fmt.Printf("%s", i18n.T("output.provider.add.custom_added", name, def.QueryType))
 	if usage.Note != "" {
 		fmt.Printf("  %s\n", usage.Note)
 	}

@@ -19,7 +19,7 @@ type KeyQuery func(apiKey, baseURL string) (*Usage, error)
 
 // BuiltinKeyQueries lists the registry keys available for custom providers
 // (display order matters for the interactive menu).
-var BuiltinKeyQueries = []string{"zai-glm", "kimi", "minimax", "deepseek", "openai-compatible"}
+var BuiltinKeyQueries = []string{"zai-glm", "kimi", "minimax", "deepseek", "moonshot", "siliconflow", "openrouter", "openai-compatible"}
 
 // LookupKeyQuery resolves a query type from the registry.
 func LookupKeyQuery(queryType string) (KeyQuery, bool) {
@@ -42,6 +42,9 @@ var keyQueries = map[string]KeyQuery{
 	"kimi":              kimiQuery,
 	"minimax":           minimaxQuery,
 	"deepseek":          deepseekQuery,
+	"moonshot":          moonshotQuery,
+	"siliconflow":       siliconflowQuery,
+	"openrouter":        openRouterQuery,
 	"openai-compatible": openAICompatibleQuery,
 }
 
@@ -170,6 +173,20 @@ func rawToPercent(raw json.RawMessage) (int, bool) {
 		return int(f), true
 	}
 	return 0, false
+}
+
+// rawFloat accepts both JSON numbers and numeric strings (some balance APIs
+// return "12.34" instead of 12.34).
+func rawFloat(raw json.RawMessage) (float64, bool) {
+	s := strings.TrimSpace(strings.Trim(string(raw), `"`))
+	if s == "" || s == "null" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	return f, true
 }
 
 // --- Kimi (Moonshot) Coding Plan ---------------------------------------------
@@ -560,6 +577,163 @@ func deepseekQuery(apiKey, baseURL string) (*Usage, error) {
 		Weekly:   QuotaWindow{Status: StatusUnknown},
 		Monthly:  QuotaWindow{Status: StatusUnknown},
 		Note:     fmt.Sprintf(i18n.T("provider.vendors.deepseek.note"), b.TotalBalance, b.Currency),
+	}, nil
+}
+
+// --- Moonshot / Kimi open-platform balance -----------------------------------
+// GET https://api.moonshot.cn/v1/users/me/balance (global: api.moonshot.ai)
+// Bearer. Response:
+// {"code":0,"status":true,"data":{"available_balance":12.34,
+// "voucher_balance":0,"cash_balance":12.34}}
+func moonshotQuery(apiKey, baseURL string) (*Usage, error) {
+	base := strings.TrimSuffix(baseURL, "/")
+	if base == "" {
+		base = "https://api.moonshot.cn"
+	}
+
+	var out struct {
+		Code   int  `json:"code"`
+		Status bool `json:"status"`
+		Data   struct {
+			Available json.RawMessage `json:"available_balance"`
+		} `json:"data"`
+	}
+	if _, err := getJSON(base+"/v1/users/me/balance", "Bearer "+apiKey, &out); err != nil {
+		return nil, err
+	}
+	if out.Code != 0 {
+		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.moonshot.rejected", out.Code))
+	}
+	balance, ok := rawFloat(out.Data.Available)
+	if !ok {
+		return nil, errors.New(i18n.T("provider.vendors.moonshot.no_balance"))
+	}
+	return &Usage{
+		Provider: "moonshot",
+		PlanType: "pay-as-you-go",
+		Rolling:  QuotaWindow{Status: StatusUnknown},
+		Weekly:   QuotaWindow{Status: StatusUnknown},
+		Monthly:  QuotaWindow{Status: StatusUnknown},
+		Note:     fmt.Sprintf(i18n.T("provider.vendors.moonshot.note"), balance),
+	}, nil
+}
+
+// --- SiliconFlow balance ------------------------------------------------------
+// GET https://api.siliconflow.cn/v1/user/info (global: api.siliconflow.com)
+// Bearer. Response:
+// {"code":20000,"status":true,"data":{"balance":"1.00",
+// "chargeBalance":"1.00","totalBalance":"1.00"}}
+func siliconflowQuery(apiKey, baseURL string) (*Usage, error) {
+	base := strings.TrimSuffix(baseURL, "/")
+	if base == "" {
+		base = "https://api.siliconflow.cn"
+	}
+
+	var out struct {
+		Code   int  `json:"code"`
+		Status bool `json:"status"`
+		Data   struct {
+			Balance       json.RawMessage `json:"balance"`
+			ChargeBalance json.RawMessage `json:"chargeBalance"`
+			TotalBalance  json.RawMessage `json:"totalBalance"`
+		} `json:"data"`
+	}
+	if _, err := getJSON(base+"/v1/user/info", "Bearer "+apiKey, &out); err != nil {
+		return nil, err
+	}
+	if out.Code != 0 && out.Code != 20000 {
+		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.siliconflow.rejected", out.Code))
+	}
+	balance, ok := rawFloat(out.Data.TotalBalance)
+	if !ok {
+		balance, ok = rawFloat(out.Data.Balance)
+	}
+	if !ok {
+		return nil, errors.New(i18n.T("provider.vendors.siliconflow.no_balance"))
+	}
+	return &Usage{
+		Provider: "siliconflow",
+		PlanType: "pay-as-you-go",
+		Rolling:  QuotaWindow{Status: StatusUnknown},
+		Weekly:   QuotaWindow{Status: StatusUnknown},
+		Monthly:  QuotaWindow{Status: StatusUnknown},
+		Note:     fmt.Sprintf(i18n.T("provider.vendors.siliconflow.note"), balance),
+	}, nil
+}
+
+// --- OpenRouter ---------------------------------------------------------------
+// GET https://openrouter.ai/api/v1/credits (management key required) returns
+// {"data":{"total_credits":100.5,"total_usage":25.75}}. With a normal API key
+// that endpoint is forbidden, so fall back to GET /key:
+// {"data":{"usage":1.25,"limit":10,"limit_remaining":8.75}}
+func openRouterQuery(apiKey, baseURL string) (*Usage, error) {
+	base := strings.TrimSuffix(baseURL, "/")
+	if base == "" {
+		base = "https://openrouter.ai/api/v1"
+	}
+
+	var credits struct {
+		Data struct {
+			TotalCredits json.RawMessage `json:"total_credits"`
+			TotalUsage   json.RawMessage `json:"total_usage"`
+		} `json:"data"`
+	}
+	status, err := getJSON(base+"/credits", "Bearer "+apiKey, &credits)
+	if err == nil {
+		total, okTotal := rawFloat(credits.Data.TotalCredits)
+		used, okUsed := rawFloat(credits.Data.TotalUsage)
+		if okTotal && okUsed {
+			return &Usage{
+				Provider: "openrouter",
+				PlanType: "pay-as-you-go",
+				Rolling:  QuotaWindow{Status: StatusUnknown},
+				Weekly:   QuotaWindow{Status: StatusUnknown},
+				Monthly:  QuotaWindow{Status: StatusUnknown},
+				Note: fmt.Sprintf(i18n.T("provider.vendors.openrouter.credits_note"),
+					used, total, total-used),
+			}, nil
+		}
+	}
+	if err != nil && status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return nil, err
+	}
+
+	var key struct {
+		Data struct {
+			Usage          json.RawMessage `json:"usage"`
+			Limit          json.RawMessage `json:"limit"`
+			LimitRemaining json.RawMessage `json:"limit_remaining"`
+		} `json:"data"`
+	}
+	if _, err := getJSON(base+"/key", "Bearer "+apiKey, &key); err != nil {
+		return nil, err
+	}
+	used, ok := rawFloat(key.Data.Usage)
+	if !ok {
+		return nil, errors.New(i18n.T("provider.vendors.openrouter.no_data"))
+	}
+	if limit, ok := rawFloat(key.Data.Limit); ok {
+		remaining, ok := rawFloat(key.Data.LimitRemaining)
+		if !ok {
+			remaining = limit - used
+		}
+		return &Usage{
+			Provider: "openrouter",
+			PlanType: "pay-as-you-go",
+			Rolling:  QuotaWindow{Status: StatusUnknown},
+			Weekly:   QuotaWindow{Status: StatusUnknown},
+			Monthly:  QuotaWindow{Status: StatusUnknown},
+			Note: fmt.Sprintf(i18n.T("provider.vendors.openrouter.key_note"),
+				used, limit, remaining),
+		}, nil
+	}
+	return &Usage{
+		Provider: "openrouter",
+		PlanType: "pay-as-you-go",
+		Rolling:  QuotaWindow{Status: StatusUnknown},
+		Weekly:   QuotaWindow{Status: StatusUnknown},
+		Monthly:  QuotaWindow{Status: StatusUnknown},
+		Note:     fmt.Sprintf(i18n.T("provider.vendors.openrouter.key_usage_note"), used),
 	}, nil
 }
 

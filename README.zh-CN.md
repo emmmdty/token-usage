@@ -15,6 +15,7 @@
 - **多供应商支持** —— OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎（Coding/Agent Plan），以及自定义供应商（Z.ai GLM、Kimi、MiniMax M Plan、DeepSeek、openai 兼容）
 - **供应商 → 账户层级** —— 每个供应商支持多个账户
 - **本地登录检测** —— 自动检测 Claude/Codex/Opencode/Antigravity 的本地登录并提议复用，不改动这些文件本身
+- **内置 Provider 模板** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义供应商实时校验** —— 只有配额查询真正可用的自定义供应商才会被保存
 - **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
@@ -36,6 +37,9 @@
 | **Kimi（Coding Plan）** | API Key | 5h / 每周 |
 | **MiniMax（M Plan / Token Plan）** | Subscription Key | 5h / 每周 |
 | **DeepSeek** | API Key | 余额（按量付费） |
+| **Moonshot / Kimi API** | API Key | 余额（按量付费） |
+| **OpenRouter** | API Key | credits（管理 Key 可查购买/已用） |
+| **SiliconFlow** | API Key | 余额（按量付费） |
 | **openai 兼容** | API Key | 计费端点（如可用） |
 
 ### Antigravity（Google AI Pro/Ultra）配额
@@ -227,7 +231,11 @@ token-usage rm opencode/work
 ```bash
 token-usage provider list
 
-# 只定义自定义 Provider，不添加账户（之后用 'add' 添加）
+# 交互式：启用预设，或选择内置模板
+# （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow）
+token-usage provider add
+
+# 非交互式定义模板（暂不含账户）
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
 

@@ -15,6 +15,7 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Multi-provider support** — OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine (Coding/Agent Plan), plus custom providers (Z.ai GLM, Kimi, MiniMax M Plan, DeepSeek, openai-compatible)
 - **Provider → account hierarchy** — every provider supports multiple accounts
 - **Local login detection** — Claude/Codex/Opencode/Antigravity logins are auto-detected and offered for reuse without touching those files
+- **Built-in provider templates** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
 - **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
@@ -36,6 +37,9 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 | **Kimi (Coding Plan)** | API Key | 5h / Weekly |
 | **MiniMax (M Plan / Token Plan)** | Subscription Key | 5h / Weekly |
 | **DeepSeek** | API Key | balance (pay-as-you-go) |
+| **Moonshot / Kimi API** | API Key | balance (pay-as-you-go) |
+| **OpenRouter** | API Key | credits (management key for purchased/used) |
+| **SiliconFlow** | API Key | balance (pay-as-you-go) |
 | **openai-compatible** | API Key | billing endpoints when available |
 
 ### Antigravity (Google AI Pro/Ultra) quota
@@ -242,7 +246,11 @@ token-usage rm opencode/work
 ```bash
 token-usage provider list
 
-# Define a custom provider without an account (add one later with 'add')
+# Interactive: enable a preset, or pick a built-in template
+# (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow)
+token-usage provider add
+
+# Define a template non-interactively (no account yet)
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
 

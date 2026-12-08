@@ -36,6 +36,23 @@ func promptInput(reader *bufio.Reader, prompt string) (string, error) {
 	}
 }
 
+// promptInputDefault reads a trimmed line, returning def when the line is
+// empty.
+func promptInputDefault(reader *bufio.Reader, prompt, def string) (string, error) {
+	for {
+		line, err := promptLine(reader, prompt)
+		if err != nil {
+			return "", err
+		}
+		if line != "" {
+			return line, nil
+		}
+		if def != "" {
+			return def, nil
+		}
+	}
+}
+
 // promptSecret reads a secret line with masked echo: every character becomes
 // a '*' so typing or pasting is visibly acknowledged without exposing the
 // secret. Empty input re-prompts; the received character count is printed as
