@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -34,15 +36,128 @@ func promptInput(reader *bufio.Reader, prompt string) (string, error) {
 	}
 }
 
-// promptSecret reads a masked line.
+// promptSecret reads a secret line with masked echo: every character becomes
+// a '*' so typing or pasting is visibly acknowledged without exposing the
+// secret. When stdin is not a terminal it falls back to a plain line read.
 func promptSecret(prompt string) (string, error) {
-	fmt.Print(prompt)
-	b, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Println()
-	if err != nil {
-		return "", fmt.Errorf("%s", i18n.T("error.prompt.read", err))
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		fmt.Print(prompt)
+		line, err := readPlainLine(os.Stdin)
+		if err != nil {
+			return "", fmt.Errorf("%s", i18n.T("error.prompt.read", err))
+		}
+		return strings.TrimSpace(line), nil
 	}
-	return strings.TrimSpace(string(b)), nil
+
+	// Enter raw mode before showing the prompt so nothing is echoed by the
+	// terminal driver in the gap between prompt and read.
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		fmt.Print(prompt)
+		// Raw mode unavailable: fall back to fully hidden input.
+		b, rerr := term.ReadPassword(fd)
+		fmt.Println()
+		if rerr != nil {
+			return "", fmt.Errorf("%s", i18n.T("error.prompt.read", rerr))
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	fmt.Print(prompt)
+	secret, readErr := readMasked(os.Stdin, os.Stdout)
+	if restoreErr := term.Restore(fd, state); restoreErr != nil && readErr == nil {
+		readErr = restoreErr
+	}
+	fmt.Println()
+	if readErr != nil {
+		return "", readErr
+	}
+	return strings.TrimSpace(secret), nil
+}
+
+// readMasked consumes bytes until Enter, echoing one '*' per accepted byte and
+// handling backspace, Ctrl+U and Ctrl+C. ANSI escape sequences (arrow keys,
+// bracketed-paste markers) are swallowed so they never become part of the
+// secret.
+func readMasked(r io.Reader, w io.Writer) (string, error) {
+	var secret []byte
+	buf := make([]byte, 1)
+	for {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return string(secret), nil
+			}
+			return "", fmt.Errorf("%s", i18n.T("error.prompt.read", err))
+		}
+		switch c := buf[0]; c {
+		case '\r', '\n':
+			return string(secret), nil
+		case 0x03: // Ctrl+C
+			return "", errors.New(i18n.T("error.prompt.interrupted"))
+		case 0x04: // Ctrl+D submits when text was typed, EOF when empty
+			if len(secret) == 0 {
+				return "", fmt.Errorf("%s", i18n.T("error.prompt.read", io.EOF))
+			}
+			return string(secret), nil
+		case 0x08, 0x7f: // Backspace
+			if len(secret) > 0 {
+				secret = secret[:len(secret)-1]
+				fmt.Fprint(w, "\b \b")
+			}
+		case 0x15: // Ctrl+U clears the line
+			for range secret {
+				fmt.Fprint(w, "\b \b")
+			}
+			secret = secret[:0]
+		case 0x1b: // Escape sequence
+			skipEscapeSequence(r)
+		default:
+			if c < 0x20 {
+				continue // ignore other control characters
+			}
+			secret = append(secret, c)
+			fmt.Fprint(w, "*")
+		}
+	}
+}
+
+// readPlainLine reads until '\n' without buffering ahead, for non-terminal
+// stdin.
+func readPlainLine(r io.Reader) (string, error) {
+	var line []byte
+	buf := make([]byte, 1)
+	for {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return string(line), nil
+			}
+			return "", err
+		}
+		if buf[0] == '\n' {
+			return strings.TrimSuffix(string(line), "\r"), nil
+		}
+		line = append(line, buf[0])
+	}
+}
+
+// skipEscapeSequence consumes the rest of an ANSI escape sequence so terminal
+// control bytes never reach the secret.
+func skipEscapeSequence(r io.Reader) {
+	buf := make([]byte, 1)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return
+	}
+	if buf[0] != '[' && buf[0] != 'O' {
+		return // Alt+key: drop the key too
+	}
+	for {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return
+		}
+		if buf[0] >= 0x40 && buf[0] <= 0x7e {
+			return
+		}
+	}
 }
 
 // promptSelect shows a numbered menu and returns the chosen index (0-based).
