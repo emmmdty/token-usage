@@ -19,7 +19,7 @@ type KeyQuery func(apiKey, baseURL string) (*Usage, error)
 
 // BuiltinKeyQueries lists the registry keys available for custom providers
 // (display order matters for the interactive menu).
-var BuiltinKeyQueries = []string{"zai-glm", "kimi", "minimax", "deepseek", "moonshot", "siliconflow", "openrouter", "openai-compatible"}
+var BuiltinKeyQueries = []string{"zai-glm", "kimi", "minimax", "minimax-balance", "deepseek", "moonshot", "siliconflow", "openrouter", "openai-compatible"}
 
 // LookupKeyQuery resolves a query type from the registry.
 func LookupKeyQuery(queryType string) (KeyQuery, bool) {
@@ -41,6 +41,7 @@ var keyQueries = map[string]KeyQuery{
 	"zai-glm":           zaiGLMQuery,
 	"kimi":              kimiQuery,
 	"minimax":           minimaxQuery,
+	"minimax-balance":   minimaxBalanceQuery,
 	"deepseek":          deepseekQuery,
 	"moonshot":          moonshotQuery,
 	"siliconflow":       siliconflowQuery,
@@ -577,6 +578,56 @@ func deepseekQuery(apiKey, baseURL string) (*Usage, error) {
 		Weekly:   QuotaWindow{Status: StatusUnknown},
 		Monthly:  QuotaWindow{Status: StatusUnknown},
 		Note:     fmt.Sprintf(i18n.T("provider.vendors.deepseek.note"), b.TotalBalance, b.Currency),
+	}, nil
+}
+
+// --- MiniMax API balance (pay-as-you-go) --------------------------------------
+// GET https://www.minimaxi.com/account/query_balance
+// Bearer. Response:
+// {"available_amount":"-0.16","cash_balance":"0.00","owed_amount":"0.16",
+//
+//	"base_resp":{"status_code":0,"status_msg":"success"}}
+func minimaxBalanceQuery(apiKey, baseURL string) (*Usage, error) {
+	base := strings.TrimSuffix(baseURL, "/")
+	if base == "" {
+		base = "https://www.minimaxi.com"
+	}
+
+	var out struct {
+		Available json.RawMessage `json:"available_amount"`
+		Owed      json.RawMessage `json:"owed_amount"`
+		BaseResp  struct {
+			StatusCode int    `json:"status_code"`
+			StatusMsg  string `json:"status_msg"`
+		} `json:"base_resp"`
+	}
+	if _, err := getJSON(base+"/account/query_balance", "Bearer "+apiKey, &out); err != nil {
+		return nil, err
+	}
+	if out.BaseResp.StatusCode != 0 {
+		msg := out.BaseResp.StatusMsg
+		if msg == "" {
+			msg = fmt.Sprintf("status_code %d", out.BaseResp.StatusCode)
+		}
+		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.minimax.rejected", msg))
+	}
+	available, ok := rawFloat(out.Available)
+	if !ok {
+		return nil, errors.New(i18n.T("provider.vendors.minimax_balance.no_balance"))
+	}
+	owed, _ := rawFloat(out.Owed)
+
+	note := fmt.Sprintf(i18n.T("provider.vendors.minimax_balance.note"), available)
+	if owed > 0 {
+		note = fmt.Sprintf(i18n.T("provider.vendors.minimax_balance.note_owed"), available, owed)
+	}
+	return &Usage{
+		Provider: "minimax-api",
+		PlanType: "pay-as-you-go",
+		Rolling:  QuotaWindow{Status: StatusUnknown},
+		Weekly:   QuotaWindow{Status: StatusUnknown},
+		Monthly:  QuotaWindow{Status: StatusUnknown},
+		Note:     note,
 	}, nil
 }
 

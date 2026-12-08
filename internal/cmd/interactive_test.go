@@ -59,6 +59,17 @@ func TestReadMaskedCtrlDOnEmpty(t *testing.T) {
 	}
 }
 
+func TestPromptSelectSearch(t *testing.T) {
+	reader := bufio.NewReader(strings.NewReader("DEEP\n1\n"))
+	idx, err := promptSelect(reader, "Pick:", []string{"Claude", "DeepSeek", "MiniMax"})
+	if err != nil {
+		t.Fatalf("promptSelect: %v", err)
+	}
+	if idx != 1 {
+		t.Errorf("index = %d, want 1 (DeepSeek)", idx)
+	}
+}
+
 func TestPromptInputDefault(t *testing.T) {
 	for _, c := range []struct {
 		input string

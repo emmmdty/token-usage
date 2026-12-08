@@ -97,7 +97,11 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 	if id == "" {
 		templates := availableTemplatesForAdd(cfg)
 		options := make([]string, 0, len(presetProviderIDs)+len(templates)+1)
-		for _, presetID := range presetProviderIDs {
+		presets := append([]string{}, presetProviderIDs...)
+		sort.SliceStable(presets, func(i, j int) bool {
+			return strings.ToLower(providerDisplayName(cfg, presets[i])) < strings.ToLower(providerDisplayName(cfg, presets[j]))
+		})
+		for _, presetID := range presets {
 			options = append(options, providerLabel(cfg, presetID))
 		}
 		for _, t := range templates {
@@ -110,8 +114,8 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		switch {
-		case idx < len(presetProviderIDs):
-			id = presetProviderIDs[idx]
+		case idx < len(presets):
+			id = presets[idx]
 		case idx < len(presetProviderIDs)+len(templates):
 			def = templates[idx-len(presetProviderIDs)]
 			haveDef = true
@@ -184,14 +188,7 @@ func renderProviderList(cfg *config.Config) string {
 	var b strings.Builder
 	b.WriteString("\n  " + i18n.T("output.provider.list.header") + "\n\n")
 
-	ids := make([]string, 0, len(cfg.Providers)+len(cfg.Custom))
-	for id := range cfg.Providers {
-		ids = append(ids, id)
-	}
-	for id := range cfg.Custom {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+	ids := configuredProviderIDs(cfg)
 
 	for _, id := range ids {
 		var (

@@ -35,7 +35,8 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 | **Volcano Engine (Coding Plan)** | API key probe or official `arkcli` | session / Weekly / Monthly |
 | **Z.ai GLM (Coding Plan)** | API Key | token/credit limits |
 | **Kimi (Coding Plan)** | API Key | 5h / Weekly |
-| **MiniMax (M Plan / Token Plan)** | Subscription Key | 5h / Weekly |
+| **MiniMax M Plan** | Subscription Key | 5h / Weekly |
+| **MiniMax API** | API Key | balance (pay-as-you-go) |
 | **DeepSeek** | API Key | balance (pay-as-you-go) |
 | **Moonshot / Kimi API** | API Key | balance (pay-as-you-go) |
 | **OpenRouter** | API Key | credits (management key for purchased/used) |
@@ -214,8 +215,12 @@ tu add
 create the provider and its first account in one step. Use `provider add`
 only when you want to define a provider without an account yet.
 
+Provider menus list locally configured providers first (alphabetical by display
+name), then available built-in providers alphabetically. Typing a keyword
+filters the list case-insensitively; an empty line restores it.
+
 ```bash
-# Interactive: choose an existing provider or a built-in template
+# Interactive: choose an existing provider or a built-in provider
 token-usage add
 
 # Add an account to an existing provider (native-login providers detect local logins first)

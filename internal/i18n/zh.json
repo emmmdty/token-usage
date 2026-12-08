@@ -33,7 +33,7 @@
   "flag.account": "要查询的账户或 provider/account",
   "flag.output": "输出到文件",
   "flag.no_color": "禁用彩色输出",
-  "flag.query_type": "自定义查询实现（zai-glm|kimi|minimax|deepseek|moonshot|siliconflow|openrouter|openai-compatible）",
+  "flag.query_type": "自定义查询实现（zai-glm|kimi|minimax|minimax-balance|deepseek|moonshot|siliconflow|openrouter|openai-compatible）",
   "flag.base_url": "自定义 Provider base URL",
   "flag.key": "API Key（省略时交互输入）",
   "flag.plan": "火山引擎 Plan（coding|agent）",
@@ -141,8 +141,6 @@
   "output.update.available": "有新版本可用：%s（当前：%s）",
   "output.update.downloading": "正在下载 %s...",
   "output.update.success": "已成功更新到 %s！",
-  "prompt.select": "  选择 [数字]：",
-  "prompt.invalid_selection": "  无效选择：%s",
   "prompt.yes_no": "  请输入 y 或 n",
   "prompt.api_key": "  API Key（不显示明文，输入时以 * 提示）：",
   "prompt.profile_bind": "为该账户绑定一个 arkcli profile？（推荐：多账号时可精确查询各账号额度）",
@@ -378,5 +376,10 @@
   "prompt.provider_base_url": "选择 Base URL：",
   "prompt.provider_id_default": "  Provider ID [%s]：",
   "error.provider.not_found_add_hint": "Provider '%s' 未找到；请先运行 'token-usage provider add %s' 创建",
-  "prompt.account_name_default": "  账户名称 [%s]："
+  "prompt.account_name_default": "  账户名称 [%s]：",
+  "provider.vendors.minimax_balance.no_balance": "响应中未找到余额信息",
+  "provider.vendors.minimax_balance.note": "余额：%.2f",
+  "provider.vendors.minimax_balance.note_owed": "余额：%.2f（欠费：%.2f）",
+  "prompt.select_search": "  选择 [数字/关键字]：",
+  "prompt.no_matches": "没有匹配 %q"
 }

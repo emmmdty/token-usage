@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
@@ -116,15 +115,7 @@ type addTarget struct {
 // pickAddTarget lists configured providers plus built-in templates whose
 // suggested id is still free, and a manual OpenAI-compatible option.
 func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) {
-	var existing []string
-	for id := range cfg.Providers {
-		existing = append(existing, id)
-	}
-	for id := range cfg.Custom {
-		existing = append(existing, id)
-	}
-	sort.Strings(existing)
-
+	existing := configuredProviderIDs(cfg)
 	templates := availableTemplatesForAdd(cfg)
 	options := make([]string, 0, len(existing)+len(templates)+1)
 	for _, id := range existing {

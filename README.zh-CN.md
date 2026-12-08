@@ -35,7 +35,8 @@
 | **火山引擎（Coding Plan）** | API key 探测或官方 `arkcli` | 会话 / 每周 / 每月 |
 | **Z.ai GLM（Coding Plan）** | API Key | token/credit 限额 |
 | **Kimi（Coding Plan）** | API Key | 5h / 每周 |
-| **MiniMax（M Plan / Token Plan）** | Subscription Key | 5h / 每周 |
+| **MiniMax M Plan** | Subscription Key | 5h / 每周 |
+| **MiniMax API** | API Key | 余额（按量付费） |
 | **DeepSeek** | API Key | 余额（按量付费） |
 | **Moonshot / Kimi API** | API Key | 余额（按量付费） |
 | **OpenRouter** | API Key | credits（管理 Key 可查购买/已用） |
@@ -199,6 +200,9 @@ tu add
 （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow），
 一次创建 Provider 和它的第一个账户。只有“只想定义 Provider、暂不加账户”时才需要
 `provider add`。
+
+Provider 菜单先列本机已配置的 Provider（按显示名排序），再按字母顺序列出可用的
+内置 Provider。输入关键字可以忽略大小写过滤；空行恢复完整列表。
 
 ```bash
 # 交互式：选择已有 Provider 或内置 Provider

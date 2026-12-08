@@ -165,7 +165,13 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 	if len(order) == 0 {
 		return i18n.T("output.account.list.empty") + "\n"
 	}
-	sort.Strings(order)
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := strings.ToLower(groups[order[i]].display), strings.ToLower(groups[order[j]].display)
+		if a != b {
+			return a < b
+		}
+		return order[i] < order[j]
+	})
 
 	nameWidth := 7
 	for _, id := range order {
@@ -277,6 +283,14 @@ func pickAccount(cfg *config.Config, title string) (string, string, error) {
 	if len(accounts) == 0 {
 		return "", "", errors.New(i18n.T("error.account.none_configured"))
 	}
+	sort.SliceStable(accounts, func(i, j int) bool {
+		a := strings.ToLower(providerDisplayName(cfg, accounts[i].ProviderID) + "/" + accounts[i].Account)
+		b := strings.ToLower(providerDisplayName(cfg, accounts[j].ProviderID) + "/" + accounts[j].Account)
+		if a != b {
+			return a < b
+		}
+		return accounts[i].ProviderID+"/"+accounts[i].Account < accounts[j].ProviderID+"/"+accounts[j].Account
+	})
 	opts := make([]string, len(accounts))
 	for i, pa := range accounts {
 		opts[i] = pa.ProviderID + "/" + pa.Account
@@ -515,9 +529,15 @@ are skipped with a reason; keys are stored before the config is updated.`,
 					p.Accounts = map[string]config.Account{}
 				}
 				p.Accounts[entry.Name] = acc
+				if p.DefaultAccount == "" {
+					p.DefaultAccount = entry.Name
+				}
 				cfg.Providers[providerID] = p
 			} else if c, ok := cfg.Custom[providerID]; ok {
 				c.Accounts[entry.Name] = acc
+				if c.DefaultAccount == "" {
+					c.DefaultAccount = entry.Name
+				}
 				cfg.Custom[providerID] = c
 			}
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {

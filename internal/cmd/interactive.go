@@ -201,24 +201,53 @@ func skipEscapeSequence(r io.Reader) {
 }
 
 // promptSelect shows a numbered menu and returns the chosen index (0-based).
+// Typing a non-numeric keyword filters the menu case-insensitively; an empty
+// line restores the full list.
 func promptSelect(reader *bufio.Reader, title string, options []string) (int, error) {
-	fmt.Println()
-	fmt.Println("  " + title)
-	fmt.Println()
-	for i, opt := range options {
-		fmt.Printf("  %d) %s\n", i+1, opt)
+	type entry struct {
+		label string
+		index int
 	}
-	fmt.Println()
+	all := make([]entry, len(options))
+	for i, opt := range options {
+		all[i] = entry{label: opt, index: i}
+	}
+	shown := all
+
 	for {
-		input, err := promptInput(reader, i18n.T("prompt.select"))
+		fmt.Println()
+		fmt.Println("  " + title)
+		fmt.Println()
+		for i, opt := range shown {
+			fmt.Printf("  %d) %s\n", i+1, opt.label)
+		}
+		fmt.Println()
+
+		input, err := promptInput(reader, i18n.T("prompt.select_search"))
 		if err != nil {
 			return 0, err
 		}
-		idx, err := strconv.Atoi(input)
-		if err == nil && idx >= 1 && idx <= len(options) {
-			return idx - 1, nil
+		if n, err := strconv.Atoi(input); err == nil && n >= 1 && n <= len(shown) {
+			return shown[n-1].index, nil
 		}
-		fmt.Printf("%s", i18n.T("prompt.invalid_selection", input)+"\n")
+		if input == "" {
+			shown = all
+			continue
+		}
+
+		needle := strings.ToLower(input)
+		filtered := make([]entry, 0, len(all))
+		for _, opt := range all {
+			if strings.Contains(strings.ToLower(opt.label), needle) {
+				filtered = append(filtered, opt)
+			}
+		}
+		if len(filtered) == 0 {
+			fmt.Println("  " + i18n.T("prompt.no_matches", input))
+			shown = all
+			continue
+		}
+		shown = filtered
 	}
 }
 

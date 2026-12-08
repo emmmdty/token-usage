@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/emmmdty/token-usage/internal/config"
@@ -22,6 +23,35 @@ func TestProviderTemplatesAreValid(t *testing.T) {
 		}
 		if tmpl.BaseURL == "" {
 			t.Errorf("template %q has no base URL", tmpl.ID)
+		}
+	}
+}
+
+func TestConfiguredProviderIDsSortedByDisplayName(t *testing.T) {
+	cfg := config.DefaultTestConfig()
+	cfg.Custom["zzz"] = config.CustomProvider{
+		DisplayName: "Aardvark",
+		QueryType:   "deepseek",
+		BaseURL:     "https://example.com",
+	}
+	ids := configuredProviderIDs(cfg)
+	if len(ids) == 0 || ids[0] != "zzz" {
+		t.Fatalf("expected Aardvark first, got %v", ids)
+	}
+	for i := 1; i < len(ids); i++ {
+		a := strings.ToLower(providerDisplayName(cfg, ids[i-1]))
+		b := strings.ToLower(providerDisplayName(cfg, ids[i]))
+		if a > b {
+			t.Errorf("providers not sorted: %q before %q", a, b)
+		}
+	}
+}
+
+func TestAvailableTemplatesSortedByDisplayName(t *testing.T) {
+	templates := availableTemplatesForAdd(config.DefaultTestConfig())
+	for i := 1; i < len(templates); i++ {
+		if strings.ToLower(templates[i-1].DisplayName) > strings.ToLower(templates[i].DisplayName) {
+			t.Errorf("templates not sorted: %q before %q", templates[i-1].DisplayName, templates[i].DisplayName)
 		}
 	}
 }

@@ -330,3 +330,24 @@ func TestOpenRouterQueryFallsBackToKey(t *testing.T) {
 		t.Errorf("expected remaining key limit in note, got %q", usage.Note)
 	}
 }
+
+func TestMinimaxBalanceQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/account/query_balance" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("unexpected auth header %q", r.Header.Get("Authorization"))
+		}
+		fmt.Fprint(w, `{"available_amount":"-0.16","cash_balance":"0.00","owed_amount":"0.16","base_resp":{"status_code":0,"status_msg":"success"}}`)
+	}))
+	defer srv.Close()
+
+	usage, err := minimaxBalanceQuery("test-key", srv.URL)
+	if err != nil {
+		t.Fatalf("minimaxBalanceQuery: %v", err)
+	}
+	if !strings.Contains(usage.Note, "-0.16") || !strings.Contains(usage.Note, "0.16") {
+		t.Errorf("unexpected note: %q", usage.Note)
+	}
+}

@@ -33,7 +33,7 @@
   "flag.account": "account or provider/account to query",
   "flag.output": "output to file",
   "flag.no_color": "disable color output",
-  "flag.query_type": "custom query implementation (zai-glm|kimi|minimax|deepseek|moonshot|siliconflow|openrouter|openai-compatible)",
+  "flag.query_type": "custom query implementation (zai-glm|kimi|minimax|minimax-balance|deepseek|moonshot|siliconflow|openrouter|openai-compatible)",
   "flag.base_url": "custom provider base URL",
   "flag.key": "API key (prompts interactively when omitted)",
   "flag.plan": "volcengine plan (coding|agent)",
@@ -141,8 +141,6 @@
   "output.update.available": "New version available: %s (current: %s)",
   "output.update.downloading": "Downloading %s...",
   "output.update.success": "Updated to %s successfully!",
-  "prompt.select": "  Select [number]: ",
-  "prompt.invalid_selection": "  invalid selection: %s",
   "prompt.yes_no": "  please answer y or n",
   "prompt.api_key": "  API Key (hidden; * shows input): ",
   "prompt.profile_bind": "Bind an arkcli profile to this account? (recommended: queries that login's plan quota)",
@@ -378,5 +376,10 @@
   "prompt.provider_base_url": "Choose a Base URL:",
   "prompt.provider_id_default": "  Provider id [%s]: ",
   "error.provider.not_found_add_hint": "provider '%s' not found; create it with 'token-usage provider add %s'",
-  "prompt.account_name_default": "  Account name [%s]: "
+  "prompt.account_name_default": "  Account name [%s]: ",
+  "provider.vendors.minimax_balance.no_balance": "no balance information in the response",
+  "provider.vendors.minimax_balance.note": "balance: %.2f",
+  "provider.vendors.minimax_balance.note_owed": "balance: %.2f (owed: %.2f)",
+  "prompt.select_search": "  Select [number/keyword]: ",
+  "prompt.no_matches": "no matches for %q"
 }

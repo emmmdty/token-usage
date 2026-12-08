@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
@@ -26,6 +27,7 @@ var customProviderTemplates = []providerTemplate{
 	{"kimi", "Kimi (Coding Plan)", "kimi", "https://api.kimi.com"},
 	{"minimax-global", "MiniMax M Plan (Global)", "minimax", "https://api.minimax.io"},
 	{"minimax-cn", "MiniMax M Plan (China)", "minimax", "https://api.minimaxi.com"},
+	{"minimax-api", "MiniMax API (China, Balance)", "minimax-balance", "https://www.minimaxi.com"},
 	{"deepseek", "DeepSeek (Balance)", "deepseek", "https://api.deepseek.com"},
 	{"moonshot-cn", "Moonshot / Kimi API (China)", "moonshot", "https://api.moonshot.cn"},
 	{"moonshot-global", "Moonshot / Kimi API (Global)", "moonshot", "https://api.moonshot.ai"},
@@ -160,7 +162,8 @@ func templateConfigured(cfg *config.Config, t providerTemplate) bool {
 	return false
 }
 
-// availableTemplatesForAdd returns templates that are not configured yet.
+// availableTemplatesForAdd returns templates that are not configured yet,
+// sorted by display name (case-insensitive).
 func availableTemplatesForAdd(cfg *config.Config) []providerTemplate {
 	var out []providerTemplate
 	for _, t := range customProviderTemplates {
@@ -169,7 +172,34 @@ func availableTemplatesForAdd(cfg *config.Config) []providerTemplate {
 		}
 		out = append(out, t)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].DisplayName), strings.ToLower(out[j].DisplayName)
+		if a != b {
+			return a < b
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
+}
+
+// configuredProviderIDs returns every preset and custom provider id, sorted
+// by display name (case-insensitive) so local providers lead the menus.
+func configuredProviderIDs(cfg *config.Config) []string {
+	ids := make([]string, 0, len(cfg.Providers)+len(cfg.Custom))
+	for id := range cfg.Providers {
+		ids = append(ids, id)
+	}
+	for id := range cfg.Custom {
+		ids = append(ids, id)
+	}
+	sort.SliceStable(ids, func(i, j int) bool {
+		a, b := strings.ToLower(providerDisplayName(cfg, ids[i])), strings.ToLower(providerDisplayName(cfg, ids[j]))
+		if a != b {
+			return a < b
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
 }
 
 // providerDisplayName resolves the human name of an existing provider. A
