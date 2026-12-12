@@ -285,7 +285,7 @@ func promptSelectSections(reader *bufio.Reader, title string, sections []selectS
 			if n >= 1 && n <= len(visible) {
 				return visible[n-1].value, nil
 			}
-			fmt.Println("  " + i18n.T("prompt.invalid_selection", n))
+			fmt.Println("  " + i18n.T("prompt.invalid_selection", strconv.Itoa(n)))
 			continue
 		}
 
@@ -349,18 +349,25 @@ func promptMultiSelect(reader *bufio.Reader, title string, options []string, sel
 			fields := strings.FieldsFunc(input, func(r rune) bool {
 				return r == ',' || r == '，' || r == ' ' || r == '\t'
 			})
-			valid := true
+			// Validate the whole line before toggling anything, so "1,99"
+			// never leaves item 1 flipped after being rejected.
+			indices := make([]int, 0, len(fields))
+			invalid := ""
 			for _, field := range fields {
-				n, err := strconv.Atoi(strings.TrimSpace(field))
+				field = strings.TrimSpace(field)
+				n, err := strconv.Atoi(field)
 				if err != nil || n < 1 || n > len(selected) {
-					fmt.Println("  " + i18n.T("prompt.invalid_selection", field))
-					valid = false
+					invalid = field
 					break
 				}
-				selected[n-1] = !selected[n-1]
+				indices = append(indices, n-1)
 			}
-			if !valid {
+			if invalid != "" {
+				fmt.Println("  " + i18n.T("prompt.invalid_selection", invalid))
 				continue
+			}
+			for _, idx := range indices {
+				selected[idx] = !selected[idx]
 			}
 		}
 	}

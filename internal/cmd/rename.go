@@ -29,6 +29,7 @@ recognize. The provider's default account follows the rename.`,
 		if err != nil {
 			return err
 		}
+		configureAuthFromConfig(cfg)
 		providerID, accountName, err := resolveProviderAccount(cfg, []string{args[0]})
 		if err != nil {
 			return err
@@ -45,19 +46,34 @@ recognize. The provider's default account follows the rename.`,
 			return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(newName), providerID))
 		}
 		oldAcc := accounts[accountName]
-		if err := renameAccount(cfg, providerID, accountName, newName); err != nil {
-			return err
-		}
-		if oldAcc.Source == config.SourceManual {
-			key, keyErr := auth.GetAPIKey("token-usage", providerID+"/"+accountName)
-			if keyErr == nil {
-				if storeErr := auth.StoreAPIKey("token-usage", providerID+"/"+newName, key); storeErr == nil {
-					_ = auth.DeleteAPIKey("token-usage", providerID+"/"+accountName)
-				}
+		// Empty source means a legacy manual key (the pre-source default).
+		manual := oldAcc.Source == "" || oldAcc.Source == config.SourceManual
+		newRef := providerID + "/" + newName
+		var key string
+		if manual {
+			key, err = resolveStoredKey(providerID, accountName)
+			if err != nil {
+				return fmt.Errorf("%s", i18n.T("error.account.rename_read_key", err))
+			}
+			if err := auth.StoreAPIKey("token-usage", newRef, key); err != nil {
+				return fmt.Errorf("%s", i18n.T("error.account.rename_store_key", err))
 			}
 		}
-		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+		cleanupNewKey := func() {
+			if manual {
+				_ = auth.DeleteAPIKey("token-usage", newRef)
+			}
+		}
+		if err := renameAccount(cfg, providerID, accountName, newName); err != nil {
+			cleanupNewKey()
 			return err
+		}
+		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+			cleanupNewKey()
+			return err
+		}
+		if manual {
+			_ = auth.DeleteAPIKey("token-usage", providerID+"/"+accountName)
 		}
 		fmt.Printf("%s", i18n.T("output.account.rename.renamed", display.MaskAccount(accountName), display.MaskAccount(newName), providerDisplayName(cfg, providerID)))
 		return nil

@@ -82,8 +82,8 @@ func ScanTools(tools []string, opts ScanOptions) ([]Candidate, []string) {
 		"zcode":       scanZCode,
 		"kimi-code":   scanKimiCode,
 		"antigravity": scanAntigravity,
-		"claude":      scanNative,
-		"codex":       scanNative,
+		"claude":      scanClaude,
+		"codex":       scanCodex,
 	}
 	order := []string{"opencode", "dsh", "mcode", "zcode", "kimi-code", "antigravity", "claude", "codex"}
 	if len(tools) > 0 {

@@ -149,6 +149,22 @@ func TestFormatQuotaOverviewGroupsByMode(t *testing.T) {
 	}
 }
 
+func TestFormatQuotaOverviewPaygThenOtherRestoresQuotaHeader(t *testing.T) {
+	q := &models.Usage{
+		Rolling: models.QuotaWindow{Status: "ok", Percent: 10},
+		Weekly:  models.QuotaWindow{Status: "ok", Percent: 20},
+		Monthly: models.QuotaWindow{Status: "ok", Percent: 30},
+	}
+	results := []AccountResult{
+		{Name: "DeepSeek", ProviderShort: "DeepSeek", Mode: "payg", AccountDisplay: "main", Usage: &models.Usage{}, Note: "余额：¥86.40"},
+		{Name: "Mystery", ProviderShort: "Mystery", Mode: "other", AccountDisplay: "main", Usage: q},
+	}
+	output := FormatQuotaOverview(results, DefaultQuotaStyle())
+	if count := strings.Count(output, i18n.T("tui.header.provider")); count < 2 {
+		t.Fatalf("other group must get its own quota header, got %d headers:\n%s", count, output)
+	}
+}
+
 func TestFormatQuotaOverviewNoModeKeepsFlatTable(t *testing.T) {
 	results := []AccountResult{
 		{Name: "work", Usage: &models.Usage{

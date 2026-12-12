@@ -140,6 +140,9 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 			for _, result := range group.items {
 				b.WriteString(formatPaygRow(result, codeW, acctW, theme))
 			}
+			// A following unknown-mode group must not inherit the balance
+			// header; let the next group print a fresh quota header.
+			wroteTokenHeader = false
 			continue
 		}
 		if !wroteTokenHeader {

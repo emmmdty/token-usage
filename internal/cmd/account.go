@@ -373,12 +373,25 @@ func resolveProviderAccount(cfg *config.Config, args []string) (string, string, 
 		if err != nil {
 			return "", "", err
 		}
+		var matches []string
 		for raw := range accounts {
 			if matchAccount(raw, accountName) {
-				return providerID, raw, nil
+				matches = append(matches, raw)
 			}
 		}
-		return "", "", fmt.Errorf("%s", i18n.T("error.account.not_found", display.MaskAccount(accountName), providerID))
+		switch len(matches) {
+		case 0:
+			return "", "", fmt.Errorf("%s", i18n.T("error.account.not_found", display.MaskAccount(accountName), providerID))
+		case 1:
+			return providerID, matches[0], nil
+		default:
+			sort.Strings(matches)
+			shown := make([]string, len(matches))
+			for i, name := range matches {
+				shown[i] = display.MaskAccount(name)
+			}
+			return "", "", fmt.Errorf("%s", i18n.T("error.account.ambiguous_masked", display.MaskAccount(accountName), strings.Join(shown, ", ")))
+		}
 	}
 	if len(args) == 1 {
 		parts := strings.SplitN(args[0], "/", 2)
@@ -522,6 +535,9 @@ Examples:
 				JSON:           localImportJSON,
 				IncludeWindows: localImportWindows,
 			})
+		}
+		if localImportDryRun || localImportJSON || localImportWindows {
+			return errors.New(i18n.T("error.account.import_file_flags"))
 		}
 		return importAccountsFile(cfg, cfgPath, args[0])
 	},

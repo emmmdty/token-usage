@@ -34,7 +34,9 @@ their official CLI login instead of a key.
 Run 'provider' with no subcommand to add a provider, scan only that
 provider's local sources, and optionally add a manual key.`,
 	Args: cobra.MaximumNArgs(1),
-	RunE: runProviderAdd,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runProviderAdd(cmd, args, true)
+	},
 }
 
 var providerListCmd = &cobra.Command{
@@ -81,7 +83,9 @@ Examples:
   token-usage provider add my-glm --query-type zai-glm \
       --base-url https://api.z.ai`,
 	Args: cobra.MaximumNArgs(1),
-	RunE: runProviderAdd,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runProviderAdd(cmd, args, false)
+	},
 }
 
 // presetProviderIDs are the built-in providers that provider add can enable.
@@ -96,7 +100,10 @@ func isPresetProviderID(id string) bool {
 	return false
 }
 
-func runProviderAdd(cmd *cobra.Command, args []string) error {
+// runProviderAdd implements both `tu provider` (scanAccounts=true, the
+// action-first flow) and `tu provider add` (scanAccounts=false, definition
+// only, matching its help text).
+func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error {
 	cfgPath, err := getConfigPath()
 	if err != nil {
 		return err
@@ -210,6 +217,14 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
+			if !scanAccounts {
+				if id == "volcengine" || id == "bailian" {
+					fmt.Printf(i18n.T("output.provider.add_preset_cli")+"\n", providerDisplayName(cfg, id), id)
+				} else {
+					fmt.Printf(i18n.T("output.provider.add_preset")+"\n", providerDisplayName(cfg, id), id)
+				}
+				return nil
+			}
 			if id == "volcengine" || id == "bailian" {
 				fmt.Printf(i18n.T("output.provider.add_preset_coding")+"\n", providerDisplayName(cfg, id))
 			} else {
@@ -217,7 +232,18 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 			}
 			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
 		}
-		if _, ok := cfg.Custom[id]; ok {
+		if c, ok := cfg.Custom[id]; ok {
+			if !c.Enabled {
+				c.Enabled = true
+				cfg.Custom[id] = c
+				if err := config.SaveConfig(cfg, cfgPath); err != nil {
+					return err
+				}
+			}
+			if !scanAccounts {
+				fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, id), id)
+				return nil
+			}
 			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
 		}
 	}
@@ -259,6 +285,9 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, name), name)
+	if !scanAccounts {
+		return nil
+	}
 	return bootstrapProviderAccounts(cfg, cfgPath, reader, name)
 }
 
@@ -579,6 +608,11 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		}
 		if strings.ContainsAny(accountName, "/\n\x00:") {
 			return errors.New(i18n.T("error.account.name_invalid"))
+		}
+		// Check before storing: a failed add must not overwrite the key of
+		// an existing account.
+		if _, exists := p.Accounts[accountName]; exists {
+			return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerType))
 		}
 
 		// Validate now so broken keys never reach the config.

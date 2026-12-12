@@ -20,6 +20,11 @@ func bootstrapProviderAccounts(cfg *config.Config, cfgPath string, reader *bufio
 		return bootstrapVolcengine(cfg, cfgPath, reader)
 	case "bailian":
 		return bootstrapBailian(cfg, cfgPath, reader)
+	case "antigravity":
+		if !provider.AntigravityAvailable() {
+			fmt.Println("  " + i18n.T("provider.antigravity.cli_required"))
+			return nil
+		}
 	}
 
 	if cfg.ScanWindows == nil && localtools.IsWSL() {
@@ -77,7 +82,7 @@ func bootstrapProviderAccounts(cfg *config.Config, cfgPath string, reader *bufio
 				fmt.Fprintf(os.Stderr, "  %s\n", i18n.T("output.import.validation_failed", importLabel(c), err))
 				continue
 			}
-			if err := importCandidate(cfg, c); err != nil {
+			if _, err := importCandidate(cfg, c); err != nil {
 				fmt.Fprintf(os.Stderr, "  %s\n", i18n.T("output.import.failed", importLabel(c), err))
 			}
 		}
@@ -147,8 +152,19 @@ func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reade
 	if err != nil || !yes {
 		return err
 	}
+	plan := provider.PlanCoding
+	idx, err := promptSelect(reader, i18n.T("output.provider.add.subscription_type"), []string{
+		i18n.T("output.provider.add.plan_coding"),
+		i18n.T("output.provider.add.plan_agent"),
+	})
+	if err != nil {
+		return err
+	}
+	if idx == 1 {
+		plan = provider.PlanAgent
+	}
 	fmt.Println("  " + i18n.T("output.provider.add.validating_query"))
-	if _, err := provider.NewVolcengineProvider("", provider.PlanCoding, "", "").GetUsage(); err != nil {
+	if _, err := provider.NewVolcengineProvider("", plan, "", "").GetUsage(); err != nil {
 		fmt.Fprintf(os.Stderr, "  %v\n", err)
 		return nil
 	}
@@ -156,10 +172,31 @@ func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reade
 	if p.Accounts == nil {
 		p.Accounts = map[string]config.Account{}
 	}
+	// Reuse the existing arkcli account for this plan instead of creating
+	// local-2, local-3, ... on every re-run.
+	for name, acc := range p.Accounts {
+		accountPlan := acc.Plan
+		if accountPlan == "" {
+			accountPlan = provider.PlanCoding
+		}
+		if acc.Source != config.SourceArkcli || accountPlan != plan {
+			continue
+		}
+		p.Enabled = true
+		if p.DefaultAccount == "" {
+			p.DefaultAccount = name
+		}
+		cfg.Providers["volcengine"] = p
+		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+			return err
+		}
+		fmt.Printf("%s", i18n.T("output.provider.add.preset_exists", presetDisplayName("volcengine", plan), name))
+		return nil
+	}
 	name := accountNameFor(p.Accounts, localtools.Candidate{Tool: "volcengine", ToolLabel: "Volcengine", Target: localtools.Target{Preset: true, ProviderID: "volcengine"}})
 	p.Accounts[name] = config.Account{
 		Source:    config.SourceArkcli,
-		Plan:      provider.PlanCoding,
+		Plan:      plan,
 		CreatedAt: timeNow(),
 	}
 	p.Enabled = true
@@ -170,7 +207,7 @@ func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reade
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
 	}
-	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName("volcengine", provider.PlanCoding), name, sourceLabel(config.SourceArkcli)))
+	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName("volcengine", plan), name, sourceLabel(config.SourceArkcli)))
 	return nil
 }
 
@@ -192,9 +229,30 @@ func bootstrapBailian(cfg *config.Config, cfgPath string, reader *bufio.Reader) 
 	if p.Accounts == nil {
 		p.Accounts = map[string]config.Account{}
 	}
+	// Reuse the existing CLI account instead of creating local-2, local-3,
+	// ... on every re-run. Older drafts stored this account as source=local.
+	for name, acc := range p.Accounts {
+		if acc.Source != config.SourceCLI && acc.Source != config.SourceLocal {
+			continue
+		}
+		if acc.Source != config.SourceCLI {
+			acc.Source = config.SourceCLI
+			p.Accounts[name] = acc
+		}
+		p.Enabled = true
+		if p.DefaultAccount == "" {
+			p.DefaultAccount = name
+		}
+		cfg.Providers["bailian"] = p
+		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+			return err
+		}
+		fmt.Printf("%s", i18n.T("output.provider.add.preset_exists", presetDisplayName("bailian", ""), name))
+		return nil
+	}
 	name := accountNameFor(p.Accounts, localtools.Candidate{Tool: "bailian", ToolLabel: "Bailian", Target: localtools.Target{Preset: true, ProviderID: "bailian"}})
 	p.Accounts[name] = config.Account{
-		Source:    config.SourceLocal,
+		Source:    config.SourceCLI,
 		CreatedAt: timeNow(),
 	}
 	p.Enabled = true
@@ -205,6 +263,6 @@ func bootstrapBailian(cfg *config.Config, cfgPath string, reader *bufio.Reader) 
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
 	}
-	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName("bailian", ""), name, sourceLabel(config.SourceLocal)))
+	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName("bailian", ""), name, sourceLabel(config.SourceCLI)))
 	return nil
 }

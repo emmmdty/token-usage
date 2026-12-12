@@ -92,6 +92,19 @@ func TestPromptSelectInvalidNumberDoesNotFilter(t *testing.T) {
 	}
 }
 
+func TestPromptMultiSelectRejectsWholeInvalidLine(t *testing.T) {
+	reader := bufio.NewReader(strings.NewReader("1,99\n\n"))
+	selected := []bool{true, false}
+	got, err := promptMultiSelect(reader, "pick", []string{"a", "b"}, selected)
+	if err != nil {
+		t.Fatalf("promptMultiSelect: %v", err)
+	}
+	// The invalid line must not toggle item 1 before being rejected.
+	if !got[0] || got[1] {
+		t.Fatalf("selection changed by invalid input: %v", got)
+	}
+}
+
 func TestPromptInputDefault(t *testing.T) {
 	for _, c := range []struct {
 		input string

@@ -157,18 +157,24 @@ func resolveDSH(acc config.Account) (string, Kind, error) {
 			if value := creds.Refs[name]; value != "" {
 				return value, KindAPIKey, nil
 			}
-			return "", "", fmt.Errorf("DSH credential reference %q no longer exists", name)
+			// The same login can live in a later DSH home (for example
+			// DSH_HOME plus ~/.dsh); keep looking instead of failing on the
+			// first credentials file that lacks this ref.
+			lastErr = fmt.Errorf("DSH credential reference %q no longer exists", name)
+			continue
 		}
 		if strings.HasPrefix(ref, "record:") {
 			key := strings.TrimPrefix(ref, "record:")
 			record, ok := creds.Records[key]
 			if !ok {
-				return "", "", fmt.Errorf("DSH credential record %q no longer exists", key)
+				lastErr = fmt.Errorf("DSH credential record %q no longer exists", key)
+				continue
 			}
 			if token, _ := record.Payload["token"].(string); token != "" {
 				return token, KindPlatform, nil
 			}
-			return "", "", fmt.Errorf("DSH credential record %q has no token", key)
+			lastErr = fmt.Errorf("DSH credential record %q has no token", key)
+			continue
 		}
 	}
 	if lastErr != nil {

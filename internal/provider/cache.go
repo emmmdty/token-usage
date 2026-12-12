@@ -27,26 +27,36 @@ func cachedQuery(key string, ttl time.Duration, fetch func() (*Usage, error)) (*
 	if forceRefresh || os.Getenv("TOKEN_USAGE_REFRESH") != "" {
 		return fetch()
 	}
-	path := usageCachePath(key)
-	if data, err := os.ReadFile(path); err == nil {
-		var cached cachedUsage
-		if json.Unmarshal(data, &cached) == nil && cached.Usage != nil && time.Since(cached.CachedAt) < ttl {
-			return cached.Usage, nil
+	path, cacheable := usageCachePath(key)
+	if cacheable {
+		if data, err := os.ReadFile(path); err == nil {
+			var cached cachedUsage
+			if json.Unmarshal(data, &cached) == nil && cached.Usage != nil && time.Since(cached.CachedAt) < ttl {
+				return cached.Usage, nil
+			}
 		}
 	}
 	usage, err := fetch()
 	if err != nil {
 		return nil, err
 	}
-	if data, err := json.Marshal(cachedUsage{CachedAt: time.Now(), Usage: usage}); err == nil {
-		_ = os.MkdirAll(filepath.Dir(path), 0o700)
-		_ = os.WriteFile(path, data, 0o600)
+	if cacheable {
+		if data, err := json.Marshal(cachedUsage{CachedAt: time.Now(), Usage: usage}); err == nil {
+			_ = os.MkdirAll(filepath.Dir(path), 0o700)
+			_ = os.WriteFile(path, data, 0o600)
+		}
 	}
 	return usage, nil
 }
 
-func usageCachePath(key string) string {
-	home, _ := os.UserHomeDir()
+// usageCachePath returns the cache file and whether caching is possible. A
+// missing home directory must never fall back to a relative path (which
+// would write into the current working directory).
+func usageCachePath(key string) (string, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", false
+	}
 	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(home, ".config", "token-usage", "cache", fmt.Sprintf("%x.json", sum[:12]))
+	return filepath.Join(home, ".config", "token-usage", "cache", fmt.Sprintf("%x.json", sum[:12])), true
 }

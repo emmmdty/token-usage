@@ -27,7 +27,7 @@ func TestImportCandidateCreatesCustomProviderAndLocalPointer(t *testing.T) {
 		Kind:      localtools.KindAPIKey,
 		Supported: true,
 	}
-	if err := importCandidate(cfg, c); err != nil {
+	if _, err := importCandidate(cfg, c); err != nil {
 		t.Fatal(err)
 	}
 	p, ok := cfg.Custom["minimax-cn"]
@@ -60,7 +60,7 @@ func TestImportCandidatePresetMultiAccountNaming(t *testing.T) {
 		Supported: true,
 	}
 	for i := 0; i < 2; i++ {
-		if err := importCandidate(cfg, c); err != nil {
+		if _, err := importCandidate(cfg, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,7 +68,7 @@ func TestImportCandidatePresetMultiAccountNaming(t *testing.T) {
 		t.Fatalf("re-importing the same ref should refresh, got %+v", cfg.Providers["opencode"].Accounts)
 	}
 	c.LocalRef = "cred:opencode-go:cred_2"
-	if err := importCandidate(cfg, c); err != nil {
+	if _, err := importCandidate(cfg, c); err != nil {
 		t.Fatal(err)
 	}
 	if len(cfg.Providers["opencode"].Accounts) != 2 {

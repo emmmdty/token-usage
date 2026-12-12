@@ -111,20 +111,28 @@ func (p *MiniMaxOAuthProvider) GetUsage() (*Usage, error) {
 
 func mmOAuthWindow(usedRaw, totalRaw, remainingRaw json.RawMessage, status *int, end *int64) QuotaWindow {
 	w := QuotaWindow{Status: StatusUnknown}
-	if status != nil && *status == 3 {
-		w.Status = StatusNone
-		return w
+	if status != nil {
+		// MiniMax documents 1 = active, 2 = exhausted, 3 = no limit.
+		switch *status {
+		case 2:
+			w.Status = StatusExhausted
+		case 3:
+			w.Status = StatusNone
+			return w
+		}
 	}
-	if used, ok := rawToPercent(usedRaw); ok {
-		w.Percent = clampPercent(used)
-		w.Status = "ok"
-	} else if remaining, ok := rawToPercent(remainingRaw); ok {
-		w.Percent = clampPercent(100 - remaining)
-		w.Status = "ok"
-	} else if total, ok := rawToPercent(totalRaw); ok && total > 0 {
-		// Some responses only expose a total percentage; without a used
-		// value this is not a usable window.
-		_ = total
+	if w.Status == StatusUnknown {
+		if used, ok := rawToPercent(usedRaw); ok {
+			w.Percent = clampPercent(used)
+			w.Status = "ok"
+		} else if remaining, ok := rawToPercent(remainingRaw); ok {
+			w.Percent = clampPercent(100 - remaining)
+			w.Status = "ok"
+		} else if total, ok := rawToPercent(totalRaw); ok && total > 0 {
+			// Some responses only expose a total percentage; without a used
+			// value this is not a usable window.
+			_ = total
+		}
 	}
 	if end != nil && *end > 0 {
 		w.ResetAt = time.UnixMilli(*end)

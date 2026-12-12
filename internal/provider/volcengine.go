@@ -221,7 +221,7 @@ func (p *VolcengineProvider) GetUsage() (*Usage, error) {
 			profile = matchProfileForKey(p.apiKey, p.arkcliHome)
 		}
 		if profile != "" || p.apiKey == "" {
-			usage, err := cachedQuery("volcengine:"+p.arkcli+":"+profile+":"+p.arkcliHome+":"+p.probeBase, 60*time.Second, func() (*Usage, error) {
+			usage, err := cachedQuery("volcengine:"+p.arkcli+":"+p.plan+":"+profile+":"+p.arkcliHome+":"+p.probeBase, 60*time.Second, func() (*Usage, error) {
 				return p.usageViaArkcli(profile)
 			})
 			if err == nil {
@@ -339,18 +339,18 @@ func pickArkcliItem(out arkcliOutput, product string) *arkcliItem {
 
 // arkcliArgs builds the argument list for a `usage plan` invocation. The
 // profile is a root-level persistent flag, so it goes before the subcommand.
+//
+// Do not pass --product: arkcli answers subscribed=true with all-zero
+// periods for a product the account does not own, and it hides team seats.
+// Without it arkcli probes the account's real subscriptions and the client
+// side filters the requested plan in usageViaArkcli.
 func (p *VolcengineProvider) arkcliArgs(profile string) []string {
 	args := []string{}
 	if profile != "" {
 		args = append(args, "--profile", profile)
 	}
-	args = append(args, "usage", "plan")
-	if p.plan == PlanAgent {
-		args = append(args, "--product", "agent-plan")
-	} else {
-		args = append(args, "--product", "coding-plan")
-	}
-	return append(args, "--format", "json")
+	args = append(args, "usage", "plan", "--format", "json")
+	return args
 }
 
 // usageViaArkcli shells out to the official CLI. Read-only query; the local

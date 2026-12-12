@@ -9,29 +9,41 @@ import (
 	"github.com/emmmdty/token-usage/internal/config"
 )
 
-// scanNative discovers the official Claude Code and Codex CLI logins. They
-// are already covered by the implicit default accounts, but listing them
-// keeps `tu import` useful after a config reset or account removal.
-func scanNative(homes []string) ([]Candidate, []string) {
+// scanClaude and scanCodex discover the official CLI logins. They are
+// separate detectors so `ScanTools(["claude"])` never leaks Codex rows (and
+// vice versa); a full scan still dedupes the two passes.
+func scanClaude(homes []string) ([]Candidate, []string) {
+	return scanNative(homes, "claude")
+}
+
+func scanCodex(homes []string) ([]Candidate, []string) {
+	return scanNative(homes, "codex")
+}
+
+func scanNative(homes []string, tool string) ([]Candidate, []string) {
 	var out []Candidate
 	for _, home := range homes {
-		claudePath := filepath.Join(home, ".claude", ".credentials.json")
-		if token := readClaudeToken(claudePath); token != "" {
-			out = append(out, Candidate{
-				Tool: "claude", ToolLabel: "Claude Code",
-				Target:     Target{Preset: true, ProviderID: "claude"},
-				SourcePath: claudePath, LocalRef: "file", LocalHome: home,
-				Secret: token, Kind: KindOAuth, Active: true, Supported: true,
-			})
-		}
-		codexPath := filepath.Join(home, ".codex", "auth.json")
-		if token := readCodexToken(codexPath); token != "" {
-			out = append(out, Candidate{
-				Tool: "codex", ToolLabel: "Codex",
-				Target:     Target{Preset: true, ProviderID: "codex"},
-				SourcePath: codexPath, LocalRef: "file", LocalHome: home,
-				Secret: token, Kind: KindOAuth, Active: true, Supported: true,
-			})
+		switch tool {
+		case "claude":
+			claudePath := filepath.Join(home, ".claude", ".credentials.json")
+			if token := readClaudeToken(claudePath); token != "" {
+				out = append(out, Candidate{
+					Tool: "claude", ToolLabel: "Claude Code",
+					Target:     Target{Preset: true, ProviderID: "claude"},
+					SourcePath: claudePath, LocalRef: "file", LocalHome: home,
+					Secret: token, Kind: KindOAuth, Active: true, Supported: true,
+				})
+			}
+		case "codex":
+			codexPath := filepath.Join(home, ".codex", "auth.json")
+			if token := readCodexToken(codexPath); token != "" {
+				out = append(out, Candidate{
+					Tool: "codex", ToolLabel: "Codex",
+					Target:     Target{Preset: true, ProviderID: "codex"},
+					SourcePath: codexPath, LocalRef: "file", LocalHome: home,
+					Secret: token, Kind: KindOAuth, Active: true, Supported: true,
+				})
+			}
 		}
 	}
 	return out, nil

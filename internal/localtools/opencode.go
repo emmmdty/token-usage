@@ -22,6 +22,7 @@ type openCodeCredential struct {
 	Active        bool
 	Type          string // key | oauth
 	Secret        string
+	BaseURL       string // opencode.json provider.<id>.options.baseURL
 }
 
 func scanOpenCode(homes []string) ([]Candidate, []string) {
@@ -266,13 +267,14 @@ func readOpenCodeConfig(path string) ([]openCodeCredential, error) {
 			Active:        true,
 			Type:          string(KindAPIKey),
 			Secret:        p.Options.APIKey,
+			BaseURL:       p.Options.BaseURL,
 		})
 	}
 	return out, nil
 }
 
 func openCodeCandidate(home, sourcePath, ref string, e openCodeCredential, fromDB bool) (Candidate, bool) {
-	target, ok, reason := mapOpenCode(e.IntegrationID, e.Label, e.Secret, e.Type)
+	target, ok, reason := mapOpenCode(e.IntegrationID, e.Label, e.Secret, e.Type, e.BaseURL)
 	if !ok {
 		if reason == "" {
 			return Candidate{}, false
@@ -330,7 +332,7 @@ func openCodeHint(e openCodeCredential) string {
 // can query its quota. It deliberately knows the subscription ids that
 // matter for this project; unknown keys with a base URL become
 // openai-compatible custom providers.
-func mapOpenCode(id, label, secret, kind string) (Target, bool, string) {
+func mapOpenCode(id, label, secret, kind, baseURL string) (Target, bool, string) {
 	key := strings.ToLower(strings.TrimSpace(id))
 	name := strings.ToLower(strings.TrimSpace(label))
 	joined := key + " " + name
@@ -379,6 +381,12 @@ func mapOpenCode(id, label, secret, kind string) (Target, bool, string) {
 		return customTarget("openrouter", "openrouter", "https://openrouter.ai/api/v1", "payg", ""), true, ""
 	case strings.Contains(joined, "siliconflow"):
 		return customTarget("siliconflow-cn", "siliconflow", "https://api.siliconflow.cn", "payg", "china"), true, ""
+	}
+	// Unknown OpenCode integrations stay usable when they point at an
+	// explicit compatible endpoint; without a base URL there is no generic
+	// quota URL to query.
+	if strings.TrimSpace(baseURL) != "" && strings.TrimSpace(id) != "" {
+		return customTarget(strings.TrimSpace(id), "openai-compatible", strings.TrimSuffix(strings.TrimSpace(baseURL), "/"), "payg", ""), true, ""
 	}
 	return Target{}, false, ""
 }

@@ -2,6 +2,8 @@ package provider
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -35,6 +37,50 @@ func TestKimiCodeWindow(t *testing.T) {
 	w := kimiCodeWindow(&kimiCodeQuota{UsedRatio: json.RawMessage(`0.25`)})
 	if w.Status != "ok" || w.Percent != 25 {
 		t.Fatalf("kimiCodeWindow = %+v", w)
+	}
+}
+
+func TestKimiQueryParsesLiveResponseShape(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/coding/v1/usages" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"usage": {"limit":"100","used":"26","remaining":"74","resetTime":"2026-08-11T15:53:05.519605Z"},
+			"limits": [{
+				"window": {"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},
+				"detail": {"limit":"100","used":"10","remaining":"90","resetTime":"2026-08-11T10:00:00.123456Z"}
+			}]
+		}`))
+	}))
+	defer server.Close()
+
+	usage, err := kimiQuery("test-key", server.URL)
+	if err != nil {
+		t.Fatalf("kimiQuery: %v", err)
+	}
+	if usage.Rolling.Status != "ok" || usage.Rolling.Percent != 10 {
+		t.Fatalf("rolling = %+v", usage.Rolling)
+	}
+	if usage.Weekly.Status != "ok" || usage.Weekly.Percent != 26 {
+		t.Fatalf("weekly = %+v", usage.Weekly)
+	}
+	if usage.Rolling.ResetAt.IsZero() || usage.Weekly.ResetAt.IsZero() {
+		t.Fatalf("fractional resetTime not parsed: %+v", usage)
+	}
+}
+
+func TestMmOAuthWindowExhaustedStatus(t *testing.T) {
+	status := 2
+	w := mmOAuthWindow(json.RawMessage(`"8%"`), nil, nil, &status, nil)
+	if w.Status != StatusExhausted || w.Percent != 100 {
+		t.Fatalf("status 2 should be exhausted: %+v", w)
+	}
+	status = 3
+	w = mmOAuthWindow(nil, nil, nil, &status, nil)
+	if w.Status != StatusNone {
+		t.Fatalf("status 3 should be none: %+v", w)
 	}
 }
 

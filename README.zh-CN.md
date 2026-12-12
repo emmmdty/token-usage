@@ -17,7 +17,7 @@
 - **服务商 → 账户层级** —— 每个服务商支持多个账户
 - **首次启动全量扫描** —— 扫描本机 Coding Agent（OpenCode、DSH、MiniMax Code、ZCode、Kimi Code、Claude Code、Codex、Antigravity）的本地登录，多选导入；`tu import` 可随时重跑
 - **本地账号引用** —— 只存工具 + 指针（例如 `opencode` / `cred:...`），不复制密钥；每次查询重新读取，key 轮换、登录失效、切换账号都能被发现
-- **`tu provider` / `tu add` 分工** —— `provider` 创建服务商并只扫描该服务商的本地来源；`add` 只手工输入 API key，不扫描
+- **`tu provider` / `tu add` 分工** —— `provider` 创建服务商并只扫描该服务商的本地来源；`add` 只手工输入 API key，显式传 `--use-local` 才读本地凭证（Antigravity 只能走 CLI）；`provider add` 只创建定义
 - **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询；不再自动探测火山
 - **内置服务商目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义服务商实时校验** —— 只有配额查询真正可用的自定义服务商才会被保存
@@ -83,11 +83,12 @@ Antigravity 的服务条款，可能导致付费账号被封禁。
 ```bash
 npm i -g @volcengine/ark-cli
 arkcli auth login
-tu provider add volcengine
+tu provider volcengine
 ```
 
-`token-usage` 执行 `arkcli usage plan --product coding-plan --format json`，
-把 `session` / `weekly` / `monthly` 映射到 5 小时 / 周 / 月三列。Coding Plan
+`token-usage` 执行 `arkcli usage plan --format json`（由 arkcli 探测账号真实
+订阅，团队席位也能查到），把 `session` / `weekly` / `monthly` 映射到
+5 小时 / 周 / 月三列。Coding Plan
 只返回百分比，不返回 `used/total`，所以只显示已用百分比和重置时间。没有
 arkcli 或未登录时给出安装/登录提示，不再用 API Key 探测假装能查配额。
 旧版的多 account / opencode.json 自动绑定逻辑已降级；一个 arkcli HOME 对应一个登录。
@@ -100,7 +101,7 @@ arkcli 或未登录时给出安装/登录提示，不再用 API Key 探测假装
 ```bash
 npm i -g bailian-cli
 bl auth login --console
-tu provider add bailian
+tu provider bailian
 ```
 
 `token-usage` 执行 `bl usage coding-plan --output json`，读取
@@ -206,7 +207,7 @@ Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次�
 `add` 既可以给已有服务商添加账户，也可以直接选择内置服务商
 （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow），
 一次创建服务商和它的第一个账户。只有“只想定义服务商、暂不加账户”时才需要
-`provider add`。
+`provider add`；要扫描该服务商的本地/CLI 登录则用 `provider <id>`。
 
 菜单按计费模式分组：**Token Plan（订阅套餐）**在前，**按量计费（余额）**在后；
 组内按名称首字母排序，已配置的服务商会标注“已配置”。输入关键字可以忽略大小写
@@ -222,12 +223,13 @@ token-usage add deepseek main --key <api-key>
 
 # 创建服务商并只扫描这个服务商的本地来源（也可同时加手工 Key）
 token-usage provider
-token-usage provider add kimi
+token-usage provider kimi
 ```
 
-`add` 不扫描本地；需要本地账号请用首次启动扫描、`tu import`，或在
-`tu provider` 里只扫描当前服务商。Antigravity 是 CLI-only，仍用
-`token-usage add antigravity --use-local`。
+`add` 默认不扫描本地，只有显式传 `--use-local` 才读本地凭证；需要批量本地账号
+请用首次启动扫描或 `tu import`，需要只扫描当前服务商时用 `tu provider <id>`。
+`tu provider add <id>` 只创建定义。Antigravity 是 CLI-only，用
+`token-usage add antigravity` 即可。
 
 ### 查看 / 删除账户
 
@@ -264,7 +266,8 @@ token-usage provider enable claude
 token-usage provider remove my-glm
 ```
 
-`provider add` 只创建服务商定义；账户和 Key 通过 `token-usage add` 添加并校验。
+`provider add` 只创建服务商定义；手工 Key 用 `token-usage add` 添加并校验，
+本地/CLI 登录用 `token-usage provider <id>` 扫描并挂载。
 
 `export` / `import` 仍可用于备份和迁移（不含密钥）：
 
@@ -414,7 +417,7 @@ providers:
     enabled: true
     accounts:
       coding-plan:
-        source: local         # API key 自动读取自 opencode.json
+        source: arkcli        # 使用官方 arkcli 登录态
         plan: coding          # coding | agent
 custom:
   minimax:

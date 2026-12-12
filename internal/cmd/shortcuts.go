@@ -26,9 +26,10 @@ listed first, then pay-as-you-go balances. Configured providers add another
 account directly; a new template creates the provider and its first account
 in one step.
 
-This command only adds a manually entered API key; it does not scan local
-tools. Use 'token-usage import' for first-run/local discovery, or
-'token-usage provider' to create a provider and scan only that provider.
+This command adds a manually entered API key. Local credentials are read
+only when --use-local is explicit (Antigravity is always CLI-only). Use
+'token-usage import' for first-run/local discovery, or 'token-usage
+provider <id>' to create a provider and scan only that provider's login.
 
 Examples:
   token-usage add opencode work --key sk-...

@@ -17,7 +17,7 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Provider → account hierarchy** — every provider supports multiple accounts
 - **First-run local scan** — scans local Coding Agents (OpenCode, DSH, MiniMax Code, ZCode, Kimi Code, Claude Code, Codex, Antigravity) and offers a multi-select import; re-run with `tu import`
 - **Local account pointers** — stores a tool + ref (for example `opencode` / `cred:...`), never a copy of the secret; every query re-reads the source so rotations, sign-outs and account switches are visible
-- **`tu provider` / `tu add` split** — `provider` creates a provider and scans only that provider's local sources; `add` only accepts a manually entered API key and never scans
+- **`tu provider` / `tu add` split** — `provider` creates a provider and scans only that provider's local sources; `add` accepts a manually entered API key and scans only when `--use-local` is explicit (Antigravity is always CLI-only); `provider add` is definition-only
 - **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins; Volcano is no longer auto-detected
 - **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
@@ -88,12 +88,12 @@ Plan section of `tu provider`:
 ```bash
 npm i -g @volcengine/ark-cli
 arkcli auth login
-tu provider add volcengine
+tu provider volcengine
 ```
 
-Quota comes from `arkcli usage plan --product coding-plan --format json`,
-mapping `session` / `weekly` / `monthly` to the 5-hour / weekly / monthly
-columns. Coding Plan returns percentages only, so no used/total is shown.
+Quota comes from `arkcli usage plan --format json` (arkcli probes the
+account's real subscriptions, so team seats work), mapping `session` /
+`weekly` / `monthly` to the 5-hour / weekly / monthly columns. Coding Plan returns percentages only, so no used/total is shown.
 Without arkcli or a login the command prints install/sign-in guidance instead
 of probing an API key and pretending quota is available.
 
@@ -106,7 +106,7 @@ it):
 ```bash
 npm i -g bailian-cli
 bl auth login --console
-tu provider add bailian
+tu provider bailian
 ```
 
 `bl usage coding-plan --output json` returns `per5Hour` / `perWeek` /
@@ -191,7 +191,8 @@ tu rename opencode/local work
 `add` adds an account to an existing provider, or picks a built-in provider
 (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) to
 create the provider and its first account in one step. Use `provider add`
-only when you want to define a provider without an account yet.
+only when you want to define a provider without an account yet; use
+`provider <id>` when you want it to scan that provider's local/CLI login.
 
 Menus group providers by billing model: **Token Plan** subscriptions first,
 then **pay-as-you-go** balances. Each group is sorted alphabetically and
@@ -202,17 +203,20 @@ list case-insensitively; an empty line restores it.
 # Interactive: choose an existing provider or a built-in provider
 token-usage add
 
-# Add an account to an existing provider (native-login providers detect local logins first)
+# Add a manual API key to an existing provider
 token-usage add claude
 token-usage add opencode work
+
+# Reuse a local login explicitly (Antigravity is always CLI-only)
 token-usage add opencode local --use-local
+token-usage add antigravity
 
 # Create a built-in provider + its first account in one step
 token-usage add deepseek main --key <api-key>
 
-# Volcano Engine / Antigravity
-token-usage add volcengine --plan coding --use-local
-token-usage add antigravity --use-local
+# Volcano Engine / Bailian: enable and scan the official CLI login
+token-usage provider volcengine
+token-usage provider bailian
 ```
 
 ### List / remove accounts
@@ -251,7 +255,8 @@ token-usage provider remove my-glm
 ```
 
 `provider add` only creates the provider definition. Use `token-usage add` to
-attach an account (and validate the key).
+attach a manual key, or `token-usage provider <id>` to scan that provider's
+local/CLI login and attach an account.
 
 `export` / `import` still work for backup and migration (no secrets):
 
@@ -406,7 +411,7 @@ providers:
     enabled: true
     accounts:
       coding-plan:
-        source: local         # API key auto-read from opencode.json
+        source: arkcli        # uses the official arkcli login
         plan: coding          # coding | agent
 custom:
   minimax:

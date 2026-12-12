@@ -192,20 +192,15 @@ func rawFloat(raw json.RawMessage) (float64, bool) {
 
 // --- Kimi (Moonshot) Coding Plan ---------------------------------------------
 // GET https://api.kimi.com/coding/v1/usages
-// Bearer. Response: {"usage":{"limit":N,"remaining":N,"used":N,"resetTime":...},
-// "limits":[{"window":{"duration":300,"timeUnit":"MINUTE"},"detail":{...}}]}
+// Bearer. Response: {"usage":{"limit":"100","remaining":"74","used":"26",...},
+// "limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{...}}]}
+// Numbers arrive as JSON strings, so the parser must stay flexible.
 func kimiQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
 		base = "https://api.kimi.com"
 	}
 
-	type kimiDetail struct {
-		Limit     *float64 `json:"limit"`
-		Remaining *float64 `json:"remaining"`
-		Used      *float64 `json:"used"`
-		ResetTime string   `json:"resetTime"`
-	}
 	type kimiWindow struct {
 		Window struct {
 			Duration *int   `json:"duration"`
@@ -238,13 +233,15 @@ func kimiQuery(apiKey, baseURL string) (*Usage, error) {
 	}
 
 	// Weekly window comes from the top-level usage block.
-	if w := windowFromDetail(out.Usage); w != nil {
+	if w := kimiWindowFromDetail(out.Usage); w != nil {
 		usage.Weekly = *w
 	}
-	// Short rate-limit windows: 300 minutes == 5h rolling window.
+	// Short rate-limit windows: 300 minutes == 5h rolling window. The live
+	// API uses "TIME_UNIT_MINUTE", older fixtures use "MINUTE".
 	for _, l := range out.Limits {
-		if l.Window.Duration != nil && *l.Window.Duration == 300 && strings.EqualFold(l.Window.TimeUnit, "MINUTE") {
-			if w := windowFromDetail(l.Detail); w != nil {
+		unit := strings.ToUpper(l.Window.TimeUnit)
+		if l.Window.Duration != nil && *l.Window.Duration == 300 && strings.HasSuffix(unit, "MINUTE") {
+			if w := kimiWindowFromDetail(l.Detail); w != nil {
 				usage.Rolling = *w
 			}
 		}
@@ -266,6 +263,15 @@ func kimiQuery(apiKey, baseURL string) (*Usage, error) {
 	return usage, nil
 }
 
+// kimiDetail is shared by the top-level usage block and limits[].detail.
+// Limit/Remaining/Used are raw so both numbers and numeric strings parse.
+type kimiDetail struct {
+	Limit     json.RawMessage `json:"limit"`
+	Remaining json.RawMessage `json:"remaining"`
+	Used      json.RawMessage `json:"used"`
+	ResetTime string          `json:"resetTime"`
+}
+
 type kimiCodeQuota struct {
 	UsedRatio json.RawMessage `json:"used_ratio"`
 	ResetTime string          `json:"reset_time"`
@@ -280,35 +286,31 @@ func kimiCodeWindow(q *kimiCodeQuota) QuotaWindow {
 		return QuotaWindow{Status: StatusUnknown}
 	}
 	w := QuotaWindow{Status: "ok", Percent: clampPercent(int(ratio*100 + 0.5))}
-	if t, err := time.Parse(time.RFC3339, q.ResetTime); err == nil {
+	if t, err := time.Parse(time.RFC3339Nano, q.ResetTime); err == nil {
 		w.ResetAt = t
 	}
 	return w
 }
 
-func windowFromDetail(d struct {
-	Limit     *float64 `json:"limit"`
-	Remaining *float64 `json:"remaining"`
-	Used      *float64 `json:"used"`
-	ResetTime string   `json:"resetTime"`
-}) *QuotaWindow {
-	if d.Limit == nil && d.Remaining == nil && d.Used == nil {
+func kimiWindowFromDetail(d kimiDetail) *QuotaWindow {
+	limit, hasLimit := rawFloat(d.Limit)
+	remaining, hasRemaining := rawFloat(d.Remaining)
+	used, hasUsed := rawFloat(d.Used)
+	if !hasLimit && !hasRemaining && !hasUsed {
 		return nil
 	}
-	used := 0.0
 	switch {
-	case d.Used != nil:
-		used = *d.Used
-	case d.Limit != nil && d.Remaining != nil:
-		used = *d.Limit - *d.Remaining
+	case hasUsed:
+	case hasLimit && hasRemaining:
+		used = limit - remaining
 	default:
 		return nil
 	}
 	w := &QuotaWindow{Status: "ok"}
-	if d.Limit != nil && *d.Limit > 0 {
-		w.Percent = int(used / *d.Limit * 100)
+	if hasLimit && limit > 0 {
+		w.Percent = clampPercent(int(used / limit * 100))
 	}
-	if t, err := time.Parse(time.RFC3339, d.ResetTime); err == nil {
+	if t, err := time.Parse(time.RFC3339Nano, d.ResetTime); err == nil {
 		w.ResetAt = t
 	}
 	return w

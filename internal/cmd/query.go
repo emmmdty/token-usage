@@ -99,7 +99,9 @@ func defaultCustomDisplayName(queryType string) string {
 		return "Kimi"
 	case "minimax", "minimax-balance":
 		return "MiniMax"
-	case "deepseek", "deepseek-dsh":
+	case "deepseek":
+		return "DeepSeek"
+	case "deepseek-dsh":
 		return "DeepSeek (DSH account)"
 	case "moonshot":
 		return "Moonshot"

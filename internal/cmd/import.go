@@ -128,12 +128,15 @@ func runLocalImport(cfg *config.Config, cfgPath string, reader *bufio.Reader, op
 			fmt.Printf("  %s\n", i18n.T("output.import.validation_failed", importLabel(c), err))
 			continue
 		}
-		if err := importCandidate(cfg, c); err != nil {
+		wrote, err := importCandidate(cfg, c)
+		if err != nil {
 			skipped++
 			fmt.Fprintf(os.Stderr, "  %s\n", i18n.T("output.import.failed", importLabel(c), err))
 			continue
 		}
-		added++
+		if wrote {
+			added++
+		}
 	}
 
 	cfg.FirstScanDone = true
@@ -196,8 +199,9 @@ func printImportTable(cands []localtools.Candidate) {
 }
 
 // importCandidate writes one discovered account into the config. Secrets are
-// never copied; only the tool/ref pointer is stored.
-func importCandidate(cfg *config.Config, c localtools.Candidate) error {
+// never copied; only the tool/ref pointer is stored. It reports false when
+// the login was already covered by an implicit native account.
+func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 	acc := config.Account{
 		Source:    config.SourceLocal,
 		LocalTool: c.Tool,
@@ -223,7 +227,7 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) error {
 		if c.Target.ProviderID == "claude" || c.Target.ProviderID == "codex" || c.Target.ProviderID == "antigravity" {
 			for _, existing := range p.Accounts {
 				if existing.Source == config.SourceLocal && existing.LocalTool == "" {
-					return nil
+					return false, nil
 				}
 			}
 		}
@@ -238,7 +242,7 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) error {
 			p.DefaultAccount = name
 		}
 		cfg.Providers[c.Target.ProviderID] = p
-		return nil
+		return true, nil
 	}
 
 	providerID := c.Target.ProviderID
@@ -256,12 +260,12 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) error {
 	}
 	if !ok {
 		if _, exists := cfg.Providers[providerID]; exists {
-			return fmt.Errorf("%s", i18n.T("error.provider.name_conflicts", providerID))
+			return false, fmt.Errorf("%s", i18n.T("error.provider.name_conflicts", providerID))
 		}
+		// Keep the display name language-neutral; template-derived names are
+		// resolved at render time so switching language does not freeze the
+		// old label into config.yaml.
 		displayName := defaultCustomDisplayName(c.Target.QueryType)
-		if t, found := findTemplateByID(providerID); found {
-			displayName = t.DisplayName()
-		}
 		if displayName == "" {
 			displayName = providerID
 		}
@@ -287,7 +291,7 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) error {
 		custom.DefaultAccount = name
 	}
 	cfg.Custom[providerID] = custom
-	return nil
+	return true, nil
 }
 
 func accountNameFor(accounts map[string]config.Account, c localtools.Candidate) string {

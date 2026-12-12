@@ -52,8 +52,13 @@ func MaskAccount(s string) string {
 	if at := strings.IndexByte(s, '@'); at > 0 {
 		local := []rune(s[:at])
 		domain := s[at:]
-		if len(local) <= 2 {
+		// Keep one visible character on each side for short local parts so
+		// prefix and suffix never overlap (abc@x.com -> a***c@x.com).
+		if len(local) == 1 {
 			return string(local[:1]) + "***" + domain
+		}
+		if len(local) <= 4 {
+			return string(local[:1]) + "***" + string(local[len(local)-1:]) + domain
 		}
 		return string(local[:2]) + "***" + string(local[len(local)-2:]) + domain
 	}

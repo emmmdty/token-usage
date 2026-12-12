@@ -102,6 +102,84 @@ refs:
 	}
 }
 
+func TestDSHResolveChecksAllHomes(t *testing.T) {
+	home := testHome(t)
+	envHome := t.TempDir()
+	t.Setenv("DSH_HOME", envHome)
+	if err := os.WriteFile(filepath.Join(envHome, ".credentials.yaml"), []byte(`version: 1
+refs:
+  OTHER_API_KEY: other
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dsh := filepath.Join(home, ".dsh")
+	if err := os.MkdirAll(dsh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dsh, ".credentials.yaml"), []byte(`version: 1
+refs:
+  OPENCODE_GO_API_KEY: oc_sk_from_home
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	secret, kind, err := Resolve(config.Account{LocalTool: "dsh", LocalRef: "ref:OPENCODE_GO_API_KEY", LocalHome: home})
+	if err != nil || secret != "oc_sk_from_home" || kind != KindAPIKey {
+		t.Fatalf("resolve = %q, %v, %v", secret, kind, err)
+	}
+}
+
+func TestOpenCodeCustomProviderKeepsBaseURL(t *testing.T) {
+	home := testHome(t)
+	cfgPath := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"provider":{"lmstudio":{"name":"LM Studio","options":{"apiKey":"sk-local","baseURL":"http://127.0.0.1:1234/v1/"}}}}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cands, _ := ScanTools([]string{"opencode"}, ScanOptions{})
+	for _, c := range cands {
+		if c.Target.ProviderID != "lmstudio" {
+			continue
+		}
+		if !c.Supported || c.Target.QueryType != "openai-compatible" || c.Target.BaseURL != "http://127.0.0.1:1234/v1" {
+			t.Fatalf("unexpected target: %+v", c.Target)
+		}
+		return
+	}
+	t.Fatal("custom OpenCode provider was not discovered")
+}
+
+func TestNativeScannersDoNotLeak(t *testing.T) {
+	home := testHome(t)
+	claudeDir := filepath.Join(home, ".claude")
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"claude-token"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"codex-token"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cands, _ := ScanTools([]string{"claude"}, ScanOptions{})
+	if len(cands) != 1 || cands[0].Tool != "claude" {
+		t.Fatalf("claude scan leaked other tools: %+v", cands)
+	}
+	cands, _ = ScanTools([]string{"codex"}, ScanOptions{})
+	if len(cands) != 1 || cands[0].Tool != "codex" {
+		t.Fatalf("codex scan leaked other tools: %+v", cands)
+	}
+}
+
 func TestMiniMaxAndKimiScan(t *testing.T) {
 	home := testHome(t)
 	mm := filepath.Join(home, ".minimax", "auth", "prod", "cn", "mcode-public")
