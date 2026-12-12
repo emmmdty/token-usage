@@ -13,6 +13,9 @@ func testHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// os.UserHomeDir reads USERPROFILE on Windows; without it these tests
+	// scan the real runner profile and see no fixtures.
+	t.Setenv("USERPROFILE", home)
 	for _, key := range []string{"XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "DSH_HOME", "MINIMAX_DATA_DIR", "ZCODE_DATA_BASE_DIR", "KIMI_CODE_HOME", "KIMI_SHARE_DIR"} {
 		t.Setenv(key, "")
 	}
