@@ -229,7 +229,7 @@ func Resolve(acc config.Account) (string, Kind, error) {
 	return "", "", fmt.Errorf("unsupported local tool %q", acc.LocalTool)
 }
 
-// AccountHint returns the default account name for a candidate. Readable
+// AccountName returns the default account name for a candidate. Readable
 // identities win; otherwise the source tool name is used, falling back to
 // "local" when the source is the same tool as the provider.
 func (c Candidate) AccountName() string {

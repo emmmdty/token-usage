@@ -1,8 +1,8 @@
 #!/bin/sh
 #
-# Pre-commit hook: run gofmt and go vet before allowing a commit.
-# Install: chmod +x .git/hooks/pre-commit
-#         git config core.hooksPath .git/hooks
+# Pre-commit hook: mirror the CI checks that catch most breakage locally:
+# gofmt, go vet, golangci-lint (when installed) and the test suite.
+# Install once per clone: git config core.hooksPath .githooks
 #
 
 set -e
@@ -21,5 +21,19 @@ fi
 
 echo "Running go vet..."
 go vet ./...
+
+echo "Running golangci-lint..."
+if command -v golangci-lint >/dev/null 2>&1; then
+    golangci-lint run ./...
+else
+    echo "WARNING: golangci-lint not installed; skipping the lint step CI runs."
+    echo "Install the pinned version:"
+    echo "  go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"
+fi
+
+echo "Running tests..."
+TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password \
+    TOKEN_USAGE_KEYRING_DISABLED=1 \
+    go test ./...
 
 echo "Pre-commit checks passed."

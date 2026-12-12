@@ -92,7 +92,7 @@ func resolveKimiCode(acc config.Account) (string, Kind, error) {
 			return token.AccessToken, KindOAuth, nil
 		}
 	}
-	return "", "", fmt.Errorf("Kimi Code credential %q no longer exists; run `kimi` to refresh", name)
+	return "", "", fmt.Errorf("credential %q for Kimi Code no longer exists; run `kimi` to refresh", name)
 }
 
 // jwtHint extracts a human-readable identity from an OAuth JWT without

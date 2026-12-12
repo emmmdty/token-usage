@@ -411,13 +411,6 @@ func planOf(accounts map[string]config.Account, def string) string {
 	return ""
 }
 
-func customPtr(cfg *config.Config, id string) *config.CustomProvider {
-	if c, ok := cfg.Custom[id]; ok {
-		return &c
-	}
-	return nil
-}
-
 func sortedAccountNames(accounts map[string]config.Account) []string {
 	names := make([]string, 0, len(accounts))
 	for name := range accounts {

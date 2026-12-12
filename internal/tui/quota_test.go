@@ -502,7 +502,10 @@ func TestIdleWindowRendersIdleLabel(t *testing.T) {
 func TestExhaustedAndNoneWindowsRender(t *testing.T) {
 	theme := NewTheme()
 	style := DefaultQuotaStyle()
-	reset := time.Now().Add(17 * 24 * time.Hour)
+	// Add a margin so formatResetTime(reset) cannot cross a day boundary
+	// between building the cell and comparing the string. Windows' coarse
+	// clock made the exact 17d value flaky.
+	reset := time.Now().Add(17*24*time.Hour + time.Hour)
 
 	exhausted := models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100, ResetsAt: reset}
 	cell := stripANSI(formatQuotaCell(exhausted, 10, style, theme))

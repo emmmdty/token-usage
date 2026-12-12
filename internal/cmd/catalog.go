@@ -36,19 +36,6 @@ func (m providerMode) rank() int {
 	}
 }
 
-func (m providerMode) label() string {
-	switch m {
-	case providerModeCodingPlan:
-		return i18n.T("provider.mode.coding_plan")
-	case providerModeTokenPlan:
-		return i18n.T("provider.mode.token_plan")
-	case providerModePayG:
-		return i18n.T("provider.mode.payg")
-	default:
-		return i18n.T("provider.mode.other")
-	}
-}
-
 func (m providerMode) heading() string {
 	switch m {
 	case providerModeCodingPlan:

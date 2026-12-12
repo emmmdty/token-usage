@@ -18,12 +18,20 @@ Go 1.26+ is required (see `go.mod`).
 
 ## Before You Push
 
-The pre-commit hook runs gofmt and go vet; CI runs the same plus race tests
-on Linux/macOS/Windows:
+The pre-commit hook runs gofmt, go vet, golangci-lint (when installed) and
+the test suite; CI runs the same plus race tests on Linux/macOS/Windows.
+Install the pinned linter once so local runs match CI exactly:
+
+```bash
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+```
+
+Then before pushing:
 
 ```bash
 gofmt -w .
 go vet ./...
+golangci-lint run ./...
 go test -race ./...
 ```
 
@@ -60,7 +68,9 @@ git config core.hooksPath .githooks
 # 贡献指南（中文）
 
 - 环境要求：Go 1.26+；`go build ./cmd/token-usage && go test ./...` 应直接通过
-- 提交前：`gofmt -w . && go vet ./... && go test -race ./...`
+- 提交前：`gofmt -w . && go vet ./... && golangci-lint run ./... && go test -race ./...`
+- 本地 lint 需安装与 CI 相同的版本：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`
+- 测试不要依赖两次 `time.Now()` 之间不发生跨日/跨小时边界，Windows 时钟精度会放大这类 flaky
 - 提交信息使用 Conventional Commits（`feat:` / `fix:` / `docs:` …），发布说明据此自动生成
 - 面向用户的文案必须中英两份 i18n 文件同步添加
 - 保持依赖克制；新增直接依赖需要充分理由

@@ -35,7 +35,9 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          # Pin the linter so a new release cannot turn the branch red and
+          # local runs match CI exactly.
+          version: v2.16.0
 
   test:
     name: Test (${{ matrix.os }})
