@@ -1,0 +1,8 @@
+#!/bin/sh
+#
+# Run the local CI mirror before pushing. Installed automatically through
+# core.hooksPath=.githooks; bypass once with: git push --no-verify
+
+set -eu
+cd "$(dirname "$0")/.."
+exec ./scripts/ci-check.sh

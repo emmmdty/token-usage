@@ -35,11 +35,21 @@ golangci-lint run ./...
 go test -race ./...
 ```
 
-Enable the hook once per clone:
+Or run the same checks in one command:
+
+```bash
+./scripts/ci-check.sh
+```
+
+Enable the hooks once per clone:
 
 ```bash
 git config core.hooksPath .githooks
 ```
+
+`pre-commit` runs gofmt, vet, lint and the test suite; `pre-push` runs
+`scripts/ci-check.sh` (lint, race tests and cross-platform builds). Bypass a
+hook once with `--no-verify` when you know why it is failing.
 
 ## Ground Rules
 
@@ -69,6 +79,7 @@ git config core.hooksPath .githooks
 
 - 环境要求：Go 1.26+；`go build ./cmd/token-usage && go test ./...` 应直接通过
 - 提交前：`gofmt -w . && go vet ./... && golangci-lint run ./... && go test -race ./...`
+- 一键本地 CI：`./scripts/ci-check.sh`；`pre-push` 钩子会自动执行
 - 本地 lint 需安装与 CI 相同的版本：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`
 - 测试不要依赖两次 `time.Now()` 之间不发生跨日/跨小时边界，Windows 时钟精度会放大这类 flaky
 - 提交信息使用 Conventional Commits（`feat:` / `fix:` / `docs:` …），发布说明据此自动生成
