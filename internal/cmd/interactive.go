@@ -203,43 +203,100 @@ func skipEscapeSequence(r io.Reader) {
 // promptSelect shows a numbered menu and returns the chosen index (0-based).
 // Typing a non-numeric keyword filters the menu case-insensitively; an empty
 // line restores the full list.
-func promptSelect(reader *bufio.Reader, title string, options []string) (int, error) {
-	type entry struct {
-		label string
-		index int
-	}
-	all := make([]entry, len(options))
-	for i, opt := range options {
-		all[i] = entry{label: opt, index: i}
-	}
-	shown := all
+// selectItem is one selectable line in a sectioned menu. Value is returned
+// to the caller and may index any slice it owns.
+type selectItem struct {
+	Label string
+	Value int
+}
 
+// selectSection groups related choices under a heading. Sections are purely
+// visual; search still spans every section.
+type selectSection struct {
+	Mode  providerMode
+	Title string
+	Items []selectItem
+}
+
+type selectEntry struct {
+	label  string
+	value  int
+	header bool
+}
+
+func promptSelect(reader *bufio.Reader, title string, options []string) (int, error) {
+	items := make([]selectItem, len(options))
+	for i, opt := range options {
+		items[i] = selectItem{Label: opt, Value: i}
+	}
+	return promptSelectSections(reader, title, []selectSection{{Items: items}})
+}
+
+func promptSelectSections(reader *bufio.Reader, title string, sections []selectSection) (int, error) {
+	all := make([]selectEntry, 0)
+	for _, section := range sections {
+		if len(section.Items) == 0 {
+			continue
+		}
+		if section.Title != "" {
+			all = append(all, selectEntry{label: section.Title, header: true})
+		}
+		for _, item := range section.Items {
+			all = append(all, selectEntry{label: item.Label, value: item.Value})
+		}
+	}
+	if len(all) == 0 {
+		return 0, errors.New(i18n.T("error.prompt.no_options"))
+	}
+
+	shown := all
 	for {
 		fmt.Println()
 		fmt.Println("  " + title)
 		fmt.Println()
-		for i, opt := range shown {
-			fmt.Printf("  %d) %s\n", i+1, opt.label)
+		visible := make([]selectEntry, 0, len(shown))
+		n := 0
+		printed := 0
+		for _, entry := range shown {
+			if entry.header {
+				if printed > 0 {
+					fmt.Println()
+				}
+				fmt.Println("  " + entry.label)
+				printed++
+				continue
+			}
+			n++
+			visible = append(visible, entry)
+			fmt.Printf("  %d) %s\n", n, entry.label)
+			printed++
 		}
 		fmt.Println()
 
-		input, err := promptInput(reader, i18n.T("prompt.select_search"))
+		input, err := promptLine(reader, i18n.T("prompt.select_search"))
 		if err != nil {
 			return 0, err
-		}
-		if n, err := strconv.Atoi(input); err == nil && n >= 1 && n <= len(shown) {
-			return shown[n-1].index, nil
 		}
 		if input == "" {
 			shown = all
 			continue
 		}
+		if n, err := strconv.Atoi(input); err == nil {
+			if n >= 1 && n <= len(visible) {
+				return visible[n-1].value, nil
+			}
+			fmt.Println("  " + i18n.T("prompt.invalid_selection", n))
+			continue
+		}
 
 		needle := strings.ToLower(input)
-		filtered := make([]entry, 0, len(all))
-		for _, opt := range all {
-			if strings.Contains(strings.ToLower(opt.label), needle) {
-				filtered = append(filtered, opt)
+		filtered := make([]selectEntry, 0, len(all))
+		for _, entry := range all {
+			if entry.header {
+				continue
+			}
+			if strings.Contains(strings.ToLower(entry.label), needle) {
+				filtered = append(filtered, entry)
 			}
 		}
 		if len(filtered) == 0 {
@@ -248,6 +305,64 @@ func promptSelect(reader *bufio.Reader, title string, options []string) (int, er
 			continue
 		}
 		shown = filtered
+	}
+}
+
+// promptMultiSelect shows a checkbox list. Empty input confirms the current
+// selection; "a"/"n" select all/none; comma or space separated numbers
+// toggle individual items.
+func promptMultiSelect(reader *bufio.Reader, title string, options []string, selected []bool) ([]bool, error) {
+	if len(selected) != len(options) {
+		selected = make([]bool, len(options))
+		for i := range selected {
+			selected[i] = true
+		}
+	}
+	for {
+		fmt.Println()
+		fmt.Println("  " + title)
+		fmt.Println()
+		for i, option := range options {
+			mark := "[ ]"
+			if selected[i] {
+				mark = "[x]"
+			}
+			fmt.Printf("  %s %d) %s\n", mark, i+1, option)
+		}
+		fmt.Println()
+		input, err := promptLine(reader, i18n.T("prompt.multi_select_hint"))
+		if err != nil {
+			return nil, err
+		}
+		switch strings.ToLower(strings.TrimSpace(input)) {
+		case "":
+			return selected, nil
+		case "a", "all":
+			for i := range selected {
+				selected[i] = true
+			}
+		case "n", "none":
+			for i := range selected {
+				selected[i] = false
+			}
+		default:
+			fields := strings.FieldsFunc(input, func(r rune) bool {
+				return r == ',' || r == '，' || r == ' ' || r == '\t'
+			})
+			valid := true
+			for _, field := range fields {
+				n, err := strconv.Atoi(strings.TrimSpace(field))
+				if err != nil || n < 1 || n > len(selected) {
+					fmt.Println("  " + i18n.T("prompt.invalid_selection", field))
+					valid = false
+					break
+				}
+				selected[n-1] = !selected[n-1]
+			}
+			if !valid {
+				continue
+			}
+		}
 	}
 }
 

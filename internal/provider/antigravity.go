@@ -98,27 +98,29 @@ func (p *AntigravityProvider) GetUsage() (*Usage, error) {
 		return nil, errors.New(i18n.T("provider.antigravity.cli_required"))
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	return cachedQuery("antigravity:"+p.agy, 5*time.Minute, func() (*Usage, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 
-	cmd := exec.CommandContext(ctx, p.agy, "usage", "--json")
-	cmd.Env = os.Environ()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+		cmd := exec.CommandContext(ctx, p.agy, "usage", "--json")
+		cmd.Env = os.Environ()
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = strings.TrimSpace(stdout.String())
+			}
+			if msg == "" {
+				msg = err.Error()
+			}
+			return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.cli_error", truncateMsg(msg, 200)))
 		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.cli_error", truncateMsg(msg, 200)))
-	}
 
-	return parseAgyUsage(stdout.Bytes())
+		return parseAgyUsage(stdout.Bytes())
+	})
 }
 
 // parseAgyUsage maps `agy usage --json` output onto the shared Usage shape.

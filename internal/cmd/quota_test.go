@@ -7,7 +7,7 @@ import (
 )
 
 // A bare quota filter must select a whole provider when it names one
-// (preset or custom) — README documents 'token-usage quota volcengine'.
+// (preset or custom) — README documents 'token-usage volcengine'.
 // Anything else is treated as an account name.
 func TestSplitQuotaFilter(t *testing.T) {
 	cfg := config.DefaultTestConfig()

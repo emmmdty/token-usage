@@ -10,8 +10,10 @@ import (
 	"errors"
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
+	"github.com/mattn/go-runewidth"
 	"github.com/spf13/cobra"
 )
 
@@ -19,15 +21,20 @@ var providerCmd = &cobra.Command{
 	Use:     "provider",
 	Aliases: []string{"pr"},
 	Short:   "Manage providers",
-	Long: `Manage providers and their account lists.
+	Long: `Manage provider definitions and account lists.
 
-Built-in presets (opencode, claude, codex, antigravity, volcengine) ship
-enabled with an empty or local account where applicable. Custom providers
-wrap one of the built-in query implementations (zai-glm, kimi, minimax,
-deepseek, openai-compatible) with your own base URL and API key, and are
-only saved after a live quota query succeeds.
+All providers share one catalog, grouped by billing model: Token Plan
+subscriptions first, then pay-as-you-go balances. Native-login providers
+(opencode, Claude Code, Codex, Antigravity CLI) read local credentials;
+API-key providers (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot,
+OpenRouter, SiliconFlow) are created from catalog templates.
+Cloud Coding Plans (Volcano Engine, Alibaba Bailian) are opt-in and read
+their official CLI login instead of a key.
 
-Run 'token-usage add' to create a provider together with its first account.`,
+Run 'provider' with no subcommand to add a provider, scan only that
+provider's local sources, and optionally add a manual key.`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: runProviderAdd,
 }
 
 var providerListCmd = &cobra.Command{
@@ -36,9 +43,10 @@ var providerListCmd = &cobra.Command{
 	Short:   "List configured providers",
 	Long: `List configured providers with account counts and status.
 
-Shows, for every preset and custom provider: display name, enabled state,
-number of accounts, the default account name, and per-account details
-(credential source, masked key id, plan).`,
+Providers are grouped by billing model (Token Plan first, then
+pay-as-you-go) and sorted alphabetically inside each group. Each row shows
+the display name, enabled state, account count and default account; account
+details add credential source, masked key id and plan.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
@@ -58,14 +66,18 @@ number of accounts, the default account name, and per-account details
 var providerAddCmd = &cobra.Command{
 	Use:   "add [provider]",
 	Short: "Add or enable a provider",
-	Long: `Add a provider definition, or enable a built-in preset.
+	Long: `Add or enable a provider definition (no account).
 
-Custom providers are defined by an id, a query implementation, and a base
-URL. They start with no accounts; add one with 'token-usage add <provider>'.
+Without flags you pick from the catalog, grouped Token Plan first and then
+pay-as-you-go. Already-enabled native providers are hidden. The catalog
+fills in the query implementation and base URL.
+
+To create a provider and add its first account in one step, use
+'token-usage add <template-id>' instead.
 
 Examples:
-  token-usage provider add                  # interactive
-  token-usage provider add claude           # enable a preset
+  token-usage provider add                  # interactive catalog
+  token-usage provider add claude           # enable a native-login provider
   token-usage provider add my-glm --query-type zai-glm \
       --base-url https://api.z.ai`,
 	Args: cobra.MaximumNArgs(1),
@@ -73,7 +85,16 @@ Examples:
 }
 
 // presetProviderIDs are the built-in providers that provider add can enable.
-var presetProviderIDs = []string{"opencode", "claude", "codex", "antigravity", "volcengine"}
+var presetProviderIDs = []string{"opencode", "claude", "codex", "antigravity", "volcengine", "bailian"}
+
+func isPresetProviderID(id string) bool {
+	for _, candidate := range presetProviderIDs {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
+}
 
 func runProviderAdd(cmd *cobra.Command, args []string) error {
 	cfgPath, err := getConfigPath()
@@ -95,31 +116,79 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 	var def providerTemplate
 	haveDef := false
 	if id == "" {
-		templates := availableTemplatesForAdd(cfg)
-		options := make([]string, 0, len(presetProviderIDs)+len(templates)+1)
-		presets := append([]string{}, presetProviderIDs...)
-		sort.SliceStable(presets, func(i, j int) bool {
-			return strings.ToLower(providerDisplayName(cfg, presets[i])) < strings.ToLower(providerDisplayName(cfg, presets[j]))
+		type choice struct {
+			kind     string // preset | template | custom
+			presetID string
+			tmpl     providerTemplate
+			label    string
+			mode     providerMode
+			sortName string
+		}
+		choices := make([]choice, 0, len(presetProviderIDs)+len(customProviderTemplates)+1)
+		for _, presetID := range presetProviderIDs {
+			if p, ok := cfg.Providers[presetID]; ok && p.Enabled {
+				continue // already enabled; `add` is the flow for accounts
+			}
+			choices = append(choices, choice{
+				kind:     "preset",
+				presetID: presetID,
+				label:    providerLabel(cfg, presetID),
+				mode:     providerModeOf(cfg, presetID),
+				sortName: providerSortKey(cfg, presetID),
+			})
+		}
+		for _, t := range availableTemplatesForAdd(cfg) {
+			choices = append(choices, choice{
+				kind:     "template",
+				tmpl:     t,
+				label:    templateLabel(t),
+				mode:     t.Mode,
+				sortName: t.SortKey(),
+			})
+		}
+		choices = append(choices, choice{
+			kind:     "custom",
+			label:    customBaseURLOption(),
+			mode:     providerModeOther,
+			sortName: "\uffff",
 		})
-		for _, presetID := range presets {
-			options = append(options, providerLabel(cfg, presetID))
-		}
-		for _, t := range templates {
-			options = append(options, templateLabel(t))
-		}
-		options = append(options, customBaseURLOption())
+		sort.SliceStable(choices, func(i, j int) bool {
+			if choices[i].mode.rank() != choices[j].mode.rank() {
+				return choices[i].mode.rank() < choices[j].mode.rank()
+			}
+			a, b := strings.ToLower(choices[i].sortName), strings.ToLower(choices[j].sortName)
+			if a != b {
+				return a < b
+			}
+			return strings.ToLower(choices[i].label) < strings.ToLower(choices[j].label)
+		})
 
-		idx, err := promptSelect(reader, i18n.T("prompt.provider_add_type"), options)
+		sections := make([]selectSection, 0, len(providerModes))
+		for _, mode := range providerModes {
+			var items []selectItem
+			for i, c := range choices {
+				if c.mode == mode {
+					items = append(items, selectItem{Label: c.label, Value: i})
+				}
+			}
+			if len(items) > 0 {
+				sections = append(sections, selectSection{Mode: mode, Title: mode.heading(), Items: items})
+			}
+		}
+
+		idx, err := promptSelectSections(reader, i18n.T("prompt.provider_add_type"), sections)
 		if err != nil {
 			return err
 		}
-		switch {
-		case idx < len(presets):
-			id = presets[idx]
-		case idx < len(presetProviderIDs)+len(templates):
-			def = templates[idx-len(presetProviderIDs)]
+		selected := choices[idx]
+		switch selected.kind {
+		case "preset":
+			id = selected.presetID
+		case "template":
+			def = selected.tmpl
 			haveDef = true
 		default:
+			var err error
 			def, err = resolveProviderDefinition(reader, "openai-compatible", "")
 			if err != nil {
 				return err
@@ -133,16 +202,23 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 	}
 
 	if id != "" {
+		if _, ok := cfg.Providers[id]; !ok && isPresetProviderID(id) {
+			cfg.Providers[id] = config.PresetProvider{Accounts: map[string]config.Account{}}
+		}
 		if _, ok := cfg.Providers[id]; ok {
 			ensureProviderEnabled(cfg, id, true)
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
-			fmt.Printf(i18n.T("output.provider.add_preset")+"\n", id, id)
-			return nil
+			if id == "volcengine" || id == "bailian" {
+				fmt.Printf(i18n.T("output.provider.add_preset_coding")+"\n", providerDisplayName(cfg, id))
+			} else {
+				fmt.Printf(i18n.T("output.provider.add_preset")+"\n", providerDisplayName(cfg, id), id)
+			}
+			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
 		}
 		if _, ok := cfg.Custom[id]; ok {
-			return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", id))
+			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
 		}
 	}
 
@@ -169,86 +245,129 @@ func runProviderAdd(cmd *cobra.Command, args []string) error {
 	if _, exists := cfg.Custom[name]; exists {
 		return fmt.Errorf("%s", i18n.T("error.provider.custom_exists", name))
 	}
+	if existingID, ok := findEquivalentProvider(cfg, def); ok && existingID != name {
+		return fmt.Errorf("%s", i18n.T("error.provider.equivalent_exists", existingID, existingID))
+	}
 
 	cfg.Custom[name] = config.CustomProvider{
-		QueryType:   def.QueryType,
-		BaseURL:     def.BaseURL,
-		DisplayName: def.DisplayName,
-		Enabled:     true,
-		Accounts:    map[string]config.Account{},
+		QueryType: def.QueryType,
+		BaseURL:   def.BaseURL,
+		Enabled:   true,
+		Accounts:  map[string]config.Account{},
 	}
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
 	}
-	fmt.Printf(i18n.T("output.provider.add_custom")+"\n", name, name)
-	return nil
+	fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, name), name)
+	return bootstrapProviderAccounts(cfg, cfgPath, reader, name)
 }
 
 func renderProviderList(cfg *config.Config) string {
-	var b strings.Builder
-	b.WriteString("\n  " + i18n.T("output.provider.list.header") + "\n\n")
-
-	ids := configuredProviderIDs(cfg)
-
-	for _, id := range ids {
-		var (
-			display  string
-			enabled  bool
-			defAcc   string
-			accounts map[string]config.Account
-			queryTyp string
-		)
-		if p, ok := cfg.Providers[id]; ok {
-			enabled = p.Enabled
-			defAcc = p.DefaultAccount
-			accounts = p.Accounts
-		} else {
-			c := cfg.Custom[id]
-			enabled = c.Enabled
-			defAcc = c.DefaultAccount
-			accounts = c.Accounts
-			if c.DisplayName == "" {
-				if _, matched := findTemplate(c.QueryType, c.BaseURL); !matched {
-					queryTyp = " (" + c.QueryType + ")"
+	type row struct {
+		id       string
+		display  string
+		state    string
+		accounts map[string]config.Account
+		defAcc   string
+	}
+	rowsByMode := map[providerMode][]row{}
+	idW, nameW, stateW := 2, 4, 5
+	for _, group := range groupProviderIDs(cfg, configuredProviderIDs(cfg)) {
+		for _, id := range group.IDs {
+			var r row
+			r.id = id
+			if p, ok := cfg.Providers[id]; ok {
+				r.accounts = p.Accounts
+				r.defAcc = p.DefaultAccount
+				if p.Enabled {
+					r.state = i18n.T("output.provider.list.enabled")
+				} else {
+					r.state = i18n.T("output.provider.list.disabled")
+				}
+			} else {
+				c := cfg.Custom[id]
+				r.accounts = c.Accounts
+				r.defAcc = c.DefaultAccount
+				if c.Enabled {
+					r.state = i18n.T("output.provider.list.enabled")
+				} else {
+					r.state = i18n.T("output.provider.list.disabled")
 				}
 			}
+			r.display = providerShortName(cfg, id)
+			if c, ok := cfg.Custom[id]; ok {
+				if _, matched := customTemplate(c, id); !matched && c.DisplayName == "" && c.QueryType != r.display {
+					r.display += " (" + c.QueryType + ")"
+				}
+			}
+			if w := runewidth.StringWidth(r.id); w > idW {
+				idW = w
+			}
+			if w := runewidth.StringWidth(r.display); w > nameW {
+				nameW = w
+			}
+			if w := runewidth.StringWidth(r.state); w > stateW {
+				stateW = w
+			}
+			rowsByMode[group.Mode] = append(rowsByMode[group.Mode], r)
 		}
-		display = providerDisplayName(cfg, id)
-		if c, ok := cfg.Custom[id]; ok && c.DisplayName == "" && strings.EqualFold(c.QueryType, display) {
-			// "MiniMax (minimax)" is noise; the id already carries it.
-			queryTyp = ""
-		}
+	}
 
-		state := i18n.T("output.provider.list.disabled")
-		if enabled {
-			state = i18n.T("output.provider.list.enabled")
+	var b strings.Builder
+	b.WriteString("\n  " + i18n.T("output.provider.list.header") + "\n\n")
+	b.WriteString("  " + padDisplay(i18n.T("output.provider.list.id"), idW) +
+		"  " + padDisplay(i18n.T("output.provider.list.name"), nameW) +
+		"  " + padDisplay(i18n.T("output.provider.list.state"), stateW) +
+		"  " + i18n.T("output.provider.list.account_count") + "\n")
+	for _, mode := range providerModes {
+		rows := rowsByMode[mode]
+		if len(rows) == 0 {
+			continue
 		}
-		fmt.Fprintf(&b, "  %-14s %-22s %-9s %s", id, display+queryTyp, state, i18n.T("output.provider.list.accounts", len(accounts)))
-		if defAcc != "" {
-			fmt.Fprintf(&b, "  "+i18n.T("output.provider.list.default"), defAcc)
-		}
-		b.WriteString("\n")
-		for _, name := range sortedAccountNames(accounts) {
-			acc := accounts[name]
-			src := acc.Source
-			if src == "" {
-				src = config.SourceManual
+		b.WriteString("\n  " + mode.heading() + "\n")
+		for _, r := range rows {
+			fmt.Fprintf(&b, "  %s  %s  %s  %s",
+				padDisplay(r.id, idW),
+				padDisplay(r.display, nameW),
+				padDisplay(r.state, stateW),
+				accountCountLabel(len(r.accounts)))
+			if r.defAcc != "" {
+				fmt.Fprintf(&b, "  "+i18n.T("output.provider.list.default"), display.MaskAccount(r.defAcc))
 			}
-			detail := src
-			if acc.KeyID != "" {
-				detail += "  key: sk-..." + acc.KeyID
+			b.WriteString("\n")
+			for _, name := range sortedAccountNames(r.accounts) {
+				acc := r.accounts[name]
+				detail := accountSourceLabel(acc)
+				if acc.KeyID != "" {
+					detail += "  " + i18n.T("output.provider.list.key") + ": sk-..." + acc.KeyID
+				}
+				if acc.Plan != "" {
+					detail += "  " + i18n.T("output.provider.list.plan") + ": " + acc.Plan
+				}
+				if acc.OpencodeAuth != "" {
+					detail += "  " + i18n.T("output.provider.list.opencode_auth") + ": " + acc.OpencodeAuth
+				}
+				fmt.Fprintf(&b, "      %s %s\n", padDisplay(display.MaskAccount(name), 16), detail)
 			}
-			if acc.Plan != "" {
-				detail += "  plan: " + acc.Plan
-			}
-			if acc.OpencodeAuth != "" {
-				detail += "  opencode-auth: " + acc.OpencodeAuth
-			}
-			fmt.Fprintf(&b, "      %-16s %s\n", name, detail)
 		}
 	}
 	b.WriteString("\n  " + i18n.T("output.provider.list.footer") + "\n\n")
 	return b.String()
+}
+
+func accountCountLabel(n int) string {
+	if n == 1 {
+		return i18n.T("output.provider.list.account_one")
+	}
+	return i18n.T("output.provider.list.accounts", n)
+}
+
+func padDisplay(s string, width int) string {
+	w := runewidth.StringWidth(s)
+	if w >= width {
+		return s
+	}
+	return s + strings.Repeat(" ", width-w)
 }
 
 func planOf(accounts map[string]config.Account, def string) string {
@@ -319,6 +438,9 @@ func arkcliProfileOptions(profiles []provider.ArkcliProfile) []string {
 // addPresetProvider walks the interactive flow for a preset provider: reuse
 // the locally logged-in account or store a new API key.
 func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader, providerType string, opts addOpts) error {
+	if providerType == "volcengine" || providerType == "bailian" {
+		return errors.New(i18n.T("error.provider.use_provider_for_cli", providerType))
+	}
 	p := cfg.Providers[providerType]
 
 	// Determine the plan for volcengine.
@@ -341,9 +463,14 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		}
 	}
 
-	// Local detection.
-	localDesc := detectLocalAccount(cfg, providerType)
+	// `tu add` is the manual-key path: it never scans local tools on its
+	// own. An explicit --use-local is still honoured, and CLI-only
+	// providers validate their login before anything is written.
 	useLocal := opts.useLocal
+	localDesc := ""
+	if useLocal || providerType == "antigravity" {
+		localDesc = detectLocalAccount(cfg, providerType)
+	}
 	if providerType == "antigravity" {
 		// Antigravity is CLI-only: there is no API key to paste, and the
 		// login lives inside agy. Validate the live query before writing
@@ -356,13 +483,6 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		if _, err := provider.NewAntigravityProvider().GetUsage(); err != nil {
 			return fmt.Errorf("%s", i18n.T("error.antigravity.login_failed", err))
 		}
-	}
-	if localDesc != "" && !useLocal && opts.apiKey == "" {
-		yes, err := promptYesNo(reader, "  "+i18n.T("output.provider.add.detected_local", localDesc), true)
-		if err != nil {
-			return err
-		}
-		useLocal = yes
 	}
 
 	// Resolve the arkcli profile for volcengine accounts. Each Volcano
@@ -432,7 +552,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 			return errors.New(i18n.T("error.account.name_invalid"))
 		}
 		if _, exists := p.Accounts[accountName]; exists {
-			return fmt.Errorf("%s", i18n.T("error.account.already_exists", accountName, providerType))
+			return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerType))
 		}
 		acc = config.Account{Source: config.SourceArkcli, Plan: plan, Profile: profile, CreatedAt: timeNow()}
 		ensureProviderEnabled(cfg, providerType, true)
@@ -484,7 +604,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		p.Accounts = map[string]config.Account{}
 	}
 	if _, exists := p.Accounts[accountName]; exists && acc.Source != config.SourceLocal {
-		return fmt.Errorf("%s", i18n.T("error.account.already_exists", accountName, providerType))
+		return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerType))
 	}
 	// Adding an account (re)enables the provider.
 	p.Enabled = true
@@ -501,7 +621,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		return err
 	}
 
-	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", providerType, accountName, acc.Source))
+	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName(providerType, plan), display.MaskAccount(accountName), sourceLabel(acc.Source)))
 	fmt.Println("  " + i18n.T("output.provider.add.run_quota"))
 	return nil
 }
@@ -556,7 +676,7 @@ func addVolcengineLocalAccounts(cfg *config.Config, cfgPath string, p config.Pre
 		// render identical quota rows. Rebind by removing the old account
 		// first.
 		if owner := volcengineEntryOwner(p.Accounts, e.ID); owner != "" && owner != name {
-			fmt.Printf("  %s\n", i18n.T("output.volcengine.entry_skipped", e.ID, owner))
+			fmt.Printf("  %s\n", i18n.T("output.volcengine.entry_skipped", e.ID, display.MaskAccount(owner)))
 			continue
 		}
 		acc := config.Account{
@@ -571,7 +691,7 @@ func addVolcengineLocalAccounts(cfg *config.Config, cfgPath string, p config.Pre
 		// duplicates; a name owned by a non-local account is rejected.
 		if existing, ok := p.Accounts[name]; ok {
 			if existing.Source != config.SourceLocal {
-				return fmt.Errorf("%s", i18n.T("error.account.already_exists", name, "volcengine"))
+				return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(name), "volcengine"))
 			}
 			acc.CreatedAt = existing.CreatedAt
 			acc.LastVerified = existing.LastVerified
@@ -682,12 +802,6 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 			}
 			return i18n.T("provider.local.antigravity")
 		}
-	case "volcengine":
-		p := cfg.Providers["volcengine"]
-		path := p.CredentialPath(providerType, home)
-		if entries, err := volcengineOpencodeEntries(path); err == nil && len(entries) > 0 {
-			return i18n.T("provider.local.volcengine", len(entries), path)
-		}
 	}
 	return ""
 }
@@ -726,6 +840,7 @@ are kept); re-enable with 'token-usage provider enable <provider>'.`,
 		configureAuthFromConfig(cfg)
 
 		if c, ok := cfg.Custom[id]; ok {
+			display := providerDisplayName(cfg, id)
 			for accName := range c.Accounts {
 				_ = auth.DeleteAPIKey("token-usage", id+"/"+accName)
 			}
@@ -733,15 +848,16 @@ are kept); re-enable with 'token-usage provider enable <provider>'.`,
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
-			fmt.Printf("%s", i18n.T("output.provider.remove.custom_removed", id)+"\n")
+			fmt.Printf("%s", i18n.T("output.provider.remove.custom_removed", display)+"\n")
 			return nil
 		}
 		if _, ok := cfg.Providers[id]; ok {
+			display := providerDisplayName(cfg, id)
 			ensureProviderEnabled(cfg, id, false)
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
-			fmt.Printf("%s", i18n.T("output.provider.remove.preset_disabled", id, id)+"\n")
+			fmt.Printf("%s", i18n.T("output.provider.remove.preset_disabled", display, id)+"\n")
 			return nil
 		}
 		return fmt.Errorf("%s", i18n.T("error.provider.not_found", id))
@@ -751,8 +867,9 @@ are kept); re-enable with 'token-usage provider enable <provider>'.`,
 var providerEnableCmd = &cobra.Command{
 	Use:   "enable <provider>",
 	Short: "Enable a provider",
-	Long: `Enable a provider (preset or custom). Disabled providers are skipped
-by quota/provider views and 'token-usage add' can also enable a preset.`,
+	Long: `Enable a provider (preset or custom). Disabled providers are skipped by
+the default usage view and provider list, and 'token-usage add' can also
+enable a preset.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return setProviderEnabled(args[0], true)
@@ -795,7 +912,7 @@ func setProviderEnabled(id string, enabled bool) error {
 	if enabled {
 		state = i18n.T("output.provider.list.enabled")
 	}
-	fmt.Printf(i18n.T("output.provider.state")+"\n", id, state)
+	fmt.Printf(i18n.T("output.provider.state")+"\n", providerDisplayName(cfg, id), state)
 	return nil
 }
 

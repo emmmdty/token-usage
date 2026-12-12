@@ -1,0 +1,548 @@
+package localtools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emmmdty/token-usage/internal/config"
+)
+
+type openCodeCredential struct {
+	ID            string
+	IntegrationID string
+	Label         string
+	Active        bool
+	Type          string // key | oauth
+	Secret        string
+}
+
+func scanOpenCode(homes []string) ([]Candidate, []string) {
+	var (
+		out  []Candidate
+		diag []string
+	)
+	bin, _ := exec.LookPath("opencode")
+	for _, home := range homes {
+		for _, dir := range openCodeDataDirs(home) {
+			authPath := filepath.Join(dir, "auth.json")
+			configs := openCodeConfigFiles(home)
+			db := filepath.Join(dir, "opencode.db")
+
+			seenInHome := map[string]bool{}
+
+			// Legacy auth.json (OpenCode 1.x).
+			if entries, err := readOpenCodeAuth(authPath); err == nil {
+				for _, e := range entries {
+					if c, ok := openCodeCandidate(home, authPath, "auth:"+e.ID, e, false); ok {
+						out = append(out, c)
+						seenInHome[c.LocalRef] = true
+					}
+				}
+			}
+
+			// OpenCode 2 stores credentials in opencode.db. The official
+			// CLI is the supported read path; it also exposes multiple
+			// accounts and the active flag.
+			if bin != "" {
+				if _, err := os.Stat(db); err == nil {
+					entries, err := exportOpenCode(bin, home)
+					if err != nil {
+						diag = append(diag, fmt.Sprintf("%s: %v", filepath.Join(home, "OpenCode"), err))
+					}
+					for _, e := range entries {
+						ref := "cred:" + e.IntegrationID + ":" + e.ID
+						if seenInHome[ref] {
+							continue
+						}
+						if c, ok := openCodeCandidate(home, db, ref, e, true); ok {
+							out = append(out, c)
+							seenInHome[ref] = true
+						}
+					}
+				}
+			}
+
+			// Custom provider keys in opencode.json/opencode.jsonc.
+			for _, cfgPath := range configs {
+				entries, err := readOpenCodeConfig(cfgPath)
+				if err != nil {
+					continue
+				}
+				for _, e := range entries {
+					ref := "config:" + e.ID
+					if seenInHome[ref] {
+						continue
+					}
+					if c, ok := openCodeCandidate(home, cfgPath, ref, e, false); ok {
+						out = append(out, c)
+						seenInHome[ref] = true
+					}
+				}
+			}
+		}
+	}
+	return out, diag
+}
+
+func openCodeDataDirs(home string) []string {
+	var dirs []string
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" && sameHome(home) {
+		dirs = append(dirs, filepath.Join(xdg, "opencode"))
+	}
+	dirs = append(dirs, filepath.Join(home, ".local", "share", "opencode"))
+	return dedupeStrings(dirs)
+}
+
+func openCodeConfigFiles(home string) []string {
+	var files []string
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && sameHome(home) {
+		files = append(files, filepath.Join(xdg, "opencode", "opencode.json"), filepath.Join(xdg, "opencode", "opencode.jsonc"))
+	}
+	base := filepath.Join(home, ".config", "opencode")
+	files = append(files, filepath.Join(base, "opencode.json"), filepath.Join(base, "opencode.jsonc"))
+	if env := os.Getenv("OPENCODE_CONFIG"); env != "" && sameHome(home) {
+		files = append(files, env)
+	}
+	return dedupeStrings(files)
+}
+
+func sameHome(home string) bool {
+	current, err := os.UserHomeDir()
+	return err == nil && filepath.Clean(current) == filepath.Clean(home)
+}
+
+func readOpenCodeAuth(path string) ([]openCodeCredential, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]struct {
+		Type    string `json:"type"`
+		Key     string `json:"key"`
+		Access  string `json:"access"`
+		Refresh string `json:"refresh"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]openCodeCredential, 0, len(raw))
+	for id, entry := range raw {
+		secret := entry.Key
+		kind := string(KindAPIKey)
+		if entry.Type == "oauth" {
+			secret = entry.Access
+			kind = string(KindOAuth)
+		}
+		if secret == "" {
+			continue
+		}
+		out = append(out, openCodeCredential{
+			ID:            id,
+			IntegrationID: id,
+			Label:         id,
+			Secret:        secret,
+			Type:          kind,
+			Active:        true,
+		})
+	}
+	return out, nil
+}
+
+var (
+	openCodeExportMu    sync.Mutex
+	openCodeExportCache = map[string][]openCodeCredential{}
+)
+
+// exportOpenCodeCached shares one `opencode auth export` across all accounts
+// queried by the same process. The cache dies with the process, so every new
+// `tu` run re-reads the source and sees a rotated key.
+func exportOpenCodeCached(bin, home string) ([]openCodeCredential, error) {
+	key := bin + "|" + home
+	openCodeExportMu.Lock()
+	if entries, ok := openCodeExportCache[key]; ok {
+		openCodeExportMu.Unlock()
+		return entries, nil
+	}
+	openCodeExportMu.Unlock()
+
+	entries, err := exportOpenCode(bin, home)
+	if err != nil {
+		return nil, err
+	}
+	openCodeExportMu.Lock()
+	openCodeExportCache[key] = entries
+	openCodeExportMu.Unlock()
+	return entries, nil
+}
+
+func exportOpenCode(bin, home string) ([]openCodeCredential, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "auth", "export")
+	cmd.Env = homeEnv(home)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("%s", truncate(msg, 160))
+	}
+	var raw []struct {
+		ID            string `json:"id"`
+		IntegrationID string `json:"integrationID"`
+		Label         string `json:"label"`
+		Active        bool   `json:"active"`
+		Value         struct {
+			Type   string `json:"type"`
+			Key    string `json:"key"`
+			Access string `json:"access"`
+		} `json:"value"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
+		return nil, fmt.Errorf("unexpected auth export output: %w", err)
+	}
+	out := make([]openCodeCredential, 0, len(raw))
+	for _, e := range raw {
+		secret := e.Value.Key
+		kind := string(KindAPIKey)
+		if e.Value.Type == "oauth" {
+			secret = e.Value.Access
+			kind = string(KindOAuth)
+		}
+		if secret == "" {
+			continue
+		}
+		out = append(out, openCodeCredential{
+			ID:            e.ID,
+			IntegrationID: e.IntegrationID,
+			Label:         e.Label,
+			Active:        e.Active,
+			Type:          kind,
+			Secret:        secret,
+		})
+	}
+	return out, nil
+}
+
+func readOpenCodeConfig(path string) ([]openCodeCredential, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	data = stripJSONComments(data)
+	var doc struct {
+		Provider map[string]struct {
+			Name    string `json:"name"`
+			NPM     string `json:"npm"`
+			Options struct {
+				APIKey  string `json:"apiKey"`
+				BaseURL string `json:"baseURL"`
+			} `json:"options"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	out := make([]openCodeCredential, 0, len(doc.Provider))
+	for id, p := range doc.Provider {
+		if p.Options.APIKey == "" {
+			continue
+		}
+		out = append(out, openCodeCredential{
+			ID:            id,
+			IntegrationID: id,
+			Label:         firstNonEmpty(p.Name, id),
+			Active:        true,
+			Type:          string(KindAPIKey),
+			Secret:        p.Options.APIKey,
+		})
+	}
+	return out, nil
+}
+
+func openCodeCandidate(home, sourcePath, ref string, e openCodeCredential, fromDB bool) (Candidate, bool) {
+	target, ok, reason := mapOpenCode(e.IntegrationID, e.Label, e.Secret, e.Type)
+	if !ok {
+		if reason == "" {
+			return Candidate{}, false
+		}
+		// Keep unsupported OAuth/logins visible so users understand why a
+		// discovered account was not imported.
+		return Candidate{
+			Tool:        "opencode",
+			ToolLabel:   "OpenCode",
+			Target:      Target{ProviderID: e.IntegrationID},
+			SourcePath:  sourcePath,
+			LocalRef:    ref,
+			LocalHome:   home,
+			AccountHint: openCodeHint(e),
+			Secret:      e.Secret,
+			Kind:        Kind(e.Type),
+			Active:      e.Active,
+			Supported:   false,
+			Reason:      reason,
+		}, true
+	}
+	kind := Kind(e.Type)
+	if kind == "" {
+		kind = KindAPIKey
+	}
+	c := Candidate{
+		Tool:        "opencode",
+		ToolLabel:   "OpenCode",
+		Target:      target,
+		SourcePath:  sourcePath,
+		LocalRef:    ref,
+		LocalHome:   home,
+		AccountHint: openCodeHint(e),
+		Secret:      e.Secret,
+		Kind:        kind,
+		Active:      e.Active,
+		Supported:   true,
+	}
+	_ = fromDB
+	return c, true
+}
+
+func openCodeHint(e openCodeCredential) string {
+	// OpenCode labels are integration/plan names ("OpenCode Go 3",
+	// "MiniMax Token Plan"), not account identities. Use them only when
+	// they actually look like an email; otherwise the importer names the
+	// account after the source tool ("OpenCode").
+	if strings.Contains(e.Label, "@") {
+		return e.Label
+	}
+	return ""
+}
+
+// mapOpenCode maps an OpenCode integration id/label to the provider that
+// can query its quota. It deliberately knows the subscription ids that
+// matter for this project; unknown keys with a base URL become
+// openai-compatible custom providers.
+func mapOpenCode(id, label, secret, kind string) (Target, bool, string) {
+	key := strings.ToLower(strings.TrimSpace(id))
+	name := strings.ToLower(strings.TrimSpace(label))
+	joined := key + " " + name
+	isOAuth := strings.EqualFold(kind, string(KindOAuth))
+
+	switch {
+	case key == "opencode-go" || key == "opencode" || key == "opencode-zen":
+		return Target{Preset: true, ProviderID: "opencode"}, true, ""
+	case key == "anthropic" && isOAuth:
+		return Target{Preset: true, ProviderID: "claude"}, true, ""
+	case key == "openai" && isOAuth:
+		return Target{}, false, "OpenAI OAuth is not supported by the Codex quota reader; keep using the Codex CLI login"
+	case strings.Contains(joined, "deepseek"):
+		return customTarget("deepseek", "deepseek", "https://api.deepseek.com", "payg", ""), true, ""
+	case strings.Contains(joined, "kimi") || strings.Contains(joined, "moonshot"):
+		if strings.Contains(joined, "coding") || strings.Contains(joined, "for-coding") || strings.Contains(joined, "kimi-code") {
+			return customTarget("kimi", "kimi", "https://api.kimi.com", "token-plan", ""), true, ""
+		}
+		if strings.Contains(joined, "global") || strings.Contains(joined, "moonshotai") && !strings.Contains(joined, "cn") {
+			return customTarget("moonshot-global", "moonshot", "https://api.moonshot.ai", "payg", "global"), true, ""
+		}
+		return customTarget("moonshot-cn", "moonshot", "https://api.moonshot.cn", "payg", "china"), true, ""
+	case strings.Contains(joined, "minimax"):
+		cn := strings.Contains(joined, "cn") || strings.Contains(joined, "minimaxi") || strings.Contains(joined, "china")
+		base := "https://api.minimax.io"
+		region := "global"
+		if cn {
+			base = "https://api.minimaxi.com"
+			region = "china"
+		}
+		if strings.Contains(joined, "coding") || strings.Contains(joined, "token plan") || strings.HasPrefix(secret, "sk-cp-") {
+			id := "minimax-global"
+			if cn {
+				id = "minimax-cn"
+			}
+			return customTarget(id, "minimax", base, "token-plan", region), true, ""
+		}
+		id := "minimax-api"
+		return customTarget(id, "minimax-balance", "https://www.minimaxi.com", "payg", "china"), true, ""
+	case strings.Contains(joined, "zai") || strings.Contains(joined, "zhipu") || strings.Contains(joined, "bigmodel") || strings.Contains(joined, "glm"):
+		if strings.Contains(joined, "global") || strings.Contains(joined, "z.ai") {
+			return customTarget("glm-global", "zai-glm", "https://api.z.ai", "token-plan", "global"), true, ""
+		}
+		return customTarget("glm-cn", "zai-glm", "https://open.bigmodel.cn", "token-plan", "china"), true, ""
+	case strings.Contains(joined, "openrouter"):
+		return customTarget("openrouter", "openrouter", "https://openrouter.ai/api/v1", "payg", ""), true, ""
+	case strings.Contains(joined, "siliconflow"):
+		return customTarget("siliconflow-cn", "siliconflow", "https://api.siliconflow.cn", "payg", "china"), true, ""
+	}
+	return Target{}, false, ""
+}
+
+func customTarget(id, queryType, baseURL, plan, region string) Target {
+	return Target{
+		ProviderID: id,
+		QueryType:  queryType,
+		BaseURL:    baseURL,
+		Plan:       plan,
+		Region:     region,
+	}
+}
+
+func resolveOpenCode(acc config.Account) (string, Kind, error) {
+	home := acc.LocalHome
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	ref := acc.LocalRef
+	switch {
+	case strings.HasPrefix(ref, "auth:"):
+		id := strings.TrimPrefix(ref, "auth:")
+		for _, dir := range openCodeDataDirs(home) {
+			entries, err := readOpenCodeAuth(filepath.Join(dir, "auth.json"))
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if e.ID == id {
+					return e.Secret, Kind(e.Type), nil
+				}
+			}
+		}
+		return "", "", fmt.Errorf("OpenCode auth entry %q no longer exists", id)
+	case strings.HasPrefix(ref, "cred:"):
+		rest := strings.TrimPrefix(ref, "cred:")
+		parts := strings.SplitN(rest, ":", 2)
+		if len(parts) != 2 {
+			return "", "", fmt.Errorf("invalid OpenCode credential reference %q", ref)
+		}
+		bin, err := exec.LookPath("opencode")
+		if err != nil {
+			return "", "", fmt.Errorf("opencode CLI is required to read credential %q", ref)
+		}
+		entries, err := exportOpenCodeCached(bin, home)
+		if err != nil {
+			return "", "", err
+		}
+		for _, e := range entries {
+			if e.IntegrationID == parts[0] && e.ID == parts[1] {
+				return e.Secret, Kind(e.Type), nil
+			}
+		}
+		return "", "", fmt.Errorf("OpenCode credential %q no longer exists", ref)
+	case strings.HasPrefix(ref, "config:"):
+		id := strings.TrimPrefix(ref, "config:")
+		for _, path := range openCodeConfigFiles(home) {
+			entries, err := readOpenCodeConfig(path)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if e.ID == id {
+					return e.Secret, KindAPIKey, nil
+				}
+			}
+		}
+		return "", "", fmt.Errorf("OpenCode provider %q no longer has an API key", id)
+	}
+	return "", "", fmt.Errorf("unknown OpenCode reference %q", ref)
+}
+
+func stripJSONComments(data []byte) []byte {
+	var out bytes.Buffer
+	inString := false
+	escaped := false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if inString {
+			out.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			out.WriteByte(c)
+			continue
+		}
+		if c == '/' && i+1 < len(data) {
+			if data[i+1] == '/' {
+				for i < len(data) && data[i] != '\n' {
+					i++
+				}
+				if i < len(data) {
+					out.WriteByte('\n')
+				}
+				continue
+			}
+			if data[i+1] == '*' {
+				i += 2
+				for i+1 < len(data) && !(data[i] == '*' && data[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		out.WriteByte(c)
+	}
+	return out.Bytes()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+func dedupeStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, value := range in {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func homeEnv(home string) []string {
+	env := append([]string{}, os.Environ()...)
+	if home != "" {
+		env = replaceEnv(env, "HOME", home)
+		env = replaceEnv(env, "USERPROFILE", home)
+	}
+	return env
+}
+
+func replaceEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, item := range env {
+		if strings.HasPrefix(item, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
+}

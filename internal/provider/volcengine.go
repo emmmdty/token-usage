@@ -221,7 +221,9 @@ func (p *VolcengineProvider) GetUsage() (*Usage, error) {
 			profile = matchProfileForKey(p.apiKey, p.arkcliHome)
 		}
 		if profile != "" || p.apiKey == "" {
-			usage, err := p.usageViaArkcli(profile)
+			usage, err := cachedQuery("volcengine:"+p.arkcli+":"+profile+":"+p.arkcliHome+":"+p.probeBase, 60*time.Second, func() (*Usage, error) {
+				return p.usageViaArkcli(profile)
+			})
 			if err == nil {
 				return usage, nil
 			}
@@ -342,7 +344,13 @@ func (p *VolcengineProvider) arkcliArgs(profile string) []string {
 	if profile != "" {
 		args = append(args, "--profile", profile)
 	}
-	return append(args, "usage", "plan", "--format", "json")
+	args = append(args, "usage", "plan")
+	if p.plan == PlanAgent {
+		args = append(args, "--product", "agent-plan")
+	} else {
+		args = append(args, "--product", "coding-plan")
+	}
+	return append(args, "--format", "json")
 }
 
 // usageViaArkcli shells out to the official CLI. Read-only query; the local

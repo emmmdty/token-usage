@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
@@ -18,20 +19,21 @@ var addCmd = &cobra.Command{
 	Use:     "add [provider] [account]",
 	Aliases: []string{"a"},
 	Short:   "Add an account to an existing provider",
-	Long: `Add an account to an existing provider.
+	Long: `Add an account to a provider.
 
-Run without arguments to pick a provider that already has accounts. To create
-a new provider (including the built-in templates), use
-'token-usage provider add' first.
+Run without arguments to choose a provider. Token Plan subscriptions are
+listed first, then pay-as-you-go balances. Configured providers add another
+account directly; a new template creates the provider and its first account
+in one step.
 
-Presets detect local logins (Claude Code, Codex, opencode auth.json,
-Antigravity CLI, Volcano Engine) and offer to reuse them.
+This command only adds a manually entered API key; it does not scan local
+tools. Use 'token-usage import' for first-run/local discovery, or
+'token-usage provider' to create a provider and scan only that provider.
 
 Examples:
-  token-usage add claude --use-local
   token-usage add opencode work --key sk-...
-  token-usage add volcengine --plan coding --use-local
-  token-usage add antigravity --use-local`,
+  token-usage add kimi main --key <kimi-token-plan-key>
+  token-usage add deepseek main --key <api-key>`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: runAdd,
 }
@@ -59,9 +61,11 @@ var lsCmd = &cobra.Command{
 	Short:   "List accounts grouped by provider",
 	Long: `List accounts grouped by provider.
 
-Each line shows provider/account, credential source, masked key id (manual
-accounts only), verification status, and the last verified time. The arrow
-(->) marks the provider's default account. Pass a provider to filter.`,
+Providers are grouped by billing model (Token Plan first, then
+pay-as-you-go) and sorted alphabetically. Each line shows provider/account,
+credential source, masked key id (manual accounts only), verification status,
+and the last verified time. The arrow (->) marks the provider's default
+account. Pass a provider to filter.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runAccountList,
 }
@@ -113,34 +117,73 @@ type addTarget struct {
 }
 
 // pickAddTarget lists configured providers plus built-in templates whose
-// suggested id is still free, and a manual OpenAI-compatible option.
+// suggested id is still free, grouped Token Plan first and then pay-as-you-go.
 func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) {
-	existing := configuredProviderIDs(cfg)
-	templates := availableTemplatesForAdd(cfg)
-	options := make([]string, 0, len(existing)+len(templates)+1)
-	for _, id := range existing {
-		options = append(options, providerLabel(cfg, id))
+	type choice struct {
+		target   addTarget
+		label    string
+		mode     providerMode
+		sortName string
 	}
-	for _, t := range templates {
-		options = append(options, templateLabel(t))
-	}
-	options = append(options, customBaseURLOption())
 
-	idx, err := promptSelect(reader, i18n.T("prompt.provider_select"), options)
+	choices := make([]choice, 0, len(cfg.Providers)+len(cfg.Custom)+len(customProviderTemplates)+1)
+	for _, id := range configuredProviderIDs(cfg) {
+		// Cloud Coding Plans are CLI-login providers; they are added via
+		// `tu provider`, not the manual-key `tu add` flow.
+		if id == "volcengine" || id == "bailian" {
+			continue
+		}
+		choices = append(choices, choice{
+			target:   addTarget{providerID: id},
+			label:    configuredProviderLabel(cfg, id),
+			mode:     providerModeOf(cfg, id),
+			sortName: providerSortKey(cfg, id),
+		})
+	}
+	for _, t := range availableTemplatesForAdd(cfg) {
+		choices = append(choices, choice{
+			target:   addTarget{tmpl: t, isTemplate: true},
+			label:    templateLabel(t),
+			mode:     t.Mode,
+			sortName: t.SortKey(),
+		})
+	}
+	choices = append(choices, choice{
+		target:   addTarget{tmpl: providerTemplate{QueryType: "openai-compatible"}, isTemplate: true},
+		label:    customBaseURLOption(),
+		mode:     providerModeOther,
+		sortName: "\uffff",
+	})
+
+	sort.SliceStable(choices, func(i, j int) bool {
+		if choices[i].mode.rank() != choices[j].mode.rank() {
+			return choices[i].mode.rank() < choices[j].mode.rank()
+		}
+		a, b := strings.ToLower(choices[i].sortName), strings.ToLower(choices[j].sortName)
+		if a != b {
+			return a < b
+		}
+		return strings.ToLower(choices[i].label) < strings.ToLower(choices[j].label)
+	})
+
+	sections := make([]selectSection, 0, len(providerModes))
+	for _, mode := range providerModes {
+		var items []selectItem
+		for i, c := range choices {
+			if c.mode == mode {
+				items = append(items, selectItem{Label: c.label, Value: i})
+			}
+		}
+		if len(items) > 0 {
+			sections = append(sections, selectSection{Mode: mode, Title: mode.heading(), Items: items})
+		}
+	}
+
+	idx, err := promptSelectSections(reader, i18n.T("prompt.provider_select"), sections)
 	if err != nil {
 		return addTarget{}, err
 	}
-	if idx < len(existing) {
-		return addTarget{providerID: existing[idx]}, nil
-	}
-	idx -= len(existing)
-	if idx < len(templates) {
-		return addTarget{tmpl: templates[idx], isTemplate: true}, nil
-	}
-	return addTarget{
-		tmpl:       providerTemplate{QueryType: "openai-compatible"},
-		isTemplate: true,
-	}, nil
+	return choices[idx].target, nil
 }
 
 // addTemplateAccount creates a provider from a template and adds its first
@@ -152,6 +195,11 @@ func addTemplateAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader
 			return err
 		}
 		tmpl.BaseURL = strings.TrimSuffix(v, "/")
+	}
+
+	if existingID, ok := findEquivalentProvider(cfg, tmpl); ok {
+		fmt.Println("  " + i18n.T("output.provider.template_reused", existingID))
+		return addCustomAccount(cfg, cfgPath, reader, existingID, accountName, acctOpencodeAuth)
 	}
 
 	name := tmpl.ID
@@ -181,11 +229,10 @@ func addTemplateAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader
 	}
 
 	cfg.Custom[name] = config.CustomProvider{
-		QueryType:   tmpl.QueryType,
-		BaseURL:     tmpl.BaseURL,
-		DisplayName: tmpl.DisplayName,
-		Enabled:     true,
-		Accounts:    map[string]config.Account{},
+		QueryType: tmpl.QueryType,
+		BaseURL:   tmpl.BaseURL,
+		Enabled:   true,
+		Accounts:  map[string]config.Account{},
 	}
 	return addCustomAccount(cfg, cfgPath, reader, name, accountName, acctOpencodeAuth)
 }

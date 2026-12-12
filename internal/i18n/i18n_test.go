@@ -20,7 +20,7 @@ func TestT_Chinese(t *testing.T) {
 	SetLanguage("zh")
 	defer SetLanguage("en")
 	result := T("cmd.root.short")
-	if result != "多 Provider AI 编程工具用量监控" {
+	if result != "多服务商 AI 编程工具用量监控" {
 		t.Errorf("expected Chinese text, got: %s", result)
 	}
 }
@@ -38,7 +38,7 @@ func TestT_Args(t *testing.T) {
 	SetLanguage("en")
 	defer SetLanguage("en")
 	result := T("output.provider.add.preset_added", "opencode", "work", "manual")
-	expected := "\nProvider 'opencode' account 'work' added (manual)\n"
+	expected := "\nProvider 'opencode' account 'work' added (source: manual)\n"
 	if result != expected {
 		t.Errorf("expected %q, got %q", expected, result)
 	}

@@ -216,6 +216,12 @@ func kimiQuery(apiKey, baseURL string) (*Usage, error) {
 	type kimiResp struct {
 		Usage  kimiDetail   `json:"usage"`
 		Limits []kimiWindow `json:"limits"`
+		// Kimi Code CLI 2.x managed endpoint shape.
+		Usages struct {
+			Limit5h         *kimiCodeQuota `json:"limit_5h"`
+			Limit7d         *kimiCodeQuota `json:"limit_7d"`
+			LimitMonthTotal *kimiCodeQuota `json:"limit_month_total"`
+		} `json:"usages"`
 	}
 
 	var out kimiResp
@@ -243,10 +249,41 @@ func kimiQuery(apiKey, baseURL string) (*Usage, error) {
 			}
 		}
 	}
-	if usage.Rolling.Status == StatusUnknown && usage.Weekly.Status == StatusUnknown {
+	// Kimi Code CLI 2.x returns `usages.limit_5h/limit_7d/limit_month_total`
+	// with a 0..1 used_ratio instead of the older limits array.
+	if usage.Rolling.Status == StatusUnknown {
+		usage.Rolling = kimiCodeWindow(out.Usages.Limit5h)
+	}
+	if usage.Weekly.Status == StatusUnknown {
+		usage.Weekly = kimiCodeWindow(out.Usages.Limit7d)
+	}
+	if usage.Monthly.Status == StatusUnknown {
+		usage.Monthly = kimiCodeWindow(out.Usages.LimitMonthTotal)
+	}
+	if usage.Rolling.Status == StatusUnknown && usage.Weekly.Status == StatusUnknown && usage.Monthly.Status == StatusUnknown {
 		return nil, errors.New(i18n.T("provider.vendors.kimi.no_windows"))
 	}
 	return usage, nil
+}
+
+type kimiCodeQuota struct {
+	UsedRatio json.RawMessage `json:"used_ratio"`
+	ResetTime string          `json:"reset_time"`
+}
+
+func kimiCodeWindow(q *kimiCodeQuota) QuotaWindow {
+	if q == nil {
+		return QuotaWindow{Status: StatusUnknown}
+	}
+	ratio, ok := rawFloat(q.UsedRatio)
+	if !ok {
+		return QuotaWindow{Status: StatusUnknown}
+	}
+	w := QuotaWindow{Status: "ok", Percent: clampPercent(int(ratio*100 + 0.5))}
+	if t, err := time.Parse(time.RFC3339, q.ResetTime); err == nil {
+		w.ResetAt = t
+	}
+	return w
 }
 
 func windowFromDetail(d struct {
@@ -364,7 +401,7 @@ func minimaxQuery(apiKey, baseURL string) (*Usage, error) {
 
 	usage := &Usage{
 		Provider: "minimax",
-		PlanType: "M Plan",
+		PlanType: "Token Plan",
 		Rolling:  QuotaWindow{Status: StatusUnknown},
 		Weekly:   QuotaWindow{Status: StatusUnknown},
 		Monthly:  QuotaWindow{Status: StatusNone},
@@ -374,7 +411,7 @@ func minimaxQuery(apiKey, baseURL string) (*Usage, error) {
 		title = out.PlanName
 	}
 	if title != "" {
-		usage.PlanType = "M Plan (" + title + ")"
+		usage.PlanType = "Token Plan (" + title + ")"
 	}
 
 	// "general" is the text/coding quota. Video/image buckets are separate

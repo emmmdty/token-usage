@@ -1,0 +1,172 @@
+package localtools
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/emmmdty/token-usage/internal/config"
+)
+
+func testHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, key := range []string{"XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "DSH_HOME", "MINIMAX_DATA_DIR", "ZCODE_DATA_BASE_DIR", "KIMI_CODE_HOME", "KIMI_SHARE_DIR"} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
+func TestOpenCodeAuthScanAndResolve(t *testing.T) {
+	home := testHome(t)
+	authPath := filepath.Join(home, ".local", "share", "opencode", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth := map[string]map[string]string{
+		"opencode-go": {"type": "api", "key": "oc_sk_old_123456"},
+		"deepseek":    {"type": "api", "key": "sk-deepseek-abcdef"},
+	}
+	data, _ := json.Marshal(auth)
+	if err := os.WriteFile(authPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cands, _ := Scan(ScanOptions{})
+	if len(cands) < 2 {
+		t.Fatalf("expected OpenCode candidates, got %d", len(cands))
+	}
+	var ref string
+	for _, c := range cands {
+		if c.Target.ProviderID == "opencode" {
+			ref = c.LocalRef
+			if c.AccountName() != "local" {
+				t.Errorf("opencode account name = %q, want local", c.AccountName())
+			}
+		}
+	}
+	if ref == "" {
+		t.Fatal("no opencode candidate")
+	}
+	secret, _, err := Resolve(config.Account{LocalTool: "opencode", LocalRef: ref, LocalHome: home})
+	if err != nil || secret != "oc_sk_old_123456" {
+		t.Fatalf("resolve = %q, %v", secret, err)
+	}
+
+	// Rotating the key in auth.json must be visible on the next resolve.
+	auth["opencode-go"]["key"] = "oc_sk_new_654321"
+	data, _ = json.Marshal(auth)
+	if err := os.WriteFile(authPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secret, _, err = Resolve(config.Account{LocalTool: "opencode", LocalRef: ref, LocalHome: home})
+	if err != nil || secret != "oc_sk_new_654321" {
+		t.Fatalf("rotated resolve = %q, %v", secret, err)
+	}
+}
+
+func TestDSHScanAndResolve(t *testing.T) {
+	home := testHome(t)
+	dsh := filepath.Join(home, ".dsh")
+	if err := os.MkdirAll(dsh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `version: 1
+records:
+  deepseek-account-platform/default:
+    kind: grant
+    payload:
+      token: dsh-token
+refs:
+  OPENCODE_GO_API_KEY: oc_sk_dsh
+`
+	if err := os.WriteFile(filepath.Join(dsh, ".credentials.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cands, _ := Scan(ScanOptions{})
+	var found bool
+	for _, c := range cands {
+		if c.Tool != "dsh" {
+			continue
+		}
+		found = true
+		secret, _, err := Resolve(config.Account{LocalTool: "dsh", LocalRef: c.LocalRef, LocalHome: home})
+		if err != nil || secret != c.Secret {
+			t.Errorf("resolve %s = %q, %v; want %q", c.LocalRef, secret, err, c.Secret)
+		}
+	}
+	if !found {
+		t.Fatal("no DSH candidate")
+	}
+}
+
+func TestMiniMaxAndKimiScan(t *testing.T) {
+	home := testHome(t)
+	mm := filepath.Join(home, ".minimax", "auth", "prod", "cn", "mcode-public")
+	if err := os.MkdirAll(mm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth := `{"records":{"com.minimax.mcode.oauth.prod.cn\u0000":{"accessToken":"mmoat_test","refreshToken":"mmort","expiresAtMs":9999999999999}}}`
+	if err := os.WriteFile(filepath.Join(mm, "auth.json"), []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kimi := filepath.Join(home, ".kimi-code", "credentials")
+	if err := os.MkdirAll(kimi, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := `{"access_token":"kimi-token","refresh_token":"r","expires_at":9999999999}`
+	if err := os.WriteFile(filepath.Join(kimi, "kimi-code.json"), []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cands, _ := Scan(ScanOptions{})
+	var mmFound, kimiFound bool
+	for _, c := range cands {
+		switch c.Tool {
+		case "mcode":
+			mmFound = true
+			secret, _, err := Resolve(config.Account{LocalTool: "mcode", LocalRef: c.LocalRef, LocalHome: home})
+			if err != nil || secret != "mmoat_test" {
+				t.Errorf("mcode resolve = %q, %v", secret, err)
+			}
+		case "kimi-code":
+			kimiFound = true
+			secret, _, err := Resolve(config.Account{LocalTool: "kimi-code", LocalRef: c.LocalRef, LocalHome: home})
+			if err != nil || secret != "kimi-token" {
+				t.Errorf("kimi resolve = %q, %v", secret, err)
+			}
+		}
+	}
+	if !mmFound || !kimiFound {
+		t.Fatalf("missing candidates: mcode=%v kimi=%v", mmFound, kimiFound)
+	}
+}
+
+func TestZCodeProviderScanAndResolve(t *testing.T) {
+	home := testHome(t)
+	dir := filepath.Join(home, ".zcode", "v2")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"config":{"providerConfigRules":{"providerRules":[{"providerId":"builtin:bigmodel","providerName":"BigModel","config":{"access":{"type":"api-key","apiKey":"zcode-key"},"api":{"type":"openai-chat-completions","baseUrl":"https://open.bigmodel.cn/api/paas/v4"}}}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "provider_config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cands, _ := Scan(ScanOptions{})
+	for _, c := range cands {
+		if c.Tool != "zcode" {
+			continue
+		}
+		if c.Target.QueryType != "zai-glm" {
+			t.Errorf("zcode target = %+v", c.Target)
+		}
+		secret, _, err := Resolve(config.Account{LocalTool: "zcode", LocalRef: c.LocalRef, LocalHome: home})
+		if err != nil || secret != "zcode-key" {
+			t.Errorf("zcode resolve = %q, %v", secret, err)
+		}
+		return
+	}
+	t.Fatal("no zcode candidate")
+}

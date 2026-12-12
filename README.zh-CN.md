@@ -8,49 +8,56 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-多供应商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎以及用户自定义编码计划供应商的配额用量。
+多服务商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎以及用户自定义编码计划服务商的配额用量。
 
 ## 功能特性
 
-- **多供应商支持** —— OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎（Coding/Agent Plan），以及自定义供应商（Z.ai GLM、Kimi、MiniMax M Plan、DeepSeek、openai 兼容）
-- **供应商 → 账户层级** —— 每个供应商支持多个账户
-- **本地登录检测** —— 自动检测 Claude/Codex/Opencode/Antigravity 的本地登录并提议复用，不改动这些文件本身
-- **内置 Provider 目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
-- **自定义供应商实时校验** —— 只有配额查询真正可用的自定义供应商才会被保存
+- **多服务商支持** —— OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎 / 阿里云百炼（Coding Plan），以及 API Key 型服务商（Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow、openai 兼容）
+- **按计费模式分组** —— Token Plan（订阅套餐）在前，按量计费（余额）在后；组内按名称首字母排序，Kimi、MiniMax 等厂商名完整显示
+- **服务商 → 账户层级** —— 每个服务商支持多个账户
+- **首次启动全量扫描** —— 扫描本机 Coding Agent（OpenCode、DSH、MiniMax Code、ZCode、Kimi Code、Claude Code、Codex、Antigravity）的本地登录，多选导入；`tu import` 可随时重跑
+- **本地账号引用** —— 只存工具 + 指针（例如 `opencode` / `cred:...`），不复制密钥；每次查询重新读取，key 轮换、登录失效、切换账号都能被发现
+- **`tu provider` / `tu add` 分工** —— `provider` 创建服务商并只扫描该服务商的本地来源；`add` 只手工输入 API key，不扫描
+- **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询；不再自动探测火山
+- **内置服务商目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
+- **自定义服务商实时校验** —— 只有配额查询真正可用的自定义服务商才会被保存
 - **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
+- **账户掩码** —— 账户名、手机号、邮箱首尾可见、中间隐藏；main、local 等通用标签保持原样
 - **安全存储** —— API 密钥存入系统 keyring，不可用时回退到加密配置文件
-- **并发查询** —— 并行拉取配额，并发数可配置
+- **并发查询与短时缓存** —— 并行拉取配额；慢速官方 CLI（agy/arkcli/bl）结果短时缓存，热启动更快，`--refresh` 强制刷新
 
-## 支持的供应商
+## 支持的服务商
 
-| 供应商 | 认证方式 | 配额窗口 |
+| 服务商 | 认证方式 | 配额窗口 |
 |----------|-------------|---------------|
 | **OpenCode Go** | API Key | 5h / 每周 / 每月 |
 | **Claude** | OAuth（自动检测 Claude Code 登录） | 5h / 7d |
 | **Codex** | OAuth（自动检测 Codex 登录） | 5h / 7d |
-| **Antigravity（Google AI Pro/Ultra）** | 官方 `agy` CLI 登录 | 5h / 每周 |
-| **火山引擎（Coding Plan）** | API key 探测或官方 `arkcli` | 会话 / 每周 / 每月 |
-| **Z.ai GLM（Coding Plan）** | API Key | token/credit 限额 |
-| **Kimi（Coding Plan）** | API Key | 5h / 每周 |
-| **MiniMax M Plan** | Subscription Key | 5h / 每周 |
-| **MiniMax API** | API Key | 余额（按量付费） |
-| **DeepSeek** | API Key | 余额（按量付费） |
-| **Moonshot / Kimi API** | API Key | 余额（按量付费） |
-| **OpenRouter** | API Key | credits（管理 Key 可查购买/已用） |
-| **SiliconFlow** | API Key | 余额（按量付费） |
+| **Gemini（Antigravity / Google AI Pro/Ultra）** | 官方 `agy` CLI 登录 | 5h / 每周 |
+| **火山引擎（Coding Plan）** | 官方 `arkcli` 登录，显式选择 | 会话 / 每周 / 每月 |
+| **阿里云百炼（Coding Plan）** | 官方 `bl` console 登录，显式选择 | 5h / 每周 / 每月 |
+| **Z.ai GLM（Token Plan）** | API Key | token/credit 限额 |
+| **Kimi（Token Plan）** | API Key | 5h / 每周 |
+| **MiniMax（Token Plan）** | API Key | 5h / 每周 |
+| **MiniMax API（按量计费）** | API Key | 余额 |
+| **DeepSeek（按量计费）** | API Key | 余额 |
+| **Moonshot / Kimi API（按量计费）** | API Key | 余额 |
+| **OpenRouter（按量计费）** | API Key | credits（管理 Key 可查购买/已用） |
+| **SiliconFlow（按量计费）** | API Key | 余额 |
 | **openai 兼容** | API Key | 计费端点（如可用） |
 
-Z.ai GLM、MiniMax、Moonshot、SiliconFlow 都有独立的**国际**和中国区变体
-（Base URL 不同）。已存在的 Provider 会按“查询实现 + Base URL”匹配，所以旧的
-`minimax` 条目会显示成 MiniMax M Plan (China)，不会再重复出现一个 MiniMax。
+Z.ai GLM、MiniMax、Moonshot、SiliconFlow 都有独立的**国际**和国内变体
+（Base URL 不同）。已存在的服务商会按“查询实现 + Base URL”匹配，所以旧的
+`minimax` 条目会显示成 `MiniMax · Token Plan（国内）`，不会再重复出现一个 MiniMax。
 
-所有 Provider 在同一份目录中：原生登录型（opencode、Claude Code、Codex、
-Antigravity CLI、火山引擎）和 API Key 型（Z.ai、Kimi、MiniMax、DeepSeek、
-Moonshot、OpenRouter、SiliconFlow）在 `add` / `provider add` 里统一列出，
-区别只是凭证来源。
+所有服务商在同一份目录中，按 **Coding Plan / Token Plan / 按量计费** 分组：本地 Agent
+（OpenCode、Claude Code、Codex、Antigravity、DSH、MiniMax Code、ZCode、
+Kimi Code）和 API Key 型（Z.ai、Kimi、MiniMax、DeepSeek、Moonshot、
+OpenRouter、SiliconFlow）可通过首次扫描 / `provider` / `add` 配置；火山和
+阿里云百炼作为显式选择的 Coding Plan 单独处理。
 
 ### Antigravity（Google AI Pro/Ultra）配额
 
@@ -62,85 +69,54 @@ token-usage add antigravity --use-local
 token-usage
 ```
 
-该 Provider 以只读方式执行 `agy usage --json`，把 Gemini 分组的 5 小时与每周
+该服务商以只读方式执行 `agy usage --json`，把 Gemini 分组的 5 小时与每周
 窗口映射到常规列；Claude/GPT 共享分组会作为行下备注显示。请确保 `agy` 已安装
 并登录（直接运行 `agy`）。不会直接调用 Google 的内部配额接口——那违反
 Antigravity 的服务条款，可能导致付费账号被封禁。
 
-### 火山引擎配额
+### 火山引擎（Coding Plan，显式选择）
 
-火山方舟不提供基于普通 API key 的配额窗口查询。`token-usage` 因此工作在两种模式下：
-
-1. **arkcli 模式（推荐）** —— 如果安装并登录了官方 [ark-cli](https://github.com/volcengine/ark-cli)
-   （`npm i -g @volcengine/ark-cli && arkcli auth login`），则通过 `arkcli usage plan`
-   获取完整的 5h/每周/每月窗口。调用时会注入 `ARKCLI_NO_UPDATE_NOTIFIER=1` 与
-   agent 调用方元数据，因此不会触发静默更新或交互式提示。
-2. **探测模式** —— 否则使用 API key（自动读取 `~/.config/opencode/opencode.json`
-   或手动输入）通过 1-token 补全校验密钥；用量显示 `n/a` 并提示安装 arkcli。
-
-> 注意：ark-cli 安装器默认会向本地 AI agent 注入 skills。安装时设置
-> `ARKCLI_SKIP_POSTINSTALL=1` 可跳过该行为。
-
-#### 火山引擎多账号
-
-opencode.json 中每个火山账号一个 provider 条目（例如每个手机号一条）。
-`token-usage` 会读取全部条目，并为每条注册一个独立账户、各自绑定自己的 key：
+火山引擎不是 Coding Agent，不参与首次全量扫描，也不在 `tu add` 的默认列表里。
+它只在 `tu provider` 的 Coding Plan 分类中由用户显式选择。查询走官方
+[ark-cli](https://github.com/volcengine/ark-cli) 的登录态：
 
 ```bash
-token-usage add volcengine --use-local
-# 检测到 2 个火山引擎账号（opencode.json）。全部添加？[Y/n]
+npm i -g @volcengine/ark-cli
+arkcli auth login
+tu provider add volcengine
 ```
 
-当账户的 key 与某个已登录的 arkcli profile 匹配（按 key 尾号匹配）时，可获取
-完整配额窗口；否则走 key 探测，窗口显示 `n/a`。也可以用 `--profile` 显式绑定
-profile，或用 `--opencode-provider <id>` 只添加某一个条目。
+`token-usage` 执行 `arkcli usage plan --product coding-plan --format json`，
+把 `session` / `weekly` / `monthly` 映射到 5 小时 / 周 / 月三列。Coding Plan
+只返回百分比，不返回 `used/total`，所以只显示已用百分比和重置时间。没有
+arkcli 或未登录时给出安装/登录提示，不再用 API Key 探测假装能查配额。
+旧版的多 account / opencode.json 自动绑定逻辑已降级；一个 arkcli HOME 对应一个登录。
 
-arkcli 的**每个 HOME 只保留一个登录身份**，要同时监控两个火山账号的完整
-窗口，需要给每个账号准备一个独立的 arkcli HOME：
+### 阿里云百炼（Coding Plan，显式选择）
+
+阿里云百炼同样是用户显式选择的 Coding Plan，不参与自动扫描。配额通过官方
+百炼 CLI 查询（需要 console 登录，不是模型 API Key）：
 
 ```bash
-mkdir -p ~/.config/token-usage/arkcli-homes/coding-plan{,-2}
-HOME=~/.config/token-usage/arkcli-homes/coding-plan   arkcli auth login volc-sso  # 手机号 1
-HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 arkcli auth login volc-sso  # 手机号 2
-
-token-usage add volcengine coding-plan \
-  --plan coding --use-local \
-  --opencode-provider Volcano-Engine-coding-plan \
-  --arkcli-home ~/.config/token-usage/arkcli-homes/coding-plan
+npm i -g bailian-cli
+bl auth login --console
+tu provider add bailian
 ```
 
-之后每个账户都通过自己的登录独立查询，互不影响。
+`token-usage` 执行 `bl usage coding-plan --output json`，读取
+`per5Hour` / `perWeek` / `perBillMonth` 的已用比例和重置时间。没有 `bl`
+或未登录时给出安装/登录提示。
 
-#### 长期免登录（AK/SK，推荐）
+### 其他国内 Coding Plan
 
-volc-sso 的会话由服务端定期吊销（实测约 2 天），需要反复重新登录。把
-coding plan 订阅查询改用**永久 AK/SK**（火山 IAM 访问密钥）即可一劳永逸：
-配额查询走 OpenTOP 管理面签名，与 SSO 会话无关，永不过期。
-
-1. 在火山引擎控制台（每个账号分别操作）创建 IAM 子用户，授予 Ark 只读系统
-   策略（或包含 `ListSubscribeTrade` 与 coding plan 用量查询的自定义策略），
-   并为它创建 API 访问密钥（AK/SK）。
-2. 在该账号的 arkcli HOME 中创建 platform profile（一条命令）：
-
-   ```bash
-   HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 \
-     arkcli config init --profile platform_cn-beijing_default \
-     --access-key <AK> --secret-key <SK> --region cn-beijing
-   ```
-
-3. 在 token-usage 中把账户显式绑定到该 profile（编辑 `~/.config/token-usage/config.yaml`，
-   在对应 volcengine 账户下加 `profile: platform_cn-beijing_default`；
-   不绑定则仍会按 key 尾号自动匹配到已失效的 SSO profile）。
-4. 验证：
-
-   ```bash
-   HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 \
-     arkcli usage plan --profile platform_cn-beijing_default --format json
-   ```
-
-注意：AK/SK 是长期凭证，务必使用只读子用户，不要把主账号的 AK/SK 放进来。
-HOME 里原来的 volc-sso 登录可以保留（失效也不影响查询）；`token-usage doctor`
-会识别 AK/SK profile 并跳过其 SSO 状态检查。
+- **腾讯云 Token Plan**：有官方 `DescribeTokenPlan` 控制面 API，但需要
+  腾讯云 AK/SK 和 TeamId，计划放在第二批。
+- **腾讯云 Coding Plan**：未找到官方公开配额 API；社区 HUD 走非公开接口，
+  不纳入稳定支持。
+- **百度千帆 / 京东云 Coding Plan**：官方没有公开配额查询 API，只在
+  控制台查看；`token-usage` 不接非公开接口。
+- **智谱 GLM / Kimi / MiniMax**：已通过现有直连 API 支持。
+- **OpenCode Go**：已通过现有 API 支持。
 
 ## 安装
 
@@ -182,73 +158,105 @@ go build -o token-usage ./cmd/token-usage/
 ## 快速开始
 
 ```bash
-# 直接运行 —— 显示所有已配置供应商的用量
+# 直接运行 —— 显示所有已配置服务商的用量
 token-usage
 
 # 或使用别名
 tu
 
-# 首次使用：交互式添加一个账户
+# 首次启动会自动扫描本机 Coding Agent，并让你全选/部分选导入
+# 以后想重新扫描：
+tu import
+
+# 只添加 API Key（不扫描本地）
 tu add
+
+# 创建服务商，并只扫描这个服务商的本地来源
+tu provider
+
+# 重命名导入的账号
+tu rename opencode/local work
 ```
 
 ## 使用方法
 
-### 添加账户 / Provider
+### 首次启动与本地账号
 
-`add` 既可以给已有 Provider 添加账户，也可以直接选择内置 Provider
+配置文件不存在（或没有任何账户）时，`tu` 会先全量扫描本机 Coding Agent，
+列出可导入的本地账号，默认全选，按回车确认；输入编号可切换，`n` 全不选。
+扫描完成后写入 `first_scan_done`，以后不再自动打扰。`tu import` 可随时重跑。
+
+本地账号只存来源指针，不复制密钥：
+
+- OpenCode：v1 `auth.json`、v2 `opencode.db` / `opencode auth export`、
+  `opencode.json` 自定义 provider；同一 provider 的多个账号都会列出
+- DSH：`$DSH_HOME/.credentials.yaml`，包括 `OPENCODE_GO_API_KEY`、
+  DeepSeek 平台账号令牌等
+- MiniMax Code：`~/.minimax/auth/prod/{cn,en}/mcode-public/auth.json`
+- ZCode：`~/.zcode/v2/provider_config.json` 或旧 `~/.zcode/cli/config.json`
+- Kimi Code：`~/.kimi-code/credentials/*.json`
+
+从哪个工具读到账号，默认就用工具名命名（例如 OpenCode 里的 MiniMax 账号叫
+`OpenCode`）；能读到邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。
+Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次会询问是否
+同时扫描 Windows 侧并记住选择。
+
+### 添加账户 /服务商
+
+`add` 既可以给已有服务商添加账户，也可以直接选择内置服务商
 （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow），
-一次创建 Provider 和它的第一个账户。只有“只想定义 Provider、暂不加账户”时才需要
+一次创建服务商和它的第一个账户。只有“只想定义服务商、暂不加账户”时才需要
 `provider add`。
 
-Provider 菜单先列本机已配置的 Provider（按显示名排序），再按字母顺序列出可用的
-内置 Provider。输入关键字可以忽略大小写过滤；空行恢复完整列表。
+菜单按计费模式分组：**Token Plan（订阅套餐）**在前，**按量计费（余额）**在后；
+组内按名称首字母排序，已配置的服务商会标注“已配置”。输入关键字可以忽略大小写
+过滤；空行恢复完整列表。
 
 ```bash
-# 交互式：选择已有 Provider 或内置 Provider
+# 交互式：选择已有服务商或内置服务商，然后手工输入 API Key
 token-usage add
 
-# 给已有 Provider 添加账户（原生登录型 Provider 会先检测本地登录）
-token-usage add claude
+# 给已有服务商添加一个手工 Key
 token-usage add opencode work
-token-usage add opencode local --use-local
-
-# 选择内置 Provider 后一次创建 Provider + 第一个账户
 token-usage add deepseek main --key <api-key>
 
-# 火山引擎 / Antigravity
-token-usage add volcengine --plan coding --use-local
-token-usage add antigravity --use-local
+# 创建服务商并只扫描这个服务商的本地来源（也可同时加手工 Key）
+token-usage provider
+token-usage provider add kimi
 ```
+
+`add` 不扫描本地；需要本地账号请用首次启动扫描、`tu import`，或在
+`tu provider` 里只扫描当前服务商。Antigravity 是 CLI-only，仍用
+`token-usage add antigravity --use-local`。
 
 ### 查看 / 删除账户
 
 ```bash
-# 按 Provider 分组列出账户（-> 标记默认账户）
+# 按服务商分组列出账户（-> 标记默认账户）
 token-usage ls
-token-usage ls opencode          # 只看某个 Provider
+token-usage ls opencode          # 只看某个服务商
 
 # 删除账户；省略参数时交互选择
 token-usage rm opencode/work
-# 自定义 Provider 的最后一个账户被删除时，Provider 会一并移除
+# 自定义服务商的最后一个账户被删除时，服务商会一并移除
 ```
 
 `token-usage` 只做查询，不会修改 opencode 自己的 `auth.json`。
 
-### Provider 管理（较少使用）
+### 服务商管理（较少使用）
 
 ```bash
 token-usage provider list
 
-# 交互式：启用原生登录型或内置 Provider
+# 交互式：启用原生登录型或内置服务商
 # （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow）
 token-usage provider add
 
-# 非交互式定义 Provider（暂不含账户）
+# 非交互式定义服务商（暂不含账户）
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
 
-# 启用原生登录型 Provider
+# 启用原生登录型服务商
 token-usage provider add claude
 
 token-usage provider disable claude
@@ -256,7 +264,7 @@ token-usage provider enable claude
 token-usage provider remove my-glm
 ```
 
-`provider add` 只创建 Provider 定义；账户和 Key 通过 `token-usage add` 添加并校验。
+`provider add` 只创建服务商定义；账户和 Key 通过 `token-usage add` 添加并校验。
 
 `export` / `import` 仍可用于备份和迁移（不含密钥）：
 
@@ -273,7 +281,7 @@ token-usage import accounts.json
 # 查看所有已配置账户的用量
 token-usage
 
-# 过滤：供应商、账户，或 供应商/账户
+# 过滤：服务商、账户，或服务商/账户
 token-usage volcengine
 token-usage -n work
 token-usage -n opencode/work
@@ -282,7 +290,11 @@ token-usage -n opencode/work
 token-usage --json
 ```
 
-人类可读表格显示**剩余百分比**：进度条越满表示剩余越多，红色空条表示已用尽。
+人类可读表格按 **Coding Plan / Token Plan / 按量计费** 分组，组内按服务商名称排序；厂商列显示
+完整名称（Kimi、MiniMax 等），不再使用缩写代码。Token Plan 显示 5H / 周 / 月剩余；
+按量计费直接显示 **服务商 / 账户 / 余额**，不再用 n/a 占三列。账户名会做掩码：
+首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），按量计费账户单独
+计数，不再计入“未知”。进度条越满表示剩余越多，红色空条表示已用尽。
 
 ### 诊断
 
@@ -406,7 +418,7 @@ providers:
         plan: coding          # coding | agent
 custom:
   minimax:
-    query_type: minimax       # zai-glm | kimi | minimax（M Plan）| deepseek | openai-compatible
+    query_type: minimax       # zai-glm | kimi | minimax（Token Plan）| deepseek | openai-compatible
     base_url: https://api.minimaxi.com
     display_name: MiniMax
     enabled: true
@@ -432,7 +444,7 @@ use_master_password: false
 
 | 选项 | 默认值 | 说明 |
 |--------|---------|-------------|
-| `providers.*.enabled` | true | 启用/停用供应商 |
+| `providers.*.enabled` | true | 启用/停用服务商 |
 | `providers.*.endpoint` | - | 自定义 API 端点 |
 | `providers.*.default_account` | - | 列表中用 `->` 标记的默认账户 |
 | `providers.*.accounts.*.source` | manual | `manual`（凭据存储）或 `local`（工具自身登录） |

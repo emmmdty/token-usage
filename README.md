@@ -12,17 +12,22 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 
 ## Features
 
-- **Multi-provider support** — OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine (Coding/Agent Plan), plus custom providers (Z.ai GLM, Kimi, MiniMax M Plan, DeepSeek, openai-compatible)
+- **Multi-provider support** — OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine / Alibaba Bailian Coding Plans, plus API-key providers (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow, openai-compatible)
+- **Grouped by billing model** — Token Plan subscriptions first, then pay-as-you-go balances; alphabetical inside each group, with full vendor names (Kimi, MiniMax, ...)
 - **Provider → account hierarchy** — every provider supports multiple accounts
-- **Local login detection** — Claude/Codex/Opencode/Antigravity logins are auto-detected and offered for reuse without touching those files
+- **First-run local scan** — scans local Coding Agents (OpenCode, DSH, MiniMax Code, ZCode, Kimi Code, Claude Code, Codex, Antigravity) and offers a multi-select import; re-run with `tu import`
+- **Local account pointers** — stores a tool + ref (for example `opencode` / `cred:...`), never a copy of the secret; every query re-reads the source so rotations, sign-outs and account switches are visible
+- **`tu provider` / `tu add` split** — `provider` creates a provider and scans only that provider's local sources; `add` only accepts a manually entered API key and never scans
+- **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins; Volcano is no longer auto-detected
 - **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
 - **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
+- **Account masking** — names, phone numbers and emails keep their first and last characters; generic labels such as main/local stay intact
 - **Secure storage** — API keys stored in system keyring, with fallback to encrypted config
-- **Concurrent queries** — parallel quota fetching with configurable concurrency
+- **Concurrent queries with short-lived caches** — parallel quota fetching; slow official CLIs (agy/arkcli/bl) are cached briefly for faster warm runs; `--refresh` bypasses them
 
 ## Supported Providers
 
@@ -31,27 +36,30 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 | **OpenCode Go** | API Key | 5h / Weekly / Monthly |
 | **Claude** | OAuth (auto-detected from Claude Code) | 5h / 7d |
 | **Codex** | OAuth (auto-detected from Codex) | 5h / 7d |
-| **Antigravity (Google AI Pro/Ultra)** | Official `agy` CLI login | 5h / Weekly |
-| **Volcano Engine (Coding Plan)** | API key probe or official `arkcli` | session / Weekly / Monthly |
-| **Z.ai GLM (Coding Plan)** | API Key | token/credit limits |
-| **Kimi (Coding Plan)** | API Key | 5h / Weekly |
-| **MiniMax M Plan** | Subscription Key | 5h / Weekly |
-| **MiniMax API** | API Key | balance (pay-as-you-go) |
-| **DeepSeek** | API Key | balance (pay-as-you-go) |
-| **Moonshot / Kimi API** | API Key | balance (pay-as-you-go) |
-| **OpenRouter** | API Key | credits (management key for purchased/used) |
-| **SiliconFlow** | API Key | balance (pay-as-you-go) |
+| **Gemini (Antigravity / Google AI Pro/Ultra)** | Official `agy` CLI login | 5h / Weekly |
+| **Volcano Engine (Coding Plan)** | Official `arkcli` login, explicit choice | Session / Weekly / Monthly |
+| **Alibaba Bailian (Coding Plan)** | Official `bl` console login, explicit choice | 5h / Weekly / Monthly |
+| **Z.ai GLM (Token Plan)** | API Key | token/credit limits |
+| **Kimi (Token Plan)** | API Key | 5h / Weekly |
+| **MiniMax (Token Plan)** | API Key | 5h / Weekly |
+| **MiniMax API (pay-as-you-go)** | API Key | balance |
+| **DeepSeek (pay-as-you-go)** | API Key | balance |
+| **Moonshot / Kimi API (pay-as-you-go)** | API Key | balance |
+| **OpenRouter (pay-as-you-go)** | API Key | credits (management key for purchased/used) |
+| **SiliconFlow (pay-as-you-go)** | API Key | balance |
 | **openai-compatible** | API Key | billing endpoints when available |
 
 Z.ai GLM, MiniMax, Moonshot, and SiliconFlow have separate **Global** and
 **China** variants (different base URLs). Existing providers are matched by
 query implementation + base URL, so an older `minimax` entry is recognized as
-MiniMax M Plan (China) instead of showing up as a second provider.
+`MiniMax · Token Plan (China)` instead of showing up as a second provider.
 
-All providers live in one catalog. Native-login providers (opencode, Claude
-Code, Codex, Antigravity CLI, Volcano Engine) and API-key plans (Z.ai, Kimi,
-MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) are listed together in
-`add` / `provider add`; the difference is only the credential source.
+All providers live in one catalog grouped by **Coding Plan / Token Plan / pay-as-you-go**.
+Local agents (OpenCode, Claude Code, Codex, Antigravity, DSH, MiniMax Code,
+ZCode, Kimi Code) and API-key providers (Z.ai, Kimi, MiniMax, DeepSeek,
+Moonshot, OpenRouter, SiliconFlow) are configured through the first-run scan,
+`provider`, or `add`. Volcano Engine and Alibaba Bailian are explicit Coding
+Plan choices and are never auto-detected.
 
 ### Antigravity (Google AI Pro/Ultra) quota
 
@@ -71,89 +79,49 @@ installed and signed in (`agy`); direct calls to Google's internal quota
 endpoints are intentionally not used — they violate Antigravity's terms and
 can put paid accounts at risk.
 
-### Volcano Engine quota
+### Volcano Engine (Coding Plan, explicit choice)
 
-Volcano (Ark) does not expose quota windows through plain API keys. `token-usage`
-therefore works in two modes:
-
-1. **arkcli mode (recommended)** — if the official [ark-cli](https://github.com/volcengine/ark-cli)
-   is installed and logged in (`npm i -g @volcengine/ark-cli && arkcli auth login`),
-   full 5h/weekly/monthly windows are fetched via `arkcli usage plan`. The CLI is
-   invoked with `ARKCLI_NO_UPDATE_NOTIFIER=1` and agent caller metadata, so no
-   silent updates or interactive prompts are triggered.
-2. **Probe mode** — otherwise the API key (auto-read from `~/.config/opencode/opencode.json`
-   or entered manually) is validated with a 1-token completion; usage shows `n/a`
-   with a hint to install arkcli.
-
-> Note: the ark-cli installer injects skills into local AI agents by default.
-> Set `ARKCLI_SKIP_POSTINSTALL=1` during installation to skip that.
-
-#### Multiple Volcano accounts
-
-`opencode.json` can hold one provider entry per Volcano account (e.g. one
-per phone number). `token-usage` reads them all and registers one account
-per entry, each pinned to its own key:
+Volcano Engine is not a coding agent, so it is excluded from the first-run
+scan and from the default `add` list. Choose it explicitly from the Coding
+Plan section of `tu provider`:
 
 ```bash
-token-usage add volcengine --use-local
-# Detected 2 Volcano accounts in opencode.json. Add all of them? [Y/n]
+npm i -g @volcengine/ark-cli
+arkcli auth login
+tu provider add volcengine
 ```
 
-Quota windows come from arkcli when the account's key matches a logged-in
-profile (matched by key suffix); otherwise the key is probed and windows
-show `n/a`. You can also bind an arkcli profile explicitly with `--profile`,
-or pick a single opencode.json entry with `--opencode-provider <id>`.
+Quota comes from `arkcli usage plan --product coding-plan --format json`,
+mapping `session` / `weekly` / `monthly` to the 5-hour / weekly / monthly
+columns. Coding Plan returns percentages only, so no used/total is shown.
+Without arkcli or a login the command prints install/sign-in guidance instead
+of probing an API key and pretending quota is available.
 
-Because arkcli keeps a **single login per HOME**, tracking two Volcano
-accounts with full windows at the same time needs one arkcli HOME each:
+### Alibaba Cloud Bailian (Coding Plan, explicit choice)
+
+Bailian is also an explicit Coding Plan and is not auto-detected. Quota comes
+from the official CLI's console login (the model API key alone cannot query
+it):
 
 ```bash
-mkdir -p ~/.config/token-usage/arkcli-homes/coding-plan{,-2}
-HOME=~/.config/token-usage/arkcli-homes/coding-plan   arkcli auth login volc-sso  # phone 1
-HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 arkcli auth login volc-sso  # phone 2
-
-token-usage add volcengine coding-plan \
-  --plan coding --use-local \
-  --opencode-provider Volcano-Engine-coding-plan \
-  --arkcli-home ~/.config/token-usage/arkcli-homes/coding-plan
+npm i -g bailian-cli
+bl auth login --console
+tu provider add bailian
 ```
 
-Each account then queries through its own login, independently.
+`bl usage coding-plan --output json` returns `per5Hour` / `perWeek` /
+`perBillMonth` used ratios and reset times.
 
-#### Log in once (AK/SK, recommended)
+### Other domestic Coding Plans
 
-volc-sso sessions are revoked server-side after a couple of days, forcing
-repeated interactive logins. Switch the subscription query to a **permanent
-AK/SK** (a Volcano IAM access key) instead: quota queries are then signed
-against the OpenTOP control plane directly and never expire.
-
-1. In the Volcano console (once per account), create an IAM sub-user with the
-   Ark read-only system policy (or a custom policy covering
-   `ListSubscribeTrade` and the coding-plan usage queries), and create an
-   API access key for it.
-2. Create a platform profile in that account's arkcli HOME (one command):
-
-   ```bash
-   HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 \
-     arkcli config init --profile platform_cn-beijing_default \
-     --access-key <AK> --secret-key <SK> --region cn-beijing
-   ```
-
-3. Bind the token-usage account to that profile explicitly (edit
-   `~/.config/token-usage/config.yaml`, add `profile: platform_cn-beijing_default`
-   under the volcengine account; without it the key-suffix auto-match still
-   picks the dead SSO profile).
-4. Verify:
-
-   ```bash
-   HOME=~/.config/token-usage/arkcli-homes/coding-plan-2 \
-     arkcli usage plan --profile platform_cn-beijing_default --format json
-   ```
-
-Note: an AK/SK is a long-lived credential — use a read-only sub-user, never
-the root account's own key. The old volc-sso login can stay in the HOME
-(its expiry no longer matters); `token-usage doctor` recognizes AK/SK
-profiles and skips their SSO check.
+- **Tencent Cloud Token Plan**: official `DescribeTokenPlan` control-plane API,
+  but requires AK/SK and a TeamId; planned for a later batch.
+- **Tencent Cloud Coding Plan**: no official public quota API found; community
+  HUDs use non-public endpoints, so it is not a stable dependency.
+- **Baidu Qianfan / JD Cloud Coding Plan**: console-only, no official public
+  quota API; not integrated through private endpoints.
+- **Z.ai GLM / Kimi / MiniMax / OpenCode Go**: already supported through their
+  existing direct APIs.
 
 ## Installation
 
@@ -202,8 +170,18 @@ token-usage
 # Or use the alias
 tu
 
-# First time? Add an account interactively
+# First launch scans local Coding Agents and offers a multi-select import
+# Re-run it later with:
+tu import
+
+# Add a manually entered API key only (no local scan)
 tu add
+
+# Create a provider and scan only that provider's local sources
+tu provider
+
+# Rename an imported account
+tu rename opencode/local work
 ```
 
 ## Usage
@@ -215,9 +193,10 @@ tu add
 create the provider and its first account in one step. Use `provider add`
 only when you want to define a provider without an account yet.
 
-Provider menus list locally configured providers first (alphabetical by display
-name), then available built-in providers alphabetically. Typing a keyword
-filters the list case-insensitively; an empty line restores it.
+Menus group providers by billing model: **Token Plan** subscriptions first,
+then **pay-as-you-go** balances. Each group is sorted alphabetically and
+configured providers are marked “configured”. Typing a keyword filters the
+list case-insensitively; an empty line restores it.
 
 ```bash
 # Interactive: choose an existing provider or a built-in provider
@@ -298,8 +277,15 @@ token-usage -n opencode/work
 token-usage --json
 ```
 
-The human-readable table renders **remaining** percentages. A full bar means
-plenty of quota left; an empty red bar means exhausted.
+The human-readable table groups rows by **Token Plan / pay-as-you-go** and
+sorts providers by name inside each group. Vendor names are shown in full
+(Kimi, MiniMax, ...), never as abbreviation codes. Token Plan rows show
+5h / weekly / monthly remaining; pay-as-you-go rows show **provider /
+account / balance** directly instead of three n/a columns. Account names are
+masked with the first and last characters visible and the middle hidden
+(generic labels such as main, local, and coding-plan stay intact). Pay-as-you-go
+accounts are counted separately, not as “unknown”. A full bar means plenty of
+quota left; an empty red bar means exhausted.
 
 ### Diagnostics
 
@@ -424,7 +410,7 @@ providers:
         plan: coding          # coding | agent
 custom:
   minimax:
-    query_type: minimax       # zai-glm | kimi | minimax (M Plan) | deepseek | openai-compatible
+    query_type: minimax       # zai-glm | kimi | minimax (Token Plan) | deepseek | openai-compatible
     base_url: https://api.minimaxi.com
     display_name: MiniMax
     enabled: true

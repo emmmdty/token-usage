@@ -1,0 +1,52 @@
+package provider
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type cachedUsage struct {
+	CachedAt time.Time `json:"cached_at"`
+	Usage    *Usage    `json:"usage"`
+}
+
+var forceRefresh bool
+
+// SetForceRefresh bypasses short-lived CLI caches for one process.
+func SetForceRefresh(v bool) { forceRefresh = v }
+
+// cachedQuery keeps slow official-CLI calls (agy, arkcli, bl) from running
+// on every refresh. Credential pointers are still re-read by the calling
+// provider before this cache is consulted; local HTTP providers are not
+// cached so key rotation stays visible.
+func cachedQuery(key string, ttl time.Duration, fetch func() (*Usage, error)) (*Usage, error) {
+	if forceRefresh || os.Getenv("TOKEN_USAGE_REFRESH") != "" {
+		return fetch()
+	}
+	path := usageCachePath(key)
+	if data, err := os.ReadFile(path); err == nil {
+		var cached cachedUsage
+		if json.Unmarshal(data, &cached) == nil && cached.Usage != nil && time.Since(cached.CachedAt) < ttl {
+			return cached.Usage, nil
+		}
+	}
+	usage, err := fetch()
+	if err != nil {
+		return nil, err
+	}
+	if data, err := json.Marshal(cachedUsage{CachedAt: time.Now(), Usage: usage}); err == nil {
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		_ = os.WriteFile(path, data, 0o600)
+	}
+	return usage, nil
+}
+
+func usageCachePath(key string) string {
+	home, _ := os.UserHomeDir()
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(home, ".config", "token-usage", "cache", fmt.Sprintf("%x.json", sum[:12]))
+}

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -160,6 +161,17 @@ func TestClaudeProvider_IsAvailable(t *testing.T) {
 	provider = NewClaudeProviderWithEndpoint(credsPath, "")
 	if !provider.IsAvailable() {
 		t.Error("expected IsAvailable to return true when credentials exist")
+	}
+}
+
+func TestCodexAccountEmailFromIDToken(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"emmmtjk@example.com"}`))
+	token := "header." + payload + ".signature"
+	if got := codexAccountEmail(token); got != "emmmtjk@example.com" {
+		t.Errorf("codexAccountEmail = %q", got)
+	}
+	if got := codexAccountEmail("not-a-jwt"); got != "" {
+		t.Errorf("invalid token = %q, want empty", got)
 	}
 }
 

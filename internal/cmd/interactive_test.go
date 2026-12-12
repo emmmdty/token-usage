@@ -70,6 +70,28 @@ func TestPromptSelectSearch(t *testing.T) {
 	}
 }
 
+func TestPromptSelectEmptyLineResetsSearch(t *testing.T) {
+	reader := bufio.NewReader(strings.NewReader("DEEP\n\n1\n"))
+	idx, err := promptSelect(reader, "Pick:", []string{"Claude", "DeepSeek", "MiniMax"})
+	if err != nil {
+		t.Fatalf("promptSelect: %v", err)
+	}
+	if idx != 0 {
+		t.Errorf("index = %d, want 0 (Claude after reset)", idx)
+	}
+}
+
+func TestPromptSelectInvalidNumberDoesNotFilter(t *testing.T) {
+	reader := bufio.NewReader(strings.NewReader("99\n2\n"))
+	idx, err := promptSelect(reader, "Pick:", []string{"Claude", "DeepSeek", "MiniMax"})
+	if err != nil {
+		t.Fatalf("promptSelect: %v", err)
+	}
+	if idx != 1 {
+		t.Errorf("index = %d, want 1 (second option)", idx)
+	}
+}
+
 func TestPromptInputDefault(t *testing.T) {
 	for _, c := range []struct {
 		input string

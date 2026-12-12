@@ -26,6 +26,9 @@ const (
 	SourceManual = "manual"
 	SourceLocal  = "local"
 	SourceArkcli = "arkcli"
+	// SourceCLI marks an account whose credential is the login state of an
+	// official CLI (e.g. Bailian's `bl` console login). No key is stored.
+	SourceCLI = "cli"
 )
 
 type Config struct {
@@ -39,6 +42,16 @@ type Config struct {
 	} `yaml:"color_thresholds"`
 	MaxConcurrentRequests int   `yaml:"max_concurrent_requests"`
 	UseMasterPassword     *bool `yaml:"use_master_password,omitempty"`
+	// FirstScanDone records that the first-run Coding Agent scan has run,
+	// whether the user imported anything or skipped it.
+	FirstScanDone bool `yaml:"first_scan_done,omitempty"`
+	// FirstScanPending is true only in a freshly created config. It lets a
+	// later interactive run pick up the first-run scan even if an earlier
+	// --json command created the file. Old configs omit it (false).
+	FirstScanPending bool `yaml:"first_scan_pending,omitempty"`
+	// ScanWindows optionally includes Windows-side configs when running
+	// inside WSL. Nil means the user has not been asked yet.
+	ScanWindows *bool `yaml:"scan_windows,omitempty"`
 }
 
 // PresetProvider is a built-in provider (opencode, claude, codex,
@@ -79,7 +92,17 @@ type Account struct {
 	// ArkcliHome points at an alternate arkcli HOME directory holding a
 	// separate login (volcengine multi-account: arkcli keeps a single
 	// identity per HOME).
-	ArkcliHome   string    `yaml:"arkcli_home,omitempty"`
+	ArkcliHome string `yaml:"arkcli_home,omitempty"`
+	// LocalTool identifies the local Coding Agent a source=local account
+	// reads its credential from (opencode, dsh, mcode, zcode, kimi-code).
+	// Empty keeps the legacy provider-specific behaviour.
+	LocalTool string `yaml:"local_tool,omitempty"`
+	// LocalRef is the tool-specific pointer inside LocalTool: an auth.json
+	// entry, an OpenCode credential id, a DSH ref/record, a profile, etc.
+	LocalRef string `yaml:"local_ref,omitempty"`
+	// LocalHome is the HOME used to resolve a local source found on another
+	// platform (e.g. a Windows profile scanned from WSL). Empty = current.
+	LocalHome    string    `yaml:"local_home,omitempty"`
 	CreatedAt    time.Time `yaml:"created_at"`
 	LastVerified time.Time `yaml:"last_verified,omitempty"`
 }
@@ -183,6 +206,7 @@ func getDefaultConfig() *Config {
 		Providers:             make(map[string]PresetProvider),
 		Custom:                make(map[string]CustomProvider),
 		MaxConcurrentRequests: 5,
+		FirstScanPending:      true,
 	}
 	cfg.ColorThresholds.Warning = 50
 	cfg.ColorThresholds.Danger = 80
@@ -208,9 +232,18 @@ func getDefaultConfig() *Config {
 		Enabled:  true,
 		Accounts: map[string]Account{},
 	}
+	// Cloud coding plans are opt-in: they are not coding agents, are never
+	// auto-detected, and only appear when the user enables them from the
+	// provider catalog. Volcano Engine keeps no local account by default.
 	cfg.Providers["volcengine"] = PresetProvider{
 		Enabled:  false,
-		Accounts: map[string]Account{"coding-plan": {Source: SourceLocal, Plan: "coding"}},
+		Accounts: map[string]Account{},
+	}
+	// Bailian's Coding Plan quota comes from the official `bl` CLI login,
+	// so it also ships disabled and account-less.
+	cfg.Providers["bailian"] = PresetProvider{
+		Enabled:  false,
+		Accounts: map[string]Account{},
 	}
 	return cfg
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
+	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/emmmdty/token-usage/internal/tui"
 	"github.com/emmmdty/token-usage/internal/version"
 	"github.com/muesli/termenv"
@@ -27,11 +28,12 @@ import (
 )
 
 var (
-	jsonOutput bool
-	account    string
-	outputFile string
-	noColor    bool
-	langFlag   string
+	jsonOutput   bool
+	account      string
+	outputFile   string
+	noColor      bool
+	langFlag     string
+	refreshCache bool
 )
 
 var rootCmd = &cobra.Command{
@@ -40,12 +42,13 @@ var rootCmd = &cobra.Command{
 	Short:   "Multi-provider AI coding tool usage monitor",
 	Long: `Token Usage — monitor quota usage across AI coding providers.
 
-Supported providers: OpenCode Go, Claude, Codex, Antigravity (Google AI Pro),
-Volcano Engine (Coding/Agent Plan), and user-defined custom providers
-(Z.ai GLM, Kimi, MiniMax M Plan, DeepSeek, openai-compatible).`,
+Providers are grouped by billing model: Token Plan subscriptions first,
+then pay-as-you-go balances. Vendor names stay complete (Kimi, MiniMax,
+Moonshot, DeepSeek, ...), and each section is sorted alphabetically.`,
 	Version: version.Version,
 	Args:    cobra.MaximumNArgs(1),
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		provider.SetForceRefresh(refreshCache)
 		if noColor || os.Getenv("NO_COLOR") != "" {
 			lipgloss.SetColorProfile(termenv.Ascii)
 			tui.DisableColor()
@@ -67,9 +70,36 @@ Volcano Engine (Coding/Agent Plan), and user-defined custom providers
 }
 
 func Execute() error {
-	// Resolve language before cobra runs (needed for --help which skips PersistentPreRun)
+	// Resolve language before cobra runs (needed for --help which skips
+	// PersistentPreRun). Cobra has not parsed flags yet, so scan the raw
+	// arguments for --lang first; otherwise the per-run override is lost
+	// and the config/system language always wins.
+	if langFlag == "" {
+		langFlag = preScanLangFlag(os.Args[1:])
+	}
 	resolveLanguage()
 	return rootCmd.Execute()
+}
+
+// preScanLangFlag finds --lang/--lang=value before cobra parses flags.
+// Arguments after "--" are positional and are ignored.
+func preScanLangFlag(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "--lang" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if strings.HasPrefix(arg, "--lang=") {
+			return strings.TrimPrefix(arg, "--lang=")
+		}
+	}
+	return ""
 }
 
 func writeOutput(content string) error {
@@ -385,6 +415,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&account, "account", "n", "", "account or provider/account to query")
 	rootCmd.PersistentFlags().StringVarP(&outputFile, "output", "o", "", "output to file")
 	rootCmd.PersistentFlags().BoolVar(&noColor, "no-color", false, "disable color output")
+	rootCmd.PersistentFlags().BoolVar(&refreshCache, "refresh", false, "bypass short-lived quota caches")
 	rootCmd.PersistentFlags().StringVar(&langFlag, "lang", "", "set display language (en|zh) for this run")
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(updateCmd)

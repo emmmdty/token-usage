@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/models"
+	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/emmmdty/token-usage/internal/tui"
 	"golang.org/x/term"
 )
@@ -18,7 +21,10 @@ type accountResult struct {
 	Provider        string        `json:"provider"`
 	ProviderCode    string        `json:"provider_code,omitempty"`
 	ProviderDisplay string        `json:"provider_display,omitempty"`
+	ProviderShort   string        `json:"provider_short,omitempty"`
+	Mode            string        `json:"mode,omitempty"`
 	Account         string        `json:"account"`
+	AccountDisplay  string        `json:"account_display,omitempty"`
 	Name            string        `json:"name"`
 	PlanType        string        `json:"plan_type,omitempty"`
 	Usage           *models.Usage `json:"quota,omitempty"`
@@ -62,11 +68,18 @@ func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, js
 
 	out := make([]accountResult, 0, len(results))
 	for _, r := range results {
+		mode := string(r.Target.Mode)
+		if mode == string(providerModeOther) && r.Usage != nil && r.Usage.PlanType == "pay-as-you-go" {
+			mode = string(providerModePayG)
+		}
 		ar := accountResult{
 			Provider:        r.Target.ProviderID,
 			ProviderCode:    r.Target.ProviderCode,
 			ProviderDisplay: r.Target.Display,
+			ProviderShort:   r.Target.ShortDisplay,
+			Mode:            mode,
 			Account:         r.Target.Account,
+			AccountDisplay:  accountDisplay(r.Target.Account, usageAccount(r.Usage)),
 			Name:            r.Target.Name,
 		}
 		if r.Err != nil {
@@ -79,6 +92,14 @@ func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, js
 	}
 
 	sort.Slice(out, func(i, j int) bool {
+		mi, mj := providerMode(out[i].Mode), providerMode(out[j].Mode)
+		if mi.rank() != mj.rank() {
+			return mi.rank() < mj.rank()
+		}
+		an, bn := strings.ToLower(providerSortKey(cfg, out[i].Provider)), strings.ToLower(providerSortKey(cfg, out[j].Provider))
+		if an != bn {
+			return an < bn
+		}
 		if out[i].Provider != out[j].Provider {
 			return out[i].Provider < out[j].Provider
 		}
@@ -92,11 +113,22 @@ func runQuotaOverview(accountFilter string, jsonOut bool, outPath string) error 
 	if err != nil {
 		return err
 	}
+	firstRun := !configExistedAtStartup
 	cfg, err := config.LoadOrCreateConfig(configPath)
 	if err != nil {
 		return err
 	}
 	configureAuthFromConfig(cfg)
+
+	// First-run discovery: scan local Coding Agents once, then let the user
+	// import all/some/none. JSON, piped stdin and --output runs never block
+	// on a prompt.
+	if !cfg.FirstScanDone && !jsonOut && outPath == "" && term.IsTerminal(int(os.Stdin.Fd())) &&
+		(firstRun || cfg.FirstScanPending || len(cfg.AllAccounts()) == 0) {
+		if err := runLocalImport(cfg, configPath, bufio.NewReader(os.Stdin), localImportOpts{FirstRun: true}); err != nil {
+			return err
+		}
+	}
 
 	// Accept "provider/account", a bare provider name, or a bare account
 	// name as filters.
@@ -126,6 +158,20 @@ func splitQuotaFilter(cfg *config.Config, arg string) (string, string) {
 		return arg, ""
 	}
 	return "", arg
+}
+
+func usageAccount(usage *provider.Usage) string {
+	if usage == nil {
+		return ""
+	}
+	return usage.Account
+}
+
+func accountDisplay(account, identity string) string {
+	if identity != "" {
+		account = identity
+	}
+	return display.MaskAccount(account)
 }
 
 func printJSON(data interface{}) error {
@@ -167,7 +213,10 @@ func toTuiResults(results []accountResult) []tui.AccountResult {
 			Name:            r.Name,
 			ProviderCode:    r.ProviderCode,
 			ProviderDisplay: r.ProviderDisplay,
-			AccountLabel:    r.Account,
+			ProviderShort:   r.ProviderShort,
+			Mode:            r.Mode,
+			AccountDisplay:  r.AccountDisplay,
+			AccountLabel:    display.MaskAccount(r.Account),
 			Usage:           r.Usage,
 			Error:           r.Error,
 			Note:            note,

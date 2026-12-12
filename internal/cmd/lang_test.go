@@ -10,6 +10,25 @@ import (
 	"github.com/emmmdty/token-usage/internal/i18n"
 )
 
+func TestPreScanLangFlag(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--lang", "zh", "provider", "list"}, "zh"},
+		{[]string{"provider", "list", "--lang=zh"}, "zh"},
+		{[]string{"--lang=en", "--help"}, "en"},
+		{[]string{"--", "--lang", "zh"}, ""},
+		{[]string{"provider", "list"}, ""},
+		{[]string{"--lang"}, ""},
+	}
+	for _, tc := range cases {
+		if got := preScanLangFlag(tc.args); got != tc.want {
+			t.Errorf("preScanLangFlag(%v) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestLangCmd_NoArgs(t *testing.T) {
 	t.Setenv("LANG", "en_US.UTF-8")
 	i18n.SetLanguage("en")

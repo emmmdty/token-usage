@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/models"
 	"github.com/emmmdty/token-usage/internal/provider"
 )
@@ -116,6 +117,106 @@ func TestFormatQuotaOverviewCJK(t *testing.T) {
 	}
 }
 
+func TestFormatQuotaOverviewGroupsByMode(t *testing.T) {
+	q := &models.Usage{
+		Rolling: models.QuotaWindow{Status: "ok", Percent: 10},
+		Weekly:  models.QuotaWindow{Status: "ok", Percent: 20},
+		Monthly: models.QuotaWindow{Status: "none"},
+	}
+	results := []AccountResult{
+		{Name: "DeepSeek", ProviderShort: "DeepSeek", Mode: "payg", AccountLabel: "main", Usage: q},
+		{Name: "Kimi", ProviderShort: "Kimi", Mode: "token-plan", AccountLabel: "main", Usage: q},
+	}
+	output := FormatQuotaOverview(results, DefaultQuotaStyle())
+	tokenHeading := i18n.T("provider.mode.token_plan.heading")
+	paygHeading := i18n.T("provider.mode.payg.heading")
+	tokenIdx := strings.Index(output, tokenHeading)
+	paygIdx := strings.Index(output, paygHeading)
+	if tokenIdx < 0 || paygIdx < 0 {
+		t.Fatalf("mode headings missing from output:\n%s", output)
+	}
+	if tokenIdx > paygIdx {
+		t.Errorf("Token Plan section must come before pay-as-you-go:\n%s", output)
+	}
+	if !strings.Contains(output, "Kimi") || !strings.Contains(output, "DeepSeek") {
+		t.Errorf("full vendor names missing:\n%s", output)
+	}
+	if strings.Contains(output, "KCP") || strings.Contains(output, "MMP") {
+		t.Errorf("vendor names should not be abbreviated:\n%s", output)
+	}
+	if !strings.Contains(output, i18n.T("tui.header.provider")) {
+		t.Errorf("provider column header missing:\n%s", output)
+	}
+}
+
+func TestFormatQuotaOverviewNoModeKeepsFlatTable(t *testing.T) {
+	results := []AccountResult{
+		{Name: "work", Usage: &models.Usage{
+			Rolling: models.QuotaWindow{Status: "ok", Percent: 35},
+			Weekly:  models.QuotaWindow{Status: "ok", Percent: 12},
+			Monthly: models.QuotaWindow{Status: "ok", Percent: 8},
+		}},
+	}
+	output := FormatQuotaOverview(results, DefaultQuotaStyle())
+	if strings.Contains(output, i18n.T("provider.mode.token_plan.heading")) {
+		t.Errorf("flat table should not invent a mode section:\n%s", output)
+	}
+}
+
+func TestFormatQuotaOverviewPaygShowsBalanceOnly(t *testing.T) {
+	SetTerminalWidth(120)
+	defer SetTerminalWidth(80)
+
+	q := &models.Usage{
+		Rolling: models.QuotaWindow{Status: "ok", Percent: 20, ResetsAt: time.Now().Add(2 * time.Hour)},
+		Weekly:  models.QuotaWindow{Status: "ok", Percent: 10, ResetsAt: time.Now().Add(48 * time.Hour)},
+		Monthly: models.QuotaWindow{Status: "none"},
+	}
+	results := []AccountResult{
+		{Name: "Kimi", ProviderShort: "Kimi", Mode: "token-plan", AccountDisplay: "main", Usage: q},
+		{Name: "DeepSeek", ProviderShort: "DeepSeek", Mode: "payg", AccountDisplay: "main", Usage: &models.Usage{}, Note: "余额：¥86.40"},
+	}
+	output := FormatQuotaOverview(results, DefaultQuotaStyle())
+	if !strings.Contains(output, i18n.T("tui.header.balance")) {
+		t.Errorf("pay-as-you-go header missing:\n%s", output)
+	}
+	if !strings.Contains(output, "¥86.40") {
+		t.Errorf("balance missing:\n%s", output)
+	}
+	if strings.Contains(output, "n/a") {
+		t.Errorf("pay-as-you-go should not render n/a quota cells:\n%s", output)
+	}
+	if strings.Contains(output, i18n.T("tui.summary.unknown")) {
+		t.Errorf("pay-as-you-go must not be counted as unknown:\n%s", output)
+	}
+	if !strings.Contains(output, i18n.T("tui.summary.payg", 1)) {
+		t.Errorf("pay-as-you-go summary missing:\n%s", output)
+	}
+	if strings.Contains(output, "Best available") || strings.Contains(output, "Next reset") {
+		t.Errorf("best/next-reset lines should be gone:\n%s", output)
+	}
+}
+
+func TestComputeSummaryCountsPaygSeparately(t *testing.T) {
+	results := []AccountResult{
+		{Name: "Kimi", Mode: "token-plan", Usage: &models.Usage{
+			Rolling: models.QuotaWindow{Status: "ok", Percent: 20},
+		}},
+		{Name: "DeepSeek", Mode: "payg", Usage: &models.Usage{}},
+		{Name: "Broken", Mode: "payg", Error: "timeout"},
+	}
+	summary := computeSummary(results, DefaultQuotaStyle())
+	if !strings.Contains(summary, i18n.T("tui.summary.payg", 1)) {
+		t.Errorf("summary = %q, want one pay-as-you-go account", summary)
+	}
+	if strings.Contains(summary, i18n.T("tui.summary.unknown")) {
+		t.Errorf("summary = %q, pay-as-you-go must not be unknown", summary)
+	}
+	if !strings.Contains(summary, i18n.T("tui.summary.error", 1)) {
+		t.Errorf("summary = %q, want one error", summary)
+	}
+}
+
 func TestFormatResetTime(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -192,26 +293,6 @@ func TestComputeSummary(t *testing.T) {
 	}
 	if !strings.Contains(summary, "1 error") {
 		t.Errorf("expected '1 error' in summary, got: %s", summary)
-	}
-}
-
-func TestFindBestAccount(t *testing.T) {
-	results := []AccountResult{
-		{Name: "heavy", Usage: &models.Usage{
-			Rolling: models.QuotaWindow{Status: "ok", Percent: 80},
-			Weekly:  models.QuotaWindow{Status: "ok", Percent: 70},
-			Monthly: models.QuotaWindow{Status: "ok", Percent: 60},
-		}},
-		{Name: "light", Usage: &models.Usage{
-			Rolling: models.QuotaWindow{Status: "ok", Percent: 10},
-			Weekly:  models.QuotaWindow{Status: "ok", Percent: 5},
-			Monthly: models.QuotaWindow{Status: "ok", Percent: 2},
-		}},
-		{Name: "errored", Error: "fail"},
-	}
-	best := findBestAccount(results)
-	if best != "light" {
-		t.Errorf("expected 'light' as best account, got: %q", best)
 	}
 }
 
@@ -447,9 +528,8 @@ func TestExhaustedAndNoneWindowsRender(t *testing.T) {
 }
 
 // Exhausted windows count as 100%: the summary must classify the account as
-// critical, and findBestAccount must not recommend an exhausted account over
-// a healthy one. "none" windows are ignored entirely (not unknowns).
-func TestExhaustedAccountIsCriticalAndNotBest(t *testing.T) {
+// critical. "none" windows are ignored entirely (not unknowns).
+func TestExhaustedAccountIsCritical(t *testing.T) {
 	exhausted := &models.Usage{
 		Rolling: models.QuotaWindow{Status: "ok", Percent: 10},
 		Weekly:  models.QuotaWindow{Status: "ok", Percent: 5},
@@ -467,21 +547,12 @@ func TestExhaustedAccountIsCriticalAndNotBest(t *testing.T) {
 			Monthly: models.QuotaWindow{Status: provider.StatusNone},
 		}},
 	}
-	if best := findBestAccount(results); best != "light" {
-		t.Errorf("findBestAccount = %q, want 'light'", best)
-	}
-
 	summary := computeSummary(results, DefaultQuotaStyle())
 	if !strings.Contains(summary, "1 critical") {
 		t.Errorf("summary = %q, want 1 critical", summary)
 	}
 	if strings.Contains(summary, "unknown") {
 		t.Errorf("summary = %q, want no unknown (none windows are not unknowns)", summary)
-	}
-
-	// With nothing usable left, no account is recommended at all.
-	if best := findBestAccount(results[:1]); best != "" {
-		t.Errorf("findBestAccount(all exhausted) = %q, want empty", best)
 	}
 }
 

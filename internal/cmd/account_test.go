@@ -83,7 +83,7 @@ func TestDisplayName(t *testing.T) {
 		{"opencode", "", "OpenCode Go"},
 		{"claude", "", "Claude"},
 		{"codex", "", "Codex"},
-		{"antigravity", "", "Gemini"},
+		{"antigravity", "", "Gemini (Antigravity)"},
 		{"volcengine", "coding", "Volcano Engine (Coding Plan)"},
 		{"volcengine", "agent", "Volcano Engine (Agent Plan)"},
 		{"volcengine", "", "Volcano Engine (Coding Plan)"},
@@ -98,6 +98,21 @@ func TestDisplayName(t *testing.T) {
 	}
 	if got := displayName("minimax", "", &config.CustomProvider{QueryType: "minimax"}); got != "MiniMax" {
 		t.Errorf("minimax default display name = %q, want MiniMax", got)
+	}
+}
+
+func TestResolveProviderAccountAcceptsMaskedName(t *testing.T) {
+	cfg := config.DefaultTestConfig()
+	cfg.Custom["kimi"] = config.CustomProvider{
+		QueryType: "kimi",
+		BaseURL:   "https://api.kimi.com",
+		Accounts: map[string]config.Account{
+			"13868182487": {Source: config.SourceManual},
+		},
+	}
+	p, a, err := resolveProviderAccount(cfg, []string{"kimi", "138****2487"})
+	if err != nil || p != "kimi" || a != "13868182487" {
+		t.Errorf("masked resolution = (%q, %q, %v), want kimi/13868182487", p, a, err)
 	}
 }
 

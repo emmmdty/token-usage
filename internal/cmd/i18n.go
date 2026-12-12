@@ -11,12 +11,22 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// configExistedAtStartup records whether the config file was present before
+// resolveLanguage called LoadOrCreateConfig (which creates a default file).
+// The first-run scan needs this distinction: stat-ing inside a command would
+// always see the file that language resolution just created.
+var configExistedAtStartup bool
+
 // resolveLanguage detects and applies the language setting, then refreshes
 // all command descriptions and the help template. Runs before cobra.Execute
 // so it works even for --help (which skips PersistentPreRun).
 func resolveLanguage() {
 	configLang := ""
+	configExistedAtStartup = false
 	if cfgPath, err := getConfigPath(); err == nil {
+		if _, err := os.Stat(cfgPath); err == nil {
+			configExistedAtStartup = true
+		}
 		if cfg, err := config.LoadOrCreateConfig(cfgPath); err == nil {
 			configLang = cfg.Language
 		}

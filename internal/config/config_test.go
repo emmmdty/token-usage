@@ -410,7 +410,7 @@ func TestAllAccountsOrder(t *testing.T) {
 	for _, pa := range got {
 		ids = append(ids, pa.ProviderID+"/"+pa.Account)
 	}
-	want := []string{"claude/local", "codex/local", "opencode/a", "opencode/b", "opencode/local", "volcengine/agent-plan", "volcengine/coding-plan", "z-provider/m"}
+	want := []string{"claude/local", "codex/local", "opencode/a", "opencode/b", "opencode/local", "volcengine/agent-plan", "z-provider/m"}
 	if len(ids) != len(want) {
 		t.Fatalf("expected %d accounts, got %d: %v", len(want), len(ids), ids)
 	}

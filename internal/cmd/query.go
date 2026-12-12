@@ -14,7 +14,9 @@ import (
 
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
+	"github.com/emmmdty/token-usage/internal/localtools"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/mattn/go-runewidth"
 )
@@ -25,17 +27,22 @@ import (
 type queryTarget struct {
 	ProviderID   string
 	Account      string
-	Display      string // display name, e.g. "Volcano Engine (Coding Plan)"
-	ProviderCode string // short column code, e.g. "VE-C"
+	Display      string // qualified display name, e.g. "Kimi · Token Plan"
+	ShortDisplay string // table name, e.g. "Kimi" or "MiniMax (China)"
+	ProviderCode string // fallback column code for very long custom names
 	AccountLabel string // plain account name for the account column
 	Plan         string // volcengine: coding | agent
-	Name         string // row name: display, plus " · account" when ambiguous
+	Mode         providerMode
+	Name         string // row name: short display, plus " · account" when ambiguous
 	query        func() (*provider.Usage, error)
 }
 
 // displayName maps a provider id + plan to its human-readable name.
 func displayName(providerID, plan string, custom *config.CustomProvider) string {
 	if custom != nil {
+		if t, ok := findTemplate(custom.QueryType, custom.BaseURL); ok && !customNameIsCustom(custom.DisplayName) {
+			return t.DisplayName()
+		}
 		if custom.DisplayName != "" {
 			return custom.DisplayName
 		}
@@ -44,22 +51,41 @@ func displayName(providerID, plan string, custom *config.CustomProvider) string 
 		}
 		return providerID
 	}
+	return presetDisplayName(providerID, plan)
+}
+
+func presetDisplayName(providerID, plan string) string {
 	switch providerID {
 	case "opencode":
-		return "OpenCode Go"
+		return i18n.T("provider.preset.opencode")
 	case "claude":
-		return "Claude"
+		return i18n.T("provider.preset.claude")
 	case "codex":
-		return "Codex"
+		return i18n.T("provider.preset.codex")
 	case "antigravity":
-		return "Gemini"
+		return i18n.T("provider.preset.antigravity")
 	case "volcengine":
 		if plan == provider.PlanAgent {
-			return "Volcano Engine (Agent Plan)"
+			return i18n.T("provider.preset.volcengine_agent")
 		}
-		return "Volcano Engine (Coding Plan)"
+		return i18n.T("provider.preset.volcengine_coding")
+	case "bailian":
+		return i18n.T("provider.preset.bailian_coding")
 	}
 	return providerID
+}
+
+func presetShortName(providerID, plan string) string {
+	if providerID == "antigravity" {
+		return i18n.T("provider.preset.antigravity_short")
+	}
+	if providerID == "volcengine" {
+		if plan == provider.PlanAgent {
+			return i18n.T("provider.preset.volcengine_short_agent")
+		}
+		return i18n.T("provider.preset.volcengine_short_coding")
+	}
+	return presetDisplayName(providerID, plan)
 }
 
 // defaultCustomDisplayName maps known query implementations to a friendly
@@ -71,10 +97,16 @@ func defaultCustomDisplayName(queryType string) string {
 		return "Z.ai GLM"
 	case "kimi":
 		return "Kimi"
-	case "minimax":
+	case "minimax", "minimax-balance":
 		return "MiniMax"
-	case "deepseek":
-		return "DeepSeek"
+	case "deepseek", "deepseek-dsh":
+		return "DeepSeek (DSH account)"
+	case "moonshot":
+		return "Moonshot"
+	case "siliconflow":
+		return "SiliconFlow"
+	case "openrouter":
+		return "OpenRouter"
 	}
 	return ""
 }
@@ -109,6 +141,8 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 	if !ok {
 		return nil, fmt.Errorf("%s", i18n.T("error.query.provider_no_local", providerID))
 	}
+	acc := preset.Accounts[account]
+
 	// Antigravity has no credential file to read: its quota is served by
 	// the official CLI, which owns the OAuth login.
 	if providerID == "antigravity" {
@@ -118,11 +152,62 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 		p := provider.NewAntigravityProvider()
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	}
+
+	// Bailian Coding Plan quota is the official `bl` CLI's own login state.
+	if providerID == "bailian" {
+		if !provider.BailianAvailable() {
+			return nil, errors.New(i18n.T("provider.bailian.cli_required"))
+		}
+		p := provider.NewBailianProvider()
+		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+	}
+
+	// New local-tool accounts resolve their pointer on every query, so a
+	// rotated key or a switched login is picked up without a restart.
+	if acc.LocalTool != "" {
+		secret, kind, err := localtools.Resolve(acc)
+		if err != nil {
+			return nil, err
+		}
+		switch providerID {
+		case "opencode":
+			p := provider.NewOpenCodeProviderWithEndpoint(secret, preset.Endpoint)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+		case "claude":
+			if kind != localtools.KindOAuth {
+				return nil, errors.New(i18n.T("error.query.local_not_oauth", providerID))
+			}
+			p := provider.NewClaudeProviderWithToken(secret, preset.Endpoint)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+		case "codex":
+			if kind != localtools.KindOAuth {
+				return nil, errors.New(i18n.T("error.query.local_not_oauth", providerID))
+			}
+			p := provider.NewCodexProviderWithToken(secret, preset.Endpoint)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+		}
+		return nil, fmt.Errorf("%s", i18n.T("error.query.provider_no_local", providerID))
+	}
+
+	// Volcano Engine is an explicit Coding Plan now: query the official
+	// arkcli login, never a local opencode.json key.
+	if providerID == "volcengine" {
+		plan := acc.Plan
+		if plan == "" {
+			plan = provider.PlanCoding
+		}
+		if !arkcliAvailable() {
+			return nil, errors.New(i18n.T("provider.volcengine.arkcli_required"))
+		}
+		p := provider.NewVolcengineProvider("", plan, acc.Profile, acc.ArkcliHome)
+		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+	}
+
 	credPath := preset.CredentialPath(providerID, home)
 	if credPath == "" {
 		return nil, fmt.Errorf("%s", i18n.T("error.query.no_cred_path", providerID))
 	}
-	if _, err := os.Stat(credPath); err != nil && !(providerID == "volcengine" && preset.Accounts[account].Profile != "") {
+	if _, err := os.Stat(credPath); err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("error.query.local_not_found", credPath))
 	}
 
@@ -134,7 +219,6 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 		p := provider.NewCodexProviderWithEndpoint(credPath, preset.Endpoint)
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	case "opencode":
-		acc := preset.Accounts[account]
 		authID := acc.OpencodeAuth
 		if authID == "" {
 			authID = "opencode-go"
@@ -144,26 +228,6 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 			return nil, err
 		}
 		p := provider.NewOpenCodeProviderWithEndpoint(key, preset.Endpoint)
-		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
-	case "volcengine":
-		acc := preset.Accounts[account]
-		plan := acc.Plan
-		if plan == "" {
-			plan = provider.PlanCoding
-		}
-		// The opencode.json key powers the probe fallback; a profile-backed
-		// account works without it as long as arkcli carries the login.
-		apiKey, keyErr := volcengineKeyForEntry(credPath, acc.OpencodeProvider)
-		if keyErr != nil && acc.Profile == "" {
-			return nil, keyErr
-		}
-		// A profile is only useful when arkcli is installed. Without a
-		// key or the CLI there is nothing to query, so skip the account
-		// instead of rendering a permanent error row.
-		if apiKey == "" && !arkcliAvailable() {
-			return nil, errors.New(i18n.T("provider.volcengine.no_key_no_arkcli"))
-		}
-		p := provider.NewVolcengineProvider(apiKey, plan, acc.Profile, acc.ArkcliHome)
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	}
 	return nil, fmt.Errorf("%s", i18n.T("error.query.provider_no_local", providerID))
@@ -235,27 +299,61 @@ func volcengineKeyForEntry(path, ref string) (string, error) {
 
 // resolveCustomKey returns the query closure for a custom provider account.
 func resolveCustomKey(custom config.CustomProvider, providerID, account string) (func() (*provider.Usage, error), error) {
-	q, ok := provider.LookupKeyQuery(custom.QueryType)
-	if !ok {
-		return nil, fmt.Errorf("%s", i18n.T("error.query.unknown_type", custom.QueryType))
-	}
 	acc := custom.Accounts[account]
 	var (
-		key string
-		err error
+		key  string
+		kind localtools.Kind
+		err  error
 	)
 	if acc.Source == config.SourceLocal {
-		if acc.OpencodeAuth == "" {
+		if acc.LocalTool != "" {
+			key, kind, err = localtools.Resolve(acc)
+		} else if acc.OpencodeAuth != "" {
+			key, err = opencodeAuthKey(acc.OpencodeAuth)
+			kind = localtools.KindAPIKey
+		} else {
 			return nil, errors.New(i18n.T("error.query.custom_local_no_auth", providerID, account))
 		}
-		key, err = opencodeAuthKey(acc.OpencodeAuth)
 	} else {
 		key, err = resolveStoredKey(providerID, account)
+		kind = localtools.KindAPIKey
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("error.query.credential_not_found", err))
 	}
+	if acc.Source == config.SourceLocal || acc.LocalTool != "" {
+		if q, ok := customLocalQuery(custom, key, kind); ok {
+			return q, nil
+		}
+	}
+	q, ok := provider.LookupKeyQuery(custom.QueryType)
+	if !ok {
+		return nil, fmt.Errorf("%s", i18n.T("error.query.unknown_type", custom.QueryType))
+	}
 	return func() (*provider.Usage, error) { return q(key, custom.BaseURL) }, nil
+}
+
+// customLocalQuery handles credential kinds that need a dedicated reader
+// instead of the generic API-key query registry.
+func customLocalQuery(custom config.CustomProvider, secret string, kind localtools.Kind) (func() (*provider.Usage, error), bool) {
+	switch custom.QueryType {
+	case "minimax":
+		if kind == localtools.KindOAuth {
+			p := provider.NewMiniMaxOAuthProvider(secret, custom.BaseURL)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, true
+		}
+	case "kimi":
+		if kind == localtools.KindOAuth {
+			p := provider.NewKimiOAuthProvider(secret, custom.BaseURL)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, true
+		}
+	case "deepseek-dsh":
+		if kind == localtools.KindPlatform {
+			p := provider.NewDSHDeepSeekProvider(secret)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, true
+		}
+	}
+	return nil, false
 }
 
 // buildTargets resolves the full (provider, account) matrix into query
@@ -276,7 +374,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		if providerFilter != "" && pa.ProviderID != providerFilter {
 			continue
 		}
-		if accountFilter != "" && pa.Account != accountFilter {
+		if accountFilter != "" && !matchAccount(pa.Account, accountFilter) {
 			continue
 		}
 
@@ -292,14 +390,16 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			continue
 		}
 
-		display := displayName(pa.ProviderID, pa.Data.Plan, custom)
+		fullName := displayName(pa.ProviderID, pa.Data.Plan, custom)
+		short := presetShortName(pa.ProviderID, pa.Data.Plan)
 		if custom != nil {
 			// Custom providers may inherit a catalog name/region.
-			display = providerDisplayName(cfg, pa.ProviderID)
+			fullName = providerDisplayName(cfg, pa.ProviderID)
+			short = providerShortName(cfg, pa.ProviderID)
 		}
-		name := display
+		name := short
 		if accountCount[pa.ProviderID] > 1 {
-			name = display + " · " + pa.Account
+			name = short + " · " + display.MaskAccount(pa.Account)
 		}
 
 		mkQuery := func() (func() (*provider.Usage, error), error) {
@@ -345,56 +445,34 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 
 		query, err := mkQuery()
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("%s/%s: %v", pa.ProviderID, pa.Account, err))
+			notes = append(notes, fmt.Sprintf("%s/%s: %v", pa.ProviderID, display.MaskAccount(pa.Account), err))
 			continue
 		}
 
 		targets = append(targets, queryTarget{
 			ProviderID:   pa.ProviderID,
 			Account:      pa.Account,
-			Display:      display,
-			AccountLabel: pa.Account,
+			Display:      fullName,
+			ShortDisplay: short,
+			AccountLabel: display.MaskAccount(pa.Account),
 			Plan:         pa.Data.Plan,
+			Mode:         providerModeOf(cfg, pa.ProviderID),
 			Name:         name,
 			query:        query,
 		})
 	}
-	assignProviderCodes(targets, cfg)
+	assignProviderCodes(targets)
 	return targets, notes, nil
 }
 
-// providerCode renders the short table code for providers whose display
-// name is too long for the table ("VE-C" for the Volcano coding plan).
-// Short names (Claude, Codex, OpenCode Go, short custom names) return ""
-// and are shown as-is; long custom names get an initials-derived code.
-// Collisions are resolved with a numeric suffix.
-func providerCode(providerID, plan string, custom *config.CustomProvider, taken map[string]int) string {
-	var code string
-	switch providerID {
-	case "volcengine":
-		if plan == provider.PlanAgent {
-			code = "VE-A"
-		} else {
-			code = "VE-C"
-		}
-	case "claude", "codex", "opencode":
+// providerCode returns a short fallback code only for exceptionally long
+// custom names. Normal vendor names (Kimi, MiniMax, SiliconFlow, ...) are
+// shown in full; abbreviations confused users.
+func providerCode(name string, taken map[string]int) string {
+	if runewidth.StringWidth(name) <= 22 {
 		return ""
-	case "antigravity":
-		return ""
-	default:
-		name := providerID
-		if custom != nil {
-			if custom.DisplayName != "" {
-				name = custom.DisplayName
-			} else if friendly := defaultCustomDisplayName(custom.QueryType); friendly != "" {
-				name = friendly
-			}
-		}
-		if runewidth.StringWidth(name) <= 10 {
-			return ""
-		}
-		code = abbreviateProviderName(name)
 	}
+	code := abbreviateProviderName(name)
 	taken[code]++
 	if n := taken[code]; n > 1 {
 		code = fmt.Sprintf("%s%d", code, n)
@@ -434,14 +512,10 @@ func abbreviateProviderName(name string) string {
 }
 
 // assignProviderCodes fills the ProviderCode of every target in place.
-func assignProviderCodes(targets []queryTarget, cfg *config.Config) {
+func assignProviderCodes(targets []queryTarget) {
 	taken := map[string]int{}
 	for i := range targets {
-		var custom *config.CustomProvider
-		if c, ok := cfg.Custom[targets[i].ProviderID]; ok {
-			custom = &c
-		}
-		targets[i].ProviderCode = providerCode(targets[i].ProviderID, targets[i].Plan, custom, taken)
+		targets[i].ProviderCode = providerCode(targets[i].ShortDisplay, taken)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/mattn/go-runewidth"
@@ -59,6 +60,9 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		apiKey = key
 		source = config.SourceLocal
 	} else if apiKey == "" {
+		if hint := providerKeyHint(cfg, providerID); hint != "" {
+			fmt.Println("  " + hint)
+		}
 		secret, err := promptSecret(i18n.T("prompt.api_key"))
 		if err != nil {
 			return err
@@ -81,7 +85,7 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		return errors.New(i18n.T("error.account.name_invalid"))
 	}
 	if _, exists := custom.Accounts[accountName]; exists {
-		return fmt.Errorf("%s", i18n.T("error.account.already_exists", accountName, providerID))
+		return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerID))
 	}
 
 	fmt.Println("  " + i18n.T("output.provider.add.validating_query"))
@@ -113,7 +117,7 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		}
 		return err
 	}
-	fmt.Printf("%s", i18n.T("output.account.add.added", accountName, providerID))
+	fmt.Printf("%s", i18n.T("output.account.add.added", display.MaskAccount(accountName), providerDisplayName(cfg, providerID)))
 	return nil
 }
 
@@ -141,6 +145,7 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 	type group struct {
 		id       string
 		display  string
+		mode     providerMode
 		def      string
 		accounts []config.ProviderAccount
 	}
@@ -154,7 +159,8 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 		if !ok {
 			g = &group{
 				id:      pa.ProviderID,
-				display: providerDisplayName(cfg, pa.ProviderID),
+				display: providerShortName(cfg, pa.ProviderID),
+				mode:    providerModeOf(cfg, pa.ProviderID),
 				def:     defaultAccountFor(cfg, pa.ProviderID),
 			}
 			groups[pa.ProviderID] = g
@@ -166,9 +172,13 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 		return i18n.T("output.account.list.empty") + "\n"
 	}
 	sort.SliceStable(order, func(i, j int) bool {
-		a, b := strings.ToLower(groups[order[i]].display), strings.ToLower(groups[order[j]].display)
-		if a != b {
-			return a < b
+		a, b := groups[order[i]], groups[order[j]]
+		if a.mode.rank() != b.mode.rank() {
+			return a.mode.rank() < b.mode.rank()
+		}
+		an, bn := strings.ToLower(providerSortKey(cfg, a.id)), strings.ToLower(providerSortKey(cfg, b.id))
+		if an != bn {
+			return an < bn
 		}
 		return order[i] < order[j]
 	})
@@ -176,7 +186,7 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 	nameWidth := 7
 	for _, id := range order {
 		for _, pa := range groups[id].accounts {
-			w := runewidth.StringWidth(pa.ProviderID + "/" + pa.Account)
+			w := runewidth.StringWidth(pa.ProviderID + "/" + display.MaskAccount(pa.Account))
 			if w+2 > nameWidth {
 				nameWidth = w + 2
 			}
@@ -185,8 +195,13 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 
 	var out strings.Builder
 	out.WriteString("\n")
+	lastMode := providerMode("")
 	for _, id := range order {
 		g := groups[id]
+		if g.mode != lastMode {
+			out.WriteString("  " + g.mode.heading() + "\n\n")
+			lastMode = g.mode
+		}
 		fmt.Fprintf(&out, "  %s\n", g.display)
 		for _, pa := range g.accounts {
 			acc := pa.Data
@@ -216,20 +231,23 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			if acc.ArkcliHome != "" {
 				home = "  " + i18n.T("output.account.list.arkcli_home") + ": " + acc.ArkcliHome
 			}
+			plan := ""
+			if acc.Plan != "" {
+				plan = "  " + i18n.T("output.account.list.plan") + ": " + acc.Plan
+			}
 			authRef := ""
 			if acc.OpencodeAuth != "" {
 				authRef = "  " + i18n.T("output.account.list.opencode_auth") + ": " + acc.OpencodeAuth
 			}
-			padded := pa.ProviderID + "/" + pa.Account
+			padded := pa.ProviderID + "/" + display.MaskAccount(pa.Account)
 			padded += strings.Repeat(" ", nameWidth-runewidth.StringWidth(padded))
-			status += strings.Repeat(" ", max(0, 10-runewidth.StringWidth(status)))
-			fmt.Fprintf(&out, "  %s%s  %s: %-5s %s  %s: %s  %s: %s%s%s%s\n",
+			fmt.Fprintf(&out, "  %s%s  %s: %s%s  %s: %s  %s: %s%s%s%s%s\n",
 				marker, padded,
-				i18n.T("output.account.list.source"), acc.Source,
+				i18n.T("output.account.list.source"), accountSourceLabel(acc),
 				keyID,
 				i18n.T("output.account.list.status"), status,
 				i18n.T("output.account.list.last_verified"), lastVerified,
-				profile, home, authRef)
+				profile, plan, home, authRef)
 		}
 		out.WriteString("\n")
 	}
@@ -253,6 +271,7 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	providerName := providerDisplayName(cfg, providerID)
 	providerRemoved := removeAccount(cfg, providerID, accountName)
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
@@ -261,9 +280,9 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 	if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
 		return fmt.Errorf("%s", i18n.T("error.account.key_delete_failed", err))
 	}
-	fmt.Printf("%s", i18n.T("output.account.remove.removed", providerID, accountName))
+	fmt.Printf("%s", i18n.T("output.account.remove.removed", display.MaskAccount(accountName), providerName))
 	if providerRemoved {
-		fmt.Printf("%s", i18n.T("output.account.remove.provider_removed", providerID))
+		fmt.Printf("%s", i18n.T("output.account.remove.provider_removed", providerName))
 	}
 	return nil
 }
@@ -284,8 +303,12 @@ func pickAccount(cfg *config.Config, title string) (string, string, error) {
 		return "", "", errors.New(i18n.T("error.account.none_configured"))
 	}
 	sort.SliceStable(accounts, func(i, j int) bool {
-		a := strings.ToLower(providerDisplayName(cfg, accounts[i].ProviderID) + "/" + accounts[i].Account)
-		b := strings.ToLower(providerDisplayName(cfg, accounts[j].ProviderID) + "/" + accounts[j].Account)
+		mi, mj := providerModeOf(cfg, accounts[i].ProviderID), providerModeOf(cfg, accounts[j].ProviderID)
+		if mi.rank() != mj.rank() {
+			return mi.rank() < mj.rank()
+		}
+		a := strings.ToLower(providerSortKey(cfg, accounts[i].ProviderID) + "/" + accounts[i].Account)
+		b := strings.ToLower(providerSortKey(cfg, accounts[j].ProviderID) + "/" + accounts[j].Account)
 		if a != b {
 			return a < b
 		}
@@ -293,7 +316,7 @@ func pickAccount(cfg *config.Config, title string) (string, string, error) {
 	})
 	opts := make([]string, len(accounts))
 	for i, pa := range accounts {
-		opts[i] = pa.ProviderID + "/" + pa.Account
+		opts[i] = providerDisplayName(cfg, pa.ProviderID) + "/" + display.MaskAccount(pa.Account)
 		if pa.Data.KeyID != "" {
 			opts[i] += "  sk-..." + pa.Data.KeyID
 		}
@@ -335,6 +358,12 @@ func removeAccount(cfg *config.Config, providerID, accountName string) (provider
 	return false
 }
 
+// matchAccount accepts either the raw account name or its masked display,
+// so users can copy the name shown by `ls` into `rm` and `-n` filters.
+func matchAccount(name, query string) bool {
+	return name == query || display.MaskAccount(name) == query
+}
+
 // resolveProviderAccount turns CLI args into a (provider, account) pair.
 // Accepts "provider account" or just "account" when the name is unique.
 func resolveProviderAccount(cfg *config.Config, args []string) (string, string, error) {
@@ -344,10 +373,12 @@ func resolveProviderAccount(cfg *config.Config, args []string) (string, string, 
 		if err != nil {
 			return "", "", err
 		}
-		if _, ok := accounts[accountName]; !ok {
-			return "", "", fmt.Errorf("%s", i18n.T("error.account.not_found", accountName, providerID))
+		for raw := range accounts {
+			if matchAccount(raw, accountName) {
+				return providerID, raw, nil
+			}
 		}
-		return providerID, accountName, nil
+		return "", "", fmt.Errorf("%s", i18n.T("error.account.not_found", display.MaskAccount(accountName), providerID))
 	}
 	if len(args) == 1 {
 		parts := strings.SplitN(args[0], "/", 2)
@@ -356,21 +387,21 @@ func resolveProviderAccount(cfg *config.Config, args []string) (string, string, 
 		}
 		var matches []config.ProviderAccount
 		for _, pa := range cfg.AllAccounts() {
-			if pa.Account == args[0] {
+			if matchAccount(pa.Account, args[0]) {
 				matches = append(matches, pa)
 			}
 		}
 		switch len(matches) {
 		case 0:
-			return "", "", fmt.Errorf("%s", i18n.T("error.account.not_found_simple", args[0]))
+			return "", "", fmt.Errorf("%s", i18n.T("error.account.not_found_simple", display.MaskAccount(args[0])))
 		case 1:
 			return matches[0].ProviderID, matches[0].Account, nil
 		default:
 			var ids []string
 			for _, m := range matches {
-				ids = append(ids, m.ProviderID+"/"+m.Account)
+				ids = append(ids, m.ProviderID+"/"+display.MaskAccount(m.Account))
 			}
-			return "", "", fmt.Errorf("%s", i18n.T("error.account.ambiguous", args[0], strings.Join(ids, ", ")))
+			return "", "", fmt.Errorf("%s", i18n.T("error.account.ambiguous", display.MaskAccount(args[0]), strings.Join(ids, ", ")))
 		}
 	}
 	return "", "", errors.New(i18n.T("error.account.usage_remove"))
@@ -444,36 +475,37 @@ API keys are never written. Use with --output to write to a file.`,
 	},
 }
 
-var importCmd = &cobra.Command{
-	Use:     "import <file>",
-	Aliases: []string{"ai"},
-	Short:   "Import accounts from a JSON file",
-	Long: `Import accounts from a JSON file.
+var (
+	localImportDryRun  bool
+	localImportJSON    bool
+	localImportWindows bool
+)
 
-Expected format (api_key is required, provider defaults to opencode):
+var importCmd = &cobra.Command{
+	Use:     "import [file]",
+	Aliases: []string{"ai"},
+	Short:   "Import locally detected accounts or a JSON file",
+	Long: `Import accounts from local Coding Agents, or from a JSON file.
+
+Without a file argument, scan OpenCode, DSH, MiniMax Code, ZCode and
+Kimi Code for local logins and offer a multi-select import. This is also
+the first-run flow. No secret is copied: the config stores a tool/ref
+pointer and every query re-reads the source.
+
+With a JSON file, the legacy export format is imported:
   {
     "accounts": [
-      {"provider": "opencode", "name": "work", "api_key": "sk-..."},
-      {"name": "legacy", "api_key": "sk-..."}
+      {"provider": "opencode", "name": "work", "api_key": "sk-..."}
     ]
   }
 
-Entries with missing names/keys, unknown providers, or duplicate accounts
-are skipped with a reason; keys are stored before the config is updated.`,
-	Args: cobra.ExactArgs(1),
+Examples:
+  token-usage import
+  token-usage import --dry-run
+  token-usage import --include-windows
+  token-usage import accounts.json`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		data, err := os.ReadFile(args[0])
-		if err != nil {
-			return fmt.Errorf("%s", i18n.T("error.account.import_read", err))
-		}
-		var importData ImportData
-		if err := json.Unmarshal(data, &importData); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.account.import_parse", err))
-		}
-		if len(importData.Accounts) == 0 {
-			return errors.New(i18n.T("error.account.import_no_accounts"))
-		}
-
 		cfgPath, err := getConfigPath()
 		if err != nil {
 			return err
@@ -484,77 +516,104 @@ are skipped with a reason; keys are stored before the config is updated.`,
 		}
 		configureAuthFromConfig(cfg)
 
-		var imported, skipped int
-		for _, entry := range importData.Accounts {
-			providerID := entry.Provider
-			if providerID == "" {
-				providerID = "opencode" // legacy exports were opencode keys
-			}
-			if entry.Name == "" || entry.APIKey == "" {
-				fmt.Printf("%s", i18n.T("output.account.import.skipping_invalid", entry.Name)+"\n")
-				skipped++
-				continue
-			}
-			if strings.ContainsAny(entry.Name, "/\n\x00:") {
-				fmt.Printf("%s", i18n.T("output.account.import.skipping_chars", entry.Name)+"\n")
-				skipped++
-				continue
-			}
-
-			accounts, _, err := cfg.FindProvider(providerID)
-			if err != nil {
-				fmt.Printf("%s", i18n.T("output.account.import.skipping_provider", entry.Name, providerID)+"\n")
-				skipped++
-				continue
-			}
-			if _, exists := accounts[entry.Name]; exists {
-				fmt.Printf("%s", i18n.T("output.account.import.skipping_existing", providerID, entry.Name)+"\n")
-				skipped++
-				continue
-			}
-
-			if err := auth.StoreAPIKey("token-usage", providerID+"/"+entry.Name, entry.APIKey); err != nil {
-				fmt.Printf("%s", i18n.T("output.account.import.skipping_storage", entry.Name, err)+"\n")
-				skipped++
-				continue
-			}
-
-			acc := config.Account{
-				Source:    config.SourceManual,
-				KeyID:     auth.ExtractKeyID(entry.APIKey),
-				CreatedAt: timeNow(),
-			}
-			if p, ok := cfg.Providers[providerID]; ok {
-				if p.Accounts == nil {
-					p.Accounts = map[string]config.Account{}
-				}
-				p.Accounts[entry.Name] = acc
-				if p.DefaultAccount == "" {
-					p.DefaultAccount = entry.Name
-				}
-				cfg.Providers[providerID] = p
-			} else if c, ok := cfg.Custom[providerID]; ok {
-				c.Accounts[entry.Name] = acc
-				if c.DefaultAccount == "" {
-					c.DefaultAccount = entry.Name
-				}
-				cfg.Custom[providerID] = c
-			}
-			if err := config.SaveConfig(cfg, cfgPath); err != nil {
-				_ = auth.DeleteAPIKey("token-usage", providerID+"/"+entry.Name)
-				fmt.Printf("%s", i18n.T("output.account.import.skipping_config", entry.Name, err)+"\n")
-				skipped++
-				continue
-			}
-			fmt.Printf("%s", i18n.T("output.account.import.imported", providerID, entry.Name)+"\n")
-			imported++
+		if len(args) == 0 {
+			return runLocalImport(cfg, cfgPath, bufio.NewReader(os.Stdin), localImportOpts{
+				DryRun:         localImportDryRun,
+				JSON:           localImportJSON,
+				IncludeWindows: localImportWindows,
+			})
 		}
-		fmt.Printf("%s", i18n.T("output.account.import.complete", imported, skipped))
-		return nil
+		return importAccountsFile(cfg, cfgPath, args[0])
 	},
 }
 
+// importAccountsFile preserves the original JSON import behaviour.
+func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s", i18n.T("error.account.import_read", err))
+	}
+	var importData ImportData
+	if err := json.Unmarshal(data, &importData); err != nil {
+		return fmt.Errorf("%s", i18n.T("error.account.import_parse", err))
+	}
+	if len(importData.Accounts) == 0 {
+		return errors.New(i18n.T("error.account.import_no_accounts"))
+	}
+
+	var imported, skipped int
+	for _, entry := range importData.Accounts {
+		providerID := entry.Provider
+		if providerID == "" {
+			providerID = "opencode" // legacy exports were opencode keys
+		}
+		if entry.Name == "" || entry.APIKey == "" {
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_invalid", entry.Name)+"\n")
+			skipped++
+			continue
+		}
+		if strings.ContainsAny(entry.Name, "/\n\x00:") {
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_chars", entry.Name)+"\n")
+			skipped++
+			continue
+		}
+
+		accounts, _, err := cfg.FindProvider(providerID)
+		if err != nil {
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_provider", entry.Name, providerID)+"\n")
+			skipped++
+			continue
+		}
+		if _, exists := accounts[entry.Name]; exists {
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_existing", providerID, entry.Name)+"\n")
+			skipped++
+			continue
+		}
+
+		if err := auth.StoreAPIKey("token-usage", providerID+"/"+entry.Name, entry.APIKey); err != nil {
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_storage", entry.Name, err)+"\n")
+			skipped++
+			continue
+		}
+
+		acc := config.Account{
+			Source:    config.SourceManual,
+			KeyID:     auth.ExtractKeyID(entry.APIKey),
+			CreatedAt: timeNow(),
+		}
+		if p, ok := cfg.Providers[providerID]; ok {
+			if p.Accounts == nil {
+				p.Accounts = map[string]config.Account{}
+			}
+			p.Accounts[entry.Name] = acc
+			if p.DefaultAccount == "" {
+				p.DefaultAccount = entry.Name
+			}
+			cfg.Providers[providerID] = p
+		} else if c, ok := cfg.Custom[providerID]; ok {
+			c.Accounts[entry.Name] = acc
+			if c.DefaultAccount == "" {
+				c.DefaultAccount = entry.Name
+			}
+			cfg.Custom[providerID] = c
+		}
+		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+			_ = auth.DeleteAPIKey("token-usage", providerID+"/"+entry.Name)
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_config", entry.Name, err)+"\n")
+			skipped++
+			continue
+		}
+		fmt.Printf("%s", i18n.T("output.account.import.imported", providerID, entry.Name)+"\n")
+		imported++
+	}
+	fmt.Printf("%s", i18n.T("output.account.import.complete", imported, skipped))
+	return nil
+}
+
 func init() {
+	importCmd.Flags().BoolVar(&localImportDryRun, "dry-run", false, "list detected local accounts without importing")
+	importCmd.Flags().BoolVar(&localImportJSON, "json", false, "print detected local accounts as JSON")
+	importCmd.Flags().BoolVar(&localImportWindows, "include-windows", false, "also scan Windows-side configs when running under WSL")
 	rootCmd.AddCommand(exportCmd)
 	rootCmd.AddCommand(importCmd)
 }

@@ -164,7 +164,7 @@ echo '{"items":[{"product":"coding-plan","subscribed":true,"periods":[{"label":"
 		t.Fatalf("fake arkcli did not record args: %v", err)
 	}
 	got := strings.Join(strings.Fields(string(data)), " ")
-	if !strings.Contains(got, "--profile p2 usage plan --format json") {
+	if !strings.Contains(got, "--profile p2 usage plan --product coding-plan --format json") {
 		t.Errorf("expected usage plan args with profile, got %q", got)
 	}
 }
@@ -172,7 +172,7 @@ echo '{"items":[{"product":"coding-plan","subscribed":true,"periods":[{"label":"
 func TestVolcengineArkcliNoProfileOmitsFlag(t *testing.T) {
 	args := (&VolcengineProvider{plan: PlanCoding}).arkcliArgs("")
 	got := strings.Join(args, " ")
-	want := "usage plan --format json"
+	want := "usage plan --product coding-plan --format json"
 	if got != want {
 		t.Errorf("arkcli args = %q, want %q", got, want)
 	}

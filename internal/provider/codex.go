@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,7 +74,30 @@ type codexAuth struct {
 	Tokens struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		IDToken      string `json:"id_token"`
 	} `json:"tokens"`
+}
+
+// codexAccountEmail reads the signed-in email from the ID token's JWT
+// payload. The CLI stores no account name elsewhere; callers display the
+// value masked.
+func codexAccountEmail(idToken string) string {
+	parts := strings.Split(idToken, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload := strings.TrimRight(parts[1], "=")
+	data, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(data, &claims); err != nil {
+		return ""
+	}
+	return claims.Email
 }
 
 func (p *CodexProvider) loadAuth() (*codexAuth, error) {
@@ -172,6 +196,7 @@ func (p *CodexProvider) GetUsage() (*Usage, error) {
 	usage := &Usage{
 		Provider: "codex",
 		PlanType: result.PlanType,
+		Account:  codexAccountEmail(auth.Tokens.IDToken),
 	}
 
 	// Parse 5h window (primary)
