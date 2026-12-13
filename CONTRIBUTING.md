@@ -48,8 +48,11 @@ git config core.hooksPath .githooks
 ```
 
 `pre-commit` runs gofmt, vet, lint and the test suite; `pre-push` runs
-`scripts/ci-check.sh` (lint, race tests and cross-platform builds). Bypass a
-hook once with `--no-verify` when you know why it is failing.
+`scripts/ci-check.sh` (lint, race tests, cross-platform builds). Under WSL it
+also copies the tree to a Windows-local temp directory and runs the Windows
+test suite through the Windows Go toolchain (`TU_SKIP_WINDOWS=1` opts out;
+`TU_WINDOWS_GOPROXY` overrides the module proxy). Bypass a hook once with
+`--no-verify` when you know why it is failing.
 
 ## Ground Rules
 
@@ -80,6 +83,7 @@ hook once with `--no-verify` when you know why it is failing.
 - 环境要求：Go 1.26+；`go build ./cmd/token-usage && go test ./...` 应直接通过
 - 提交前：`gofmt -w . && go vet ./... && golangci-lint run ./... && go test -race ./...`
 - 一键本地 CI：`./scripts/ci-check.sh`；`pre-push` 钩子会自动执行
+- WSL 下脚本会额外把源码复制到 Windows 临时目录，用 Windows Go 跑测试（`TU_SKIP_WINDOWS=1` 可跳过，`TU_WINDOWS_GOPROXY` 可换代理）
 - 本地 lint 需安装与 CI 相同的版本：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`
 - 测试不要依赖两次 `time.Now()` 之间不发生跨日/跨小时边界，Windows 时钟精度会放大这类 flaky
 - 提交信息使用 Conventional Commits（`feat:` / `fix:` / `docs:` …），发布说明据此自动生成
