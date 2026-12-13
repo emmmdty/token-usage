@@ -3,6 +3,8 @@
 package cmd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,6 +141,11 @@ skipped. If the GitHub API rate limit is hit, install the gh CLI, set
 GITHUB_TOKEN, or wait for the limit to reset.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// A previous Windows update may have left the old binary behind
+		// because it was still running at the time; remove it now.
+		if exe, err := os.Executable(); err == nil {
+			_ = os.Remove(exe + ".old")
+		}
 		fmt.Printf("%s", i18n.T("output.update.current_version", version.Version)+"\n")
 		fmt.Println(i18n.T("output.update.checking"))
 
@@ -170,6 +177,15 @@ GITHUB_TOKEN, or wait for the limit to reset.`,
 			return fmt.Errorf("%s", i18n.T("error.update.no_binary", runtime.GOOS, runtime.GOARCH, err))
 		}
 
+		checksumURL, err := getChecksumURL(release)
+		if err != nil {
+			return err
+		}
+		expected, err := downloadChecksum(checksumURL, filepath.Base(binaryURL))
+		if err != nil {
+			return fmt.Errorf("%s", i18n.T("error.update.checksum_download", err))
+		}
+
 		fmt.Printf("%s", i18n.T("output.update.downloading", filepath.Base(binaryURL))+"\n")
 
 		tmpFile, err := downloadBinary(binaryURL)
@@ -177,6 +193,14 @@ GITHUB_TOKEN, or wait for the limit to reset.`,
 			return fmt.Errorf("%s", i18n.T("error.update.download_failed", err))
 		}
 		defer func() { _ = os.Remove(tmpFile) }()
+
+		actual, err := fileSHA256(tmpFile)
+		if err != nil {
+			return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
+		}
+		if !strings.EqualFold(actual, expected) {
+			return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
+		}
 
 		execPath, err := os.Executable()
 		if err != nil {
@@ -351,18 +375,57 @@ func getBinaryURL(release *githubRelease) (string, error) {
 			return asset.BrowserDownloadURL, nil
 		}
 	}
+	return "", fmt.Errorf("%s", i18n.T("error.update.no_binary_release", goos, goarch, release.TagName))
+}
 
-	// Fallback: try tar.gz for non-windows
-	if goos != "windows" {
-		tarName := fmt.Sprintf("token-usage_%s_%s.tar.gz", goos, goarch)
-		for _, asset := range release.Assets {
-			if asset.Name == tarName {
-				return asset.BrowserDownloadURL, nil
-			}
+func getChecksumURL(release *githubRelease) (string, error) {
+	for _, asset := range release.Assets {
+		if asset.Name == "checksums.txt" {
+			return asset.BrowserDownloadURL, nil
 		}
 	}
+	return "", fmt.Errorf("%s", i18n.T("error.update.checksum_missing", release.TagName))
+}
 
-	return "", fmt.Errorf("%s", i18n.T("error.update.no_binary_release", goos, goarch, release.TagName))
+// downloadChecksum fetches checksums.txt and returns the SHA-256 for asset.
+func downloadChecksum(url, asset string) (string, error) {
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s", i18n.T("error.update.download_status", resp.StatusCode))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(fields[1], "*"), "./")
+		if name == asset {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("%s", i18n.T("error.update.checksum_entry", asset))
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func downloadBinary(url string) (string, error) {

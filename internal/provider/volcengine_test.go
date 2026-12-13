@@ -275,6 +275,13 @@ func TestMatchProfile(t *testing.T) {
 	if got := matchProfile(profiles, "ark-0000-zzzzzz-0000"); got != "" {
 		t.Errorf("unmatched key = %q, want empty", got)
 	}
+	ambiguous := []ArkcliProfile{
+		{Name: "one", DefaultAPIKey: "ark****fa7d"},
+		{Name: "two", DefaultAPIKey: "ark****fa7d"},
+	}
+	if got := matchProfile(ambiguous, "ark-36a9-75db-4016-936d-514dd57eb4d5-6fa7d"); got != "" {
+		t.Errorf("ambiguous key = %q, want empty", got)
+	}
 }
 
 func TestVolcengineGetUsage_AutoMatchUsesArkcli(t *testing.T) {

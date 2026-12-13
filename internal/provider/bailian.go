@@ -43,10 +43,10 @@ func (p *BailianProvider) Name() string { return "bailian" }
 func (p *BailianProvider) IsAvailable() bool { return p.bin != "" }
 
 type blQuota struct {
-	UsedQuota  *float64    `json:"usedQuota"`
-	TotalQuota *float64    `json:"totalQuota"`
-	ResetTime  json.Number `json:"resetTime"`
-	Percentage *float64    `json:"percentage"`
+	UsedQuota  *float64        `json:"usedQuota"`
+	TotalQuota *float64        `json:"totalQuota"`
+	ResetTime  json.RawMessage `json:"resetTime"`
+	Percentage *float64        `json:"percentage"`
 }
 
 type blCodingPlanUsage struct {
@@ -121,13 +121,11 @@ func blWindow(q *blQuota) QuotaWindow {
 		window.Percent = clampPercent(int(*q.UsedQuota / *q.TotalQuota * 100))
 		window.Status = "ok"
 	}
-	if q.ResetTime != "" {
-		if f, err := q.ResetTime.Float64(); err == nil && f > 0 {
-			if f > 1e12 {
-				f /= 1000
-			}
-			window.ResetAt = time.Unix(int64(f), 0)
+	if f, ok := rawFloat(q.ResetTime); ok && f > 0 {
+		if f > 1e12 {
+			f /= 1000
 		}
+		window.ResetAt = time.Unix(int64(f), 0)
 	}
 	return window
 }

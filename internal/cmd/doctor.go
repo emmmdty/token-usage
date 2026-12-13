@@ -155,8 +155,13 @@ presence.`,
 			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.network"), status: "OK", detail: i18n.T("output.doctor.network_ok")})
 		}
 
-		authPath := opencodeAuthPath()
-		if _, err := os.Stat(authPath); err == nil {
+		_, authErr := opencodeAuthKey("opencode-go")
+		opencodeOK := authErr == nil
+		if !opencodeOK {
+			// OpenCode 2 keeps credentials in opencode.db.
+			_, opencodeOK = detectOpenCodeCandidate()
+		}
+		if opencodeOK {
 			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "OK", detail: i18n.T("output.doctor.opencode_auth_ok")})
 		} else {
 			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: i18n.T("output.doctor.opencode_auth_warn")})

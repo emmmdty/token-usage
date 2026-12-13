@@ -1,11 +1,10 @@
-// Package config loads, migrates and persists the token-usage YAML
-// configuration, including per-provider accounts and credential sources.
+// Package config loads and persists the token-usage YAML configuration,
+// including per-provider accounts and credential sources.
 package config
 
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"time"
 
@@ -62,7 +61,6 @@ type PresetProvider struct {
 	Endpoint       string             `yaml:"endpoint,omitempty"`        // API endpoint override
 	CredsPath      string             `yaml:"creds_path,omitempty"`      // claude
 	AuthPath       string             `yaml:"auth_path,omitempty"`       // codex
-	OpencodeJSON   string             `yaml:"opencode_json,omitempty"`   // volcengine
 	DefaultAccount string             `yaml:"default_account,omitempty"` // "current" marker
 	Accounts       map[string]Account `yaml:"accounts"`
 }
@@ -81,10 +79,7 @@ type Account struct {
 	Source  string `yaml:"source"`
 	KeyID   string `yaml:"key_id,omitempty"`
 	Plan    string `yaml:"plan,omitempty"`    // volcengine: coding | agent
-	Profile string `yaml:"profile,omitempty"` // volcengine: arkcli profile (multi-account)
-	// OpencodeProvider pins which provider.<id> entry of opencode.json a
-	// volcengine "local" account reads its key from (multi-account).
-	OpencodeProvider string `yaml:"opencode_provider,omitempty"`
+	Profile string `yaml:"profile,omitempty"` // volcengine: arkcli profile
 	// OpencodeAuth pins which entry of opencode's auth.json a "local"
 	// account reads its key from (e.g. "opencode-go", "minimax-cn").
 	// This keeps subscription keys in one place instead of copying them.
@@ -115,19 +110,14 @@ func (p *PresetProvider) CredentialPath(providerID, home string) string {
 		if p.CredsPath != "" {
 			return p.CredsPath
 		}
-		return filepath.Join(home, ".claude", ".credentials.json")
+		return ClaudeCredentialPath(home)
 	case "codex":
 		if p.AuthPath != "" {
 			return p.AuthPath
 		}
-		return filepath.Join(home, ".codex", "auth.json")
+		return CodexAuthPath(home)
 	case "opencode":
-		return filepath.Join(home, ".local", "share", "opencode", "auth.json")
-	case "volcengine":
-		if p.OpencodeJSON != "" {
-			return p.OpencodeJSON
-		}
-		return filepath.Join(home, ".config", "opencode", "opencode.json")
+		return OpenCodeAuthPath(home)
 	}
 	return ""
 }
@@ -270,20 +260,12 @@ func LoadOrCreateConfig(path string) (*Config, error) {
 	}
 
 	var cfg *Config
-	migrated := false
 	switch probe.Version {
 	case CurrentVersion:
 		cfg = &Config{}
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
 		}
-	case "2":
-		var legacy legacyV2Config
-		if err := yaml.Unmarshal(data, &legacy); err != nil {
-			return nil, err
-		}
-		cfg = migrateV2ToV3(&legacy)
-		migrated = true
 	case "":
 		// A missing version means the file's format cannot be identified.
 		// Guessing would silently reinterpret (and then overwrite) valid
@@ -291,29 +273,39 @@ func LoadOrCreateConfig(path string) (*Config, error) {
 		// line — so fail instead of risking data loss.
 		return nil, fmt.Errorf("%s", i18n.T("error.config.missing_version"))
 	default:
+		// Older formats are intentionally not migrated: there are no
+		// installations to preserve, and a silent rewrite risks losing data.
 		return nil, fmt.Errorf("%s", i18n.T("error.config.unsupported_version", probe.Version, CurrentVersion))
 	}
 
 	// Empty maps are omitted from YAML (omitempty); make them writable
 	// again so commands like 'provider add custom' can insert the first
-	// entry without a nil-map panic.
+	// entry without a nil-map panic. The same applies to each provider's
+	// account map, which can be missing in hand-edited configs.
 	if cfg.Providers == nil {
 		cfg.Providers = map[string]PresetProvider{}
 	}
 	if cfg.Custom == nil {
 		cfg.Custom = map[string]CustomProvider{}
 	}
-
-	// Only persist when the on-disk format actually changed (v2 migration).
-	// Rewriting on every load would turn a read into a write and fail for
-	// read-only config files.
-	if migrated {
-		if err := saveConfig(cfg, path); err != nil {
-			return nil, err
-		}
-	}
+	ensureAccountMaps(cfg)
 
 	return cfg, nil
+}
+
+func ensureAccountMaps(cfg *Config) {
+	for id, p := range cfg.Providers {
+		if p.Accounts == nil {
+			p.Accounts = map[string]Account{}
+			cfg.Providers[id] = p
+		}
+	}
+	for id, c := range cfg.Custom {
+		if c.Accounts == nil {
+			c.Accounts = map[string]Account{}
+			cfg.Custom[id] = c
+		}
+	}
 }
 
 func saveConfig(cfg *Config, path string) error {
@@ -329,118 +321,7 @@ func SaveConfig(cfg *Config, path string) error {
 	return saveConfig(cfg, path)
 }
 
-// legacyV2Config mirrors the v2 on-disk schema: a flat global accounts map
-// plus per-provider toggles with at most one inline credential each.
-type legacyV2Config struct {
-	Version         string                    `yaml:"version"`
-	Accounts        map[string]LegacyAccount  `yaml:"accounts"`
-	Providers       map[string]LegacyProvider `yaml:"providers"`
-	ColorThresholds struct {
-		Warning int `yaml:"warning"`
-		Danger  int `yaml:"danger"`
-	} `yaml:"color_thresholds"`
-	MaxConcurrentRequests int   `yaml:"max_concurrent_requests"`
-	UseMasterPassword     *bool `yaml:"use_master_password,omitempty"`
-}
-
-type LegacyAccount struct {
-	Name         string    `yaml:"name"`
-	KeyID        string    `yaml:"key_id"`
-	CreatedAt    time.Time `yaml:"created_at"`
-	LastVerified time.Time `yaml:"last_verified"`
-}
-
-type LegacyProvider struct {
-	Enabled   bool   `yaml:"enabled"`
-	APIKey    string `yaml:"api_key,omitempty"`
-	CredsPath string `yaml:"creds_path,omitempty"`
-	AuthPath  string `yaml:"auth_path,omitempty"`
-	Endpoint  string `yaml:"endpoint,omitempty"`
-}
-
-// migrateV2ToV3 converts the flat global accounts table into per-provider
-// accounts. All v2 accounts were OpenCode Go keys, so they land under
-// providers.opencode. Credential-store key renames ("name" ->
-// "opencode/name") are handled by the caller via ListAccountKeys-style
-// reconciliation, so this function only rewrites the config file.
-func migrateV2ToV3(old *legacyV2Config) *Config {
-	cfg := getDefaultConfig()
-
-	if old.ColorThresholds.Warning != 0 {
-		cfg.ColorThresholds.Warning = old.ColorThresholds.Warning
-	}
-	if old.ColorThresholds.Danger != 0 {
-		cfg.ColorThresholds.Danger = old.ColorThresholds.Danger
-	}
-	if old.MaxConcurrentRequests != 0 {
-		cfg.MaxConcurrentRequests = old.MaxConcurrentRequests
-	}
-	cfg.UseMasterPassword = old.UseMasterPassword
-
-	if old.Providers != nil {
-		for k, v := range old.Providers {
-			if p, ok := cfg.Providers[k]; ok {
-				p.Enabled = v.Enabled
-				p.CredsPath = v.CredsPath
-				p.AuthPath = v.AuthPath
-				p.OpencodeJSON = v.Endpoint
-				if _, hasLocal := p.Accounts["local"]; !hasLocal && (k == "claude" || k == "codex") {
-					p.Accounts["local"] = Account{Source: SourceLocal}
-				}
-				cfg.Providers[k] = p
-			}
-		}
-	}
-
-	// Flat v2 accounts become opencode accounts.
-	if len(old.Accounts) > 0 {
-		oc := cfg.Providers["opencode"]
-		var migrated []string
-		for name, acc := range old.Accounts {
-			oc.Accounts[name] = Account{
-				Source:       SourceManual,
-				KeyID:        acc.KeyID,
-				CreatedAt:    acc.CreatedAt,
-				LastVerified: acc.LastVerified,
-			}
-			migrated = append(migrated, name)
-		}
-		if oc.DefaultAccount == "" {
-			// Prefer an explicitly migrated v2 account over the implicit
-			// opencode/local account shipped by the default config.
-			sort.Strings(migrated)
-			oc.DefaultAccount = migrated[0]
-		}
-		cfg.Providers["opencode"] = oc
-	}
-
-	// v2 volcengine had at most one inline API key.
-	if volc, ok := old.Providers["volcengine"]; ok && volc.Enabled && volc.APIKey != "" {
-		v := cfg.Providers["volcengine"]
-		v.Enabled = true
-		v.Accounts["coding-plan"] = Account{
-			Source:    SourceManual,
-			KeyID:     keyIDOf(volc.APIKey),
-			Plan:      "coding",
-			CreatedAt: time.Now(),
-		}
-		cfg.Providers["volcengine"] = v
-	}
-
-	return cfg
-}
-
 func sortStrings(s []string) { sort.Strings(s) }
-
-// keyIDOf returns the last 6 characters (rune-safe) of the key. It must
-// agree with auth.ExtractKeyID, which is used for matching.
-func keyIDOf(key string) string {
-	runes := []rune(key)
-	if len(runes) > 6 {
-		return string(runes[len(runes)-6:])
-	}
-	return key
-}
 
 // DefaultTestConfig exposes the default config for cmd-layer tests.
 func DefaultTestConfig() *Config { return getDefaultConfig() }

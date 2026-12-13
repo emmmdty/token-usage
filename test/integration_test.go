@@ -42,6 +42,9 @@ func cliRun(t *testing.T, binary string, home string, args ...string) (string, s
 		"NO_COLOR=1",
 		"TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password",
 		"TOKEN_USAGE_KEYRING_DISABLED=1",
+		"XDG_DATA_HOME=",
+		"CLAUDE_CONFIG_DIR=",
+		"CODEX_HOME=",
 	)
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
@@ -70,9 +73,9 @@ func TestCLIIntegration(t *testing.T) {
 func TestCLIQuotaJSONFreshHome(t *testing.T) {
 	binary := buildCLIBinary(t)
 
-	out, _, code := cliRun(t, binary, t.TempDir(), "quota", "--json")
+	out, _, code := cliRun(t, binary, t.TempDir(), "--json")
 	if code != 0 {
-		t.Fatalf("quota --json exited %d, output:\n%s", code, out)
+		t.Fatalf("--json exited %d, output:\n%s", code, out)
 	}
 
 	var resp struct {
@@ -95,7 +98,7 @@ func TestCLIQuotaJSONFreshHome(t *testing.T) {
 func TestCLIQuotaUnknownProviderExitsOne(t *testing.T) {
 	binary := buildCLIBinary(t)
 
-	out, _, code := cliRun(t, binary, t.TempDir(), "quota", "no-such-provider")
+	out, _, code := cliRun(t, binary, t.TempDir(), "no-such-provider/unknown")
 	if code != 1 {
 		t.Fatalf("expected exit code 1, got %d, output:\n%s", code, out)
 	}

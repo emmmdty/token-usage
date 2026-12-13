@@ -23,10 +23,6 @@ var (
 	acctProvider     string
 	acctKey          string
 	acctUseLocal     bool
-	acctPlan         string
-	acctProfile      string
-	acctLocalRef     string
-	acctHome         string
 	acctOpencodeAuth string
 )
 
@@ -607,6 +603,9 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 			}
 			cfg.Providers[providerID] = p
 		} else if c, ok := cfg.Custom[providerID]; ok {
+			if c.Accounts == nil {
+				c.Accounts = map[string]config.Account{}
+			}
 			c.Accounts[entry.Name] = acc
 			if c.DefaultAccount == "" {
 				c.DefaultAccount = entry.Name

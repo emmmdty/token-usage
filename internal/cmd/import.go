@@ -203,11 +203,12 @@ func printImportTable(cands []localtools.Candidate) {
 // the login was already covered by an implicit native account.
 func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 	acc := config.Account{
-		Source:    config.SourceLocal,
-		LocalTool: c.Tool,
-		LocalRef:  c.LocalRef,
-		LocalHome: c.LocalHome,
-		Plan:      c.Target.Plan,
+		Source:       config.SourceLocal,
+		LocalTool:    c.Tool,
+		LocalRef:     c.LocalRef,
+		LocalHome:    c.LocalHome,
+		Plan:         c.Target.Plan,
+		LastVerified: timeNow(),
 	}
 	if c.Kind == localtools.KindAPIKey {
 		acc.KeyID = auth.ExtractKeyID(c.Secret)
@@ -225,8 +226,11 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 		// configs (including a custom creds_path); do not replace that with
 		// a token snapshot just because the login was discovered again.
 		if c.Target.ProviderID == "claude" || c.Target.ProviderID == "codex" || c.Target.ProviderID == "antigravity" {
-			for _, existing := range p.Accounts {
+			for name, existing := range p.Accounts {
 				if existing.Source == config.SourceLocal && existing.LocalTool == "" {
+					existing.LastVerified = timeNow()
+					p.Accounts[name] = existing
+					cfg.Providers[c.Target.ProviderID] = p
 					return false, nil
 				}
 			}
@@ -262,19 +266,13 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 		if _, exists := cfg.Providers[providerID]; exists {
 			return false, fmt.Errorf("%s", i18n.T("error.provider.name_conflicts", providerID))
 		}
-		// Keep the display name language-neutral; template-derived names are
-		// resolved at render time so switching language does not freeze the
-		// old label into config.yaml.
-		displayName := defaultCustomDisplayName(c.Target.QueryType)
-		if displayName == "" {
-			displayName = providerID
-		}
+		// Leave DisplayName empty: template-derived names (including region
+		// suffixes) and default vendor labels are resolved at render time.
 		custom = config.CustomProvider{
-			QueryType:   c.Target.QueryType,
-			BaseURL:     c.Target.BaseURL,
-			DisplayName: displayName,
-			Enabled:     true,
-			Accounts:    map[string]config.Account{},
+			QueryType: c.Target.QueryType,
+			BaseURL:   c.Target.BaseURL,
+			Enabled:   true,
+			Accounts:  map[string]config.Account{},
 		}
 	}
 	if custom.Accounts == nil {

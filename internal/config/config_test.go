@@ -57,34 +57,48 @@ func TestLoadConfigInitializesEmptyMaps(t *testing.T) {
 	cfg.Custom["minimax"] = CustomProvider{QueryType: "minimax", Enabled: true, Accounts: map[string]Account{}}
 }
 
-func TestMigrateV2Config(t *testing.T) {
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.yaml")
-
-	v2 := `version: "2"
+// Older formats are not migrated: loading them must fail without touching
+// the file instead of guessing and rewriting.
+func TestLoadOrCreateConfigRejectsV2(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	original := `version: "2"
 accounts:
     work:
         name: work
         key_id: "abc123"
-        created_at: "2026-08-24T10:00:00Z"
-        last_verified: "2026-08-24T10:05:00Z"
+`
+	if err := os.WriteFile(configPath, []byte(original), 0600); err != nil {
+		t.Fatalf("failed to write config file: %v", err)
+	}
+
+	if _, err := LoadOrCreateConfig(configPath); err == nil {
+		t.Fatal("expected an error for a v2 config")
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("failed to re-read config: %v", err)
+	}
+	if string(data) != original {
+		t.Error("v2 config must not be modified")
+	}
+}
+
+// Hand-edited configs may omit a provider's accounts map; loading must leave
+// it writable so later commands cannot panic on a nil-map assignment.
+func TestLoadConfigInitializesProviderAccountMaps(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	raw := `version: "3"
 providers:
-    claude:
-        enabled: true
-        creds_path: /tmp/creds.json
-    codex:
-        enabled: true
-        auth_path: /tmp/auth.json
     opencode:
         enabled: true
-    volcengine:
-        enabled: false
-color_thresholds:
-    warning: 40
-    danger: 90
-max_concurrent_requests: 3
+custom:
+    my-glm:
+        query_type: zai-glm
+        base_url: https://api.z.ai
+        enabled: true
 `
-	if err := os.WriteFile(configPath, []byte(v2), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte(raw), 0600); err != nil {
 		t.Fatalf("failed to write config file: %v", err)
 	}
 
@@ -92,38 +106,11 @@ max_concurrent_requests: 3
 	if err != nil {
 		t.Fatalf("failed to load config: %v", err)
 	}
-
-	if cfg.Version != CurrentVersion {
-		t.Errorf("expected migrated version %s, got %s", CurrentVersion, cfg.Version)
+	if cfg.Providers["opencode"].Accounts == nil {
+		t.Error("expected preset accounts map to be initialized")
 	}
-
-	oc, ok := cfg.Providers["opencode"]
-	if !ok {
-		t.Fatal("expected opencode provider")
-	}
-	acc, exists := oc.Accounts["work"]
-	if !exists {
-		t.Fatal("expected v2 account 'work' to migrate under providers.opencode")
-	}
-	if acc.Source != SourceManual || acc.KeyID != "abc123" {
-		t.Errorf("unexpected migrated account: %+v", acc)
-	}
-	if oc.DefaultAccount != "work" {
-		t.Errorf("expected default account 'work', got %q", oc.DefaultAccount)
-	}
-
-	if cl := cfg.Providers["claude"]; !cl.Enabled || cl.CredsPath != "/tmp/creds.json" {
-		t.Errorf("claude provider not migrated correctly: %+v", cl)
-	}
-	if cx := cfg.Providers["codex"]; !cx.Enabled || cx.AuthPath != "/tmp/auth.json" {
-		t.Errorf("codex provider not migrated correctly: %+v", cx)
-	}
-
-	if cfg.ColorThresholds.Warning != 40 || cfg.ColorThresholds.Danger != 90 {
-		t.Errorf("thresholds not migrated: %+v", cfg.ColorThresholds)
-	}
-	if cfg.MaxConcurrentRequests != 3 {
-		t.Errorf("max concurrent requests not migrated: %d", cfg.MaxConcurrentRequests)
+	if cfg.Custom["my-glm"].Accounts == nil {
+		t.Error("expected custom accounts map to be initialized")
 	}
 }
 
@@ -224,8 +211,8 @@ func TestLanguageFieldDefaultEmpty(t *testing.T) {
 }
 
 // A config file whose "version" field is missing must never be silently
-// reinterpreted (e.g. as legacy v2) and overwritten — that destroys the
-// user's providers and accounts (regression: data loss).
+// reinterpreted and overwritten — that destroys the user's providers and
+// accounts (regression: data loss).
 func TestLoadOrCreateConfigMissingVersionDoesNotOverwrite(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
@@ -347,54 +334,6 @@ func TestLoadOrCreateConfigUnsupportedVersionKeepsFile(t *testing.T) {
 	}
 	if string(data) != original {
 		t.Error("config file must not be modified for an unsupported version")
-	}
-}
-
-// The default account chosen during v2 migration must be deterministic
-// (previously it depended on Go's randomized map iteration order).
-func TestMigrateV2DefaultAccountDeterministic(t *testing.T) {
-	v2 := `version: "2"
-accounts:
-    alpha:
-        name: alpha
-        key_id: "aaa111"
-    beta:
-        name: beta
-        key_id: "bbb222"
-    gamma:
-        name: gamma
-        key_id: "ccc333"
-`
-	for i := 0; i < 50; i++ {
-		configPath := filepath.Join(t.TempDir(), "config.yaml")
-		if err := os.WriteFile(configPath, []byte(v2), 0600); err != nil {
-			t.Fatalf("failed to write config file: %v", err)
-		}
-		cfg, err := LoadOrCreateConfig(configPath)
-		if err != nil {
-			t.Fatalf("iteration %d: failed to load config: %v", i, err)
-		}
-		if got := cfg.Providers["opencode"].DefaultAccount; got != "alpha" {
-			t.Fatalf("iteration %d: expected deterministic default account 'alpha', got %q", i, got)
-		}
-	}
-}
-
-// keyIDOf cuts the key id on rune boundaries (it is displayed to users and
-// compared against auth.ExtractKeyID, which must agree).
-func TestKeyIDOfRuneSafe(t *testing.T) {
-	tests := []struct {
-		key  string
-		want string
-	}{
-		{"sk-1234567890", "567890"},
-		{"short", "short"},
-		{"密钥ab密钥cd", "ab密钥cd"},
-	}
-	for _, tt := range tests {
-		if got := keyIDOf(tt.key); got != tt.want {
-			t.Errorf("keyIDOf(%q) = %q, want %q", tt.key, got, tt.want)
-		}
 	}
 }
 

@@ -182,6 +182,8 @@ func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reade
 		if acc.Source != config.SourceArkcli || accountPlan != plan {
 			continue
 		}
+		acc.LastVerified = timeNow()
+		p.Accounts[name] = acc
 		p.Enabled = true
 		if p.DefaultAccount == "" {
 			p.DefaultAccount = name
@@ -195,9 +197,10 @@ func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reade
 	}
 	name := accountNameFor(p.Accounts, localtools.Candidate{Tool: "volcengine", ToolLabel: "Volcengine", Target: localtools.Target{Preset: true, ProviderID: "volcengine"}})
 	p.Accounts[name] = config.Account{
-		Source:    config.SourceArkcli,
-		Plan:      plan,
-		CreatedAt: timeNow(),
+		Source:       config.SourceArkcli,
+		Plan:         plan,
+		CreatedAt:    timeNow(),
+		LastVerified: timeNow(),
 	}
 	p.Enabled = true
 	if p.DefaultAccount == "" {
@@ -237,8 +240,9 @@ func bootstrapBailian(cfg *config.Config, cfgPath string, reader *bufio.Reader) 
 		}
 		if acc.Source != config.SourceCLI {
 			acc.Source = config.SourceCLI
-			p.Accounts[name] = acc
 		}
+		acc.LastVerified = timeNow()
+		p.Accounts[name] = acc
 		p.Enabled = true
 		if p.DefaultAccount == "" {
 			p.DefaultAccount = name
@@ -252,8 +256,9 @@ func bootstrapBailian(cfg *config.Config, cfgPath string, reader *bufio.Reader) 
 	}
 	name := accountNameFor(p.Accounts, localtools.Candidate{Tool: "bailian", ToolLabel: "Bailian", Target: localtools.Target{Preset: true, ProviderID: "bailian"}})
 	p.Accounts[name] = config.Account{
-		Source:    config.SourceCLI,
-		CreatedAt: timeNow(),
+		Source:       config.SourceCLI,
+		CreatedAt:    timeNow(),
+		LastVerified: timeNow(),
 	}
 	p.Enabled = true
 	if p.DefaultAccount == "" {

@@ -86,10 +86,70 @@ func TestRunQueryTargetsNoTimeoutOnHealthyRun(t *testing.T) {
 	}
 }
 
+// The deadline must start before the launch loop: with more targets than
+// workers, blocking on the semaphore previously postponed it indefinitely.
+func TestRunQueryTargetsTimeoutWithQueuedTargets(t *testing.T) {
+	origTimeout := queryOverallTimeout
+	queryOverallTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { queryOverallTimeout = origTimeout })
+
+	targets := make([]queryTarget, 6)
+	for i := range targets {
+		targets[i] = queryTarget{
+			ProviderID: "slow",
+			Account:    string(rune('a' + i)),
+			Name:       "slow",
+			query: func() (*provider.Usage, error) {
+				time.Sleep(2 * time.Second)
+				return &provider.Usage{Provider: "slow"}, nil
+			},
+		}
+	}
+	cfg := config.DefaultTestConfig()
+	cfg.MaxConcurrentRequests = 5
+
+	start := time.Now()
+	results := runQueryTargets(cfg, targets)
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("overall timeout ignored: run took %v", elapsed)
+	}
+	for i, result := range results {
+		if result.Err == nil {
+			t.Errorf("target %d: expected a timeout error", i)
+		}
+	}
+}
+
+// A source=cli account (Bailian) must route to the official CLI reader
+// instead of falling through to the stored-key lookup.
+func TestBuildTargetsRoutesBailianCLI(t *testing.T) {
+	orig := bailianAvailable
+	bailianAvailable = func() bool { return true }
+	t.Cleanup(func() { bailianAvailable = orig })
+
+	cfg := config.DefaultTestConfig()
+	p := cfg.Providers["bailian"]
+	p.Enabled = true
+	p.Accounts = map[string]config.Account{"local": {Source: config.SourceCLI}}
+	cfg.Providers["bailian"] = p
+
+	targets, notes, err := buildTargets(cfg, "bailian", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 0 {
+		t.Fatalf("unexpected notes: %v", notes)
+	}
+	if len(targets) != 1 || targets[0].ProviderID != "bailian" {
+		t.Fatalf("expected one bailian target, got %+v", targets)
+	}
+}
+
 func TestOpencodeAuthKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_DATA_HOME", "")
 	dir := filepath.Join(home, ".local", "share", "opencode")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -107,4 +167,18 @@ func TestOpencodeAuthKey(t *testing.T) {
 		t.Error("expected an error for a missing auth entry")
 	}
 
+	// If XDG_DATA_HOME has auth.json without the requested entry, keep
+	// searching the default location instead of failing.
+	xdg := filepath.Join(home, "xdg")
+	if err := os.MkdirAll(filepath.Join(xdg, "opencode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xdg, "opencode", "auth.json"), []byte(`{"other":{"type":"api","key":"sk-other"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", xdg)
+	key, err = opencodeAuthKey("opencode-go")
+	if err != nil || key != "sk-opencode-test" {
+		t.Errorf("fallback key = %q, err=%v", key, err)
+	}
 }

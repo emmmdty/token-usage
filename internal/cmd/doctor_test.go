@@ -15,6 +15,7 @@ import (
 // restore func to defer.
 func doctorOverrides(t *testing.T, probe func() error) {
 	t.Helper()
+	isolateHome(t)
 	origGetConfigPath := getConfigPath
 	getConfigPath = func() (string, error) {
 		return filepath.Join(t.TempDir(), "config.yaml"), nil

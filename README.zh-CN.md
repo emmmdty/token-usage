@@ -199,6 +199,8 @@ tu rename opencode/local work
 
 从哪个工具读到账号，默认就用工具名命名（例如 OpenCode 里的 MiniMax 账号叫
 `OpenCode`）；能读到邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。
+路径会尊重 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 和 `XDG_DATA_HOME`；macOS 上
+Claude Code 放在 Keychain 里的登录也会读取。
 Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次会询问是否
 同时扫描 Windows 侧并记住选择。
 
@@ -320,6 +322,8 @@ token-usage alias uninstall
 token-usage version
 token-usage update
 ```
+
+`update` 只会在校验 release 的 `checksums.txt` 中 SHA-256 后安装原始二进制。
 
 ## 国际化（i18n）
 

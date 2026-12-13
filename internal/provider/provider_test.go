@@ -137,6 +137,18 @@ func TestClaudeProvider_HeaderFallback(t *testing.T) {
 	}
 }
 
+// Two Claude accounts must not share the disk cache used for 429 fallback;
+// otherwise one account can display the other's last quota.
+func TestClaudeProviderCacheIsPerAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	a := NewClaudeProviderWithToken("token-a", "")
+	b := NewClaudeProviderWithToken("token-b", "")
+	if a.getCachePath() == b.getCachePath() {
+		t.Fatal("different Claude tokens share a cache path")
+	}
+}
+
 func TestClaudeProvider_IsAvailable(t *testing.T) {
 	tmpDir := t.TempDir()
 

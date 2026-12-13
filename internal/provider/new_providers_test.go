@@ -19,6 +19,11 @@ func TestBLWindow(t *testing.T) {
 	if w.Percent != 42 {
 		t.Fatalf("blWindow percent = %+v", w)
 	}
+	// resetTime may arrive as a JSON number or a quoted numeric string.
+	w = blWindow(&blQuota{Percentage: f(5), ResetTime: json.RawMessage(`"1788000000"`)})
+	if w.ResetAt.IsZero() {
+		t.Fatalf("quoted resetTime not parsed: %+v", w)
+	}
 }
 
 func TestMmOAuthWindow(t *testing.T) {
@@ -30,6 +35,11 @@ func TestMmOAuthWindow(t *testing.T) {
 	w = mmOAuthWindow(nil, nil, nil, &status, nil)
 	if w.Status != StatusNone {
 		t.Fatalf("unlimited status = %+v", w)
+	}
+	end := int64(1788000000) // seconds, not milliseconds
+	w = mmOAuthWindow(json.RawMessage(`"10%"`), nil, nil, nil, &end)
+	if w.ResetAt.IsZero() {
+		t.Fatalf("second-based end_time not parsed: %+v", w)
 	}
 }
 

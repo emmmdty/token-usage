@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/emmmdty/token-usage/internal/config"
 )
@@ -25,8 +24,8 @@ func scanNative(homes []string, tool string) ([]Candidate, []string) {
 	for _, home := range homes {
 		switch tool {
 		case "claude":
-			claudePath := filepath.Join(home, ".claude", ".credentials.json")
-			if token := readClaudeToken(claudePath); token != "" {
+			claudePath := config.ClaudeCredentialPath(home)
+			if token := ReadClaudeToken(claudePath); token != "" {
 				out = append(out, Candidate{
 					Tool: "claude", ToolLabel: "Claude Code",
 					Target:     Target{Preset: true, ProviderID: "claude"},
@@ -35,7 +34,7 @@ func scanNative(homes []string, tool string) ([]Candidate, []string) {
 				})
 			}
 		case "codex":
-			codexPath := filepath.Join(home, ".codex", "auth.json")
+			codexPath := config.CodexAuthPath(home)
 			if token := readCodexToken(codexPath); token != "" {
 				out = append(out, Candidate{
 					Tool: "codex", ToolLabel: "Codex",
@@ -49,11 +48,25 @@ func scanNative(homes []string, tool string) ([]Candidate, []string) {
 	return out, nil
 }
 
-func readClaudeToken(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
+// ReadClaudeToken reads the Claude Code OAuth access token from the given
+// credentials file. On macOS, where Claude Code stores the same JSON in the
+// login Keychain by default, it falls back to the Keychain when the file is
+// missing or does not contain a token.
+func ReadClaudeToken(path string) string {
+	if data, err := os.ReadFile(path); err == nil {
+		if token := parseClaudeToken(data); token != "" {
+			return token
+		}
 	}
+	if os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+		if data, err := readClaudeKeychain(); err == nil {
+			return parseClaudeToken(data)
+		}
+	}
+	return ""
+}
+
+func parseClaudeToken(data []byte) string {
 	var doc struct {
 		ClaudeAiOauth struct {
 			AccessToken string `json:"accessToken"`
@@ -88,11 +101,11 @@ func resolveNative(acc config.Account) (string, Kind, error) {
 	}
 	switch acc.LocalTool {
 	case "claude":
-		if token := readClaudeToken(filepath.Join(home, ".claude", ".credentials.json")); token != "" {
+		if token := ReadClaudeToken(config.ClaudeCredentialPath(home)); token != "" {
 			return token, KindOAuth, nil
 		}
 	case "codex":
-		if token := readCodexToken(filepath.Join(home, ".codex", "auth.json")); token != "" {
+		if token := readCodexToken(config.CodexAuthPath(home)); token != "" {
 			return token, KindOAuth, nil
 		}
 	}

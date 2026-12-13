@@ -250,10 +250,6 @@ func addToProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader, pro
 		name:     accountName,
 		apiKey:   acctKey,
 		useLocal: acctUseLocal,
-		plan:     acctPlan,
-		profile:  acctProfile,
-		localRef: acctLocalRef,
-		home:     acctHome,
 	})
 }
 
@@ -261,10 +257,6 @@ func init() {
 	addCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "target provider")
 	addCmd.Flags().StringVar(&acctKey, "key", "", "API key (prompts interactively when omitted)")
 	addCmd.Flags().BoolVar(&acctUseLocal, "use-local", false, "reuse the locally detected account")
-	addCmd.Flags().StringVar(&acctPlan, "plan", "", "volcengine plan (coding|agent)")
-	addCmd.Flags().StringVar(&acctProfile, "profile", "", "volcengine arkcli profile (multi-account)")
-	addCmd.Flags().StringVar(&acctLocalRef, "opencode-provider", "", "volcengine: opencode.json provider entry to read the key from (multi-account)")
-	addCmd.Flags().StringVar(&acctHome, "arkcli-home", "", "volcengine: alternate arkcli HOME directory holding a separate login (multi-account)")
 	addCmd.Flags().StringVar(&acctOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
 
 	lsCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "filter by provider")

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -317,12 +318,24 @@ func (p *ClaudeProvider) getCachePath() string {
 	if p.cachePath != "" {
 		return p.cachePath
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "token-usage", "claude_cache.json")
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	key := p.accessToken
+	if key == "" {
+		key = p.credsPath
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(home, ".config", "token-usage", fmt.Sprintf("claude_cache_%x.json", sum[:6]))
 }
 
 func (p *ClaudeProvider) loadCachedUsage() *Usage {
-	data, err := os.ReadFile(p.getCachePath())
+	path := p.getCachePath()
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -357,7 +370,9 @@ func (p *ClaudeProvider) loadCachedUsage() *Usage {
 }
 
 func (p *ClaudeProvider) invalidateCache() {
-	_ = os.Remove(p.getCachePath())
+	if path := p.getCachePath(); path != "" {
+		_ = os.Remove(path)
+	}
 	p.mu.Lock()
 	p.cache = nil
 	p.mu.Unlock()
@@ -375,6 +390,10 @@ func (p *ClaudeProvider) saveCachedUsage(usage *Usage) {
 	data, _ := json.Marshal(cached)
 	// Best-effort cache write: the live query already succeeded, so a
 	// failed cache update must not fail the request.
-	_ = os.MkdirAll(filepath.Dir(p.getCachePath()), 0700)
-	_ = os.WriteFile(p.getCachePath(), data, 0600)
+	path := p.getCachePath()
+	if path == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0700)
+	_ = os.WriteFile(path, data, 0600)
 }

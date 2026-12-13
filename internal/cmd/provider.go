@@ -12,6 +12,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
+	"github.com/emmmdty/token-usage/internal/localtools"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/mattn/go-runewidth"
 	"github.com/spf13/cobra"
@@ -431,30 +432,6 @@ type addOpts struct {
 	name     string
 	apiKey   string
 	useLocal bool
-	plan     string
-	profile  string // volcengine: arkcli profile (multi-account)
-	localRef string // volcengine: opencode.json provider entry (multi-account)
-	home     string // volcengine: alternate arkcli HOME with its own login
-}
-
-// arkcliProfileOptions renders one picker line per arkcli profile:
-// name (display name) [type], with the default profile marked.
-func arkcliProfileOptions(profiles []provider.ArkcliProfile) []string {
-	opts := make([]string, 0, len(profiles))
-	for _, pr := range profiles {
-		label := pr.Name
-		if pr.DisplayName != "" {
-			label += " (" + pr.DisplayName + ")"
-		}
-		if pr.Type != "" {
-			label += " [" + pr.Type + "]"
-		}
-		if pr.IsDefault {
-			label += i18n.T("output.account.default_marker")
-		}
-		opts = append(opts, label)
-	}
-	return opts
 }
 
 // addPresetProvider walks the interactive flow for a preset provider: reuse
@@ -465,26 +442,6 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	}
 	p := cfg.Providers[providerType]
 
-	// Determine the plan for volcengine.
-	plan := ""
-	if providerType == "volcengine" {
-		plan = opts.plan
-		if plan == "" {
-			opts2 := []string{"coding", "agent"}
-			idx, err := promptSelect(reader, i18n.T("output.provider.add.subscription_type"), []string{
-				i18n.T("output.provider.add.plan_coding"),
-				i18n.T("output.provider.add.plan_agent"),
-			})
-			if err != nil {
-				return err
-			}
-			plan = opts2[idx]
-		}
-		if plan != provider.PlanCoding && plan != provider.PlanAgent {
-			return fmt.Errorf("%s", i18n.T("error.provider.plan_invalid"))
-		}
-	}
-
 	// `tu add` is the manual-key path: it never scans local tools on its
 	// own. An explicit --use-local is still honoured, and CLI-only
 	// providers validate their login before anything is written.
@@ -493,6 +450,10 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	if useLocal || providerType == "antigravity" {
 		localDesc = detectLocalAccount(cfg, providerType)
 	}
+	if useLocal && localDesc == "" && providerType != "antigravity" && opts.apiKey == "" {
+		return fmt.Errorf("%s", i18n.T("error.provider.local_login_missing", providerType))
+	}
+	validated := false
 	if providerType == "antigravity" {
 		// Antigravity is CLI-only: there is no API key to paste, and the
 		// login lives inside agy. Validate the live query before writing
@@ -505,28 +466,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		if _, err := provider.NewAntigravityProvider().GetUsage(); err != nil {
 			return fmt.Errorf("%s", i18n.T("error.antigravity.login_failed", err))
 		}
-	}
-
-	// Resolve the arkcli profile for volcengine accounts. Each Volcano
-	// account login is one arkcli profile. Interactive binding is only
-	// offered when the flow will not take a local account or an API key —
-	// key-backed accounts match their profile by key suffix automatically.
-	profile := opts.profile
-	if providerType == "volcengine" && profile == "" && opts.apiKey == "" && !useLocal && provider.ArkcliAvailable() {
-		profiles, err := provider.ArkcliProfiles(opts.home)
-		if err == nil && len(profiles) > 0 {
-			yes, err := promptYesNo(reader, "  "+i18n.T("prompt.profile_bind"), true)
-			if err != nil {
-				return err
-			}
-			if yes {
-				idx, err := promptSelect(reader, i18n.T("prompt.profile_select"), arkcliProfileOptions(profiles))
-				if err != nil {
-					return err
-				}
-				profile = profiles[idx].Name
-			}
-		}
+		validated = true
 	}
 
 	var accountName string
@@ -534,49 +474,42 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 
 	switch {
 	case useLocal && localDesc != "":
-		if providerType == "volcengine" {
-			// opencode.json can carry several Volcano accounts; register
-			// one local account per entry, pinned to its provider id.
-			return addVolcengineLocalAccounts(cfg, cfgPath, p, plan, profile, opts)
-		}
 		accountName = opts.name
-		if accountName == "" {
-			accountName = "local"
-		}
-		acc = config.Account{Source: config.SourceLocal, Plan: plan, CreatedAt: timeNow()}
+		acc = config.Account{Source: config.SourceLocal, CreatedAt: timeNow()}
+		pinned := false
 		if providerType == "opencode" {
 			// Pin the auth.json entry and keep the key tail for display.
 			if key, keyErr := opencodeAuthKey("opencode-go"); keyErr == nil {
 				acc.OpencodeAuth = "opencode-go"
 				acc.KeyID = auth.ExtractKeyID(key)
+				pinned = true
 			}
 		}
-		ensureProviderEnabled(cfg, providerType, true)
-	case providerType == "volcengine" && profile != "":
-		// Profile-only account: the arkcli login IS the credential, no API
-		// key needed. Validate the profile live so broken bindings never
-		// reach the config.
-		fmt.Println("  " + i18n.T("output.provider.add.validating_profile"))
-		probe := provider.NewVolcengineProvider("", plan, profile, opts.home)
-		if _, err := probe.GetUsage(); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.account.key_validation_failed", err))
+		if !pinned && providerType == "opencode" {
+			// OpenCode 2 stores credentials in its database; keep the
+			// tool/ref pointer instead of falling back to auth.json.
+			c, ok := detectOpenCodeCandidate()
+			if !ok {
+				return fmt.Errorf("%s", i18n.T("provider.local.opencode_missing"))
+			}
+			fmt.Println("  " + i18n.T("output.provider.add.validating_query"))
+			if err := validateCandidate(c); err != nil {
+				return fmt.Errorf("%s", i18n.T("error.account.key_validation_failed", err))
+			}
+			if accountName == "" {
+				accountName = c.AccountName()
+			}
+			acc.LocalTool = c.Tool
+			acc.LocalRef = c.LocalRef
+			acc.LocalHome = c.LocalHome
+			if c.Kind == localtools.KindAPIKey {
+				acc.KeyID = auth.ExtractKeyID(c.Secret)
+			}
+			validated = true
 		}
-
-		accountName = opts.name
 		if accountName == "" {
-			name, err := promptInput(reader, i18n.T("prompt.account_name"))
-			if err != nil {
-				return err
-			}
-			accountName = name
+			accountName = "local"
 		}
-		if strings.ContainsAny(accountName, "/\n\x00:") {
-			return errors.New(i18n.T("error.account.name_invalid"))
-		}
-		if _, exists := p.Accounts[accountName]; exists {
-			return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerType))
-		}
-		acc = config.Account{Source: config.SourceArkcli, Plan: plan, Profile: profile, CreatedAt: timeNow()}
 		ensureProviderEnabled(cfg, providerType, true)
 	default:
 		apiKey := opts.apiKey
@@ -610,9 +543,10 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 
 		// Validate now so broken keys never reach the config.
 		fmt.Println("  " + i18n.T("output.provider.add.validating_key"))
-		if err := validateProviderKey(providerType, plan, apiKey, p.Endpoint); err != nil {
+		if err := validateProviderKey(providerType, apiKey, p.Endpoint); err != nil {
 			return fmt.Errorf("%s", i18n.T("error.account.key_validation_failed", err))
 		}
+		validated = true
 
 		if err := auth.StoreAPIKey("token-usage", providerType+"/"+accountName, apiKey); err != nil {
 			return fmt.Errorf("%s", i18n.T("error.account.key_store_failed", err))
@@ -620,11 +554,15 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		acc = config.Account{
 			Source:    config.SourceManual,
 			KeyID:     auth.ExtractKeyID(apiKey),
-			Plan:      plan,
-			Profile:   profile,
 			CreatedAt: timeNow(),
 		}
 		ensureProviderEnabled(cfg, providerType, true)
+	}
+	if validated {
+		acc.LastVerified = timeNow()
+	}
+	if strings.ContainsAny(accountName, "/\n\x00:") {
+		return errors.New(i18n.T("error.account.name_invalid"))
 	}
 
 	if p.Accounts == nil {
@@ -648,157 +586,9 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 		return err
 	}
 
-	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName(providerType, plan), display.MaskAccount(accountName), sourceLabel(acc.Source)))
+	fmt.Printf("%s", i18n.T("output.provider.add.preset_added", presetDisplayName(providerType, acc.Plan), display.MaskAccount(accountName), sourceLabel(acc.Source)))
 	fmt.Println("  " + i18n.T("output.provider.add.run_quota"))
 	return nil
-}
-
-// addVolcengineLocalAccounts registers local-source accounts for the
-// Volcano entries found in opencode.json. Several entries (one per Volcano
-// account, e.g. one per phone) become one account each, pinned to its
-// opencode.json provider id via Account.OpencodeProvider.
-func addVolcengineLocalAccounts(cfg *config.Config, cfgPath string, p config.PresetProvider, plan, profile string, opts addOpts) error {
-	home, _ := os.UserHomeDir()
-	credPath := p.CredentialPath("volcengine", home)
-	entries, err := volcengineOpencodeEntries(credPath)
-	if err != nil || len(entries) == 0 {
-		return fmt.Errorf("%s", i18n.T("error.volcengine.no_entries", credPath))
-	}
-
-	reader := bufio.NewReader(os.Stdin)
-	if opts.name != "" || opts.localRef != "" {
-		chosen, err := pickVolcengineEntry(entries, opts, reader)
-		if err != nil {
-			return err
-		}
-		entries = []volcengineOpencodeEntry{chosen}
-	} else if len(entries) > 1 {
-		yes, err := promptYesNo(reader, "  "+i18n.T("prompt.volcengine.add_all", len(entries)), true)
-		if err != nil {
-			return err
-		}
-		if !yes {
-			ids := make([]string, 0, len(entries))
-			for _, e := range entries {
-				ids = append(ids, e.ID)
-			}
-			idx, err := promptSelect(reader, i18n.T("prompt.volcengine.pick_entry"), ids)
-			if err != nil {
-				return err
-			}
-			entries = []volcengineOpencodeEntry{entries[idx]}
-		}
-	}
-
-	if p.Accounts == nil {
-		p.Accounts = map[string]config.Account{}
-	}
-	firstAdded := ""
-	for _, e := range entries {
-		name := opts.name
-		if name == "" || len(entries) > 1 {
-			name = deriveVolcengineAccountName(e.ID)
-		}
-		// Never double-bind one entry: two accounts on the same key would
-		// render identical quota rows. Rebind by removing the old account
-		// first.
-		if owner := volcengineEntryOwner(p.Accounts, e.ID); owner != "" && owner != name {
-			fmt.Printf("  %s\n", i18n.T("output.volcengine.entry_skipped", e.ID, display.MaskAccount(owner)))
-			continue
-		}
-		acc := config.Account{
-			Source:           config.SourceLocal,
-			Plan:             plan,
-			Profile:          profile,
-			OpencodeProvider: e.ID,
-			ArkcliHome:       opts.home,
-			CreatedAt:        timeNow(),
-		}
-		// Re-adding refreshes the binding in place instead of piling up
-		// duplicates; a name owned by a non-local account is rejected.
-		if existing, ok := p.Accounts[name]; ok {
-			if existing.Source != config.SourceLocal {
-				return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(name), "volcengine"))
-			}
-			acc.CreatedAt = existing.CreatedAt
-			acc.LastVerified = existing.LastVerified
-		}
-		p.Accounts[name] = acc
-		if firstAdded == "" {
-			firstAdded = name
-		}
-		fmt.Printf("%s", i18n.T("output.volcengine.entry_added", name, e.ID))
-	}
-
-	p.Enabled = true
-	if p.DefaultAccount == "" {
-		p.DefaultAccount = firstAdded
-	}
-	cfg.Providers["volcengine"] = p
-	if err := config.SaveConfig(cfg, cfgPath); err != nil {
-		return err
-	}
-
-	if !provider.ArkcliAvailable() {
-		fmt.Println()
-		for _, line := range strings.Split(i18n.T("output.provider.add.arkcli_note"), "\n") {
-			fmt.Println("  " + line)
-		}
-		fmt.Println()
-	}
-	fmt.Println("  " + i18n.T("output.provider.add.run_quota"))
-	return nil
-}
-
-// volcengineEntryOwner returns the name of the local account already bound
-// to the opencode.json entry, or "".
-func volcengineEntryOwner(accounts map[string]config.Account, entryID string) string {
-	for name, a := range accounts {
-		if a.Source == config.SourceLocal && a.OpencodeProvider == entryID {
-			return name
-		}
-	}
-	return ""
-}
-
-// pickVolcengineEntry narrows the opencode.json entries to the one an
-// explicit --name / --opencode-provider refers to.
-func pickVolcengineEntry(entries []volcengineOpencodeEntry, opts addOpts, reader *bufio.Reader) (volcengineOpencodeEntry, error) {
-	ids := make([]string, 0, len(entries))
-	for _, e := range entries {
-		ids = append(ids, e.ID)
-	}
-	list := strings.Join(ids, ", ")
-
-	if opts.localRef != "" {
-		for _, e := range entries {
-			if e.ID == opts.localRef {
-				return e, nil
-			}
-		}
-		return volcengineOpencodeEntry{}, fmt.Errorf("%s", i18n.T("error.volcengine.entry_not_found", opts.localRef, list))
-	}
-	for _, e := range entries {
-		if deriveVolcengineAccountName(e.ID) == opts.name {
-			return e, nil
-		}
-	}
-	if len(entries) == 1 {
-		return entries[0], nil
-	}
-	return volcengineOpencodeEntry{}, fmt.Errorf("%s", i18n.T("error.volcengine.name_unmappable", opts.name, list))
-}
-
-// deriveVolcengineAccountName maps an opencode.json provider id to an
-// account name ("Volcano-Engine-coding-plan-2" -> "coding-plan-2").
-func deriveVolcengineAccountName(opencodeID string) string {
-	n := strings.ToLower(opencodeID)
-	n = strings.TrimPrefix(n, "volcano-engine-")
-	n = strings.NewReplacer("/", "-", ":", "-", "\n", "").Replace(n)
-	if n == "" {
-		n = "local"
-	}
-	return n
 }
 
 // detectLocalAccount reports a human-readable description of the local
@@ -810,11 +600,19 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 		if key, err := opencodeAuthKey("opencode-go"); err == nil && key != "" {
 			return i18n.T("provider.local.opencode", opencodeAuthPath())
 		}
+		// OpenCode 2 keeps credentials in opencode.db; the localtools
+		// scanner knows how to export them through the official CLI.
+		if c, ok := detectOpenCodeCandidate(); ok {
+			return i18n.T("provider.local.opencode", c.SourcePath)
+		}
 	case "claude":
 		p := cfg.Providers["claude"]
 		path := p.CredentialPath(providerType, home)
-		if fileExists(path) {
-			return i18n.T("provider.local.claude", path)
+		if localtools.ReadClaudeToken(path) != "" {
+			if fileExists(path) {
+				return i18n.T("provider.local.claude", path)
+			}
+			return i18n.T("provider.local.claude_keychain")
 		}
 	case "codex":
 		p := cfg.Providers["codex"]
@@ -831,6 +629,18 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 		}
 	}
 	return ""
+}
+
+// detectOpenCodeCandidate returns one supported OpenCode Go login from any
+// OpenCode storage version (legacy auth.json or the v2 database).
+func detectOpenCodeCandidate() (localtools.Candidate, bool) {
+	cands, _ := localtools.ScanTools([]string{"opencode"}, localtools.ScanOptions{})
+	for _, c := range cands {
+		if c.Supported && c.Target.Preset && c.Target.ProviderID == "opencode" {
+			return c, true
+		}
+	}
+	return localtools.Candidate{}, false
 }
 
 func ensureProviderEnabled(cfg *config.Config, providerType string, enabled bool) {

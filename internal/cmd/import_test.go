@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/localtools"
 )
 
@@ -43,6 +45,18 @@ func TestImportCandidateCreatesCustomProviderAndLocalPointer(t *testing.T) {
 	}
 	if acc.KeyID == "" {
 		t.Fatal("expected masked key id")
+	}
+	if acc.LastVerified.IsZero() {
+		t.Error("expected imported account to record the validation time")
+	}
+	if p.DisplayName != "" {
+		t.Errorf("imported provider should inherit its template name, got DisplayName %q", p.DisplayName)
+	}
+
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage("en") })
+	if got := providerDisplayName(cfg, "minimax-cn"); !strings.Contains(got, "China") {
+		t.Errorf("imported MiniMax CN display name = %q, want the China template name", got)
 	}
 }
 

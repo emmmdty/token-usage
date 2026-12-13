@@ -95,7 +95,7 @@ func MatchArkcliProfileForKey(apiKey, home string) string {
 }
 
 func matchProfile(profiles []ArkcliProfile, apiKey string) string {
-	fallback := ""
+	var matches []ArkcliProfile
 	for _, pr := range profiles {
 		suffix := maskedKeySuffix(pr.DefaultAPIKey)
 		if suffix == "" || !strings.HasSuffix(apiKey, suffix) {
@@ -104,11 +104,14 @@ func matchProfile(profiles []ArkcliProfile, apiKey string) string {
 		if pr.IsDefault {
 			return pr.Name
 		}
-		if fallback == "" {
-			fallback = pr.Name
-		}
+		matches = append(matches, pr)
 	}
-	return fallback
+	// A single suffix match is unambiguous; several non-default matches could
+	// belong to different accounts, so refuse to guess.
+	if len(matches) == 1 {
+		return matches[0].Name
+	}
+	return ""
 }
 
 // maskedKeySuffix extracts the visible tail of a masked key ("ark****fa7d"

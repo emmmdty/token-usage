@@ -4,9 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
-	"sort"
-	"sync"
 	"time"
 	"unicode"
 
@@ -113,23 +110,9 @@ func defaultCustomDisplayName(queryType string) string {
 	return ""
 }
 
-// resolveStoredKey fetches a manual credential under "provider/account",
-// falling back to the legacy flat key name and re-keying on success.
+// resolveStoredKey fetches a manual credential under "provider/account".
 func resolveStoredKey(providerID, account string) (string, error) {
-	composite := providerID + "/" + account
-	key, err := auth.GetAPIKey("token-usage", composite)
-	if err == nil {
-		return key, nil
-	}
-	// Legacy migration: v2 stored keys under the bare account name.
-	legacy, legacyErr := auth.GetAPIKey("token-usage", account)
-	if legacyErr == nil {
-		if storeErr := auth.StoreAPIKey("token-usage", composite, legacy); storeErr == nil {
-			_ = auth.DeleteAPIKey("token-usage", account)
-		}
-		return legacy, nil
-	}
-	return "", err
+	return auth.GetAPIKey("token-usage", providerID+"/"+account)
 }
 
 // resolveLocalKey builds a query closure for "local" source accounts, where
@@ -157,7 +140,7 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 
 	// Bailian Coding Plan quota is the official `bl` CLI's own login state.
 	if providerID == "bailian" {
-		if !provider.BailianAvailable() {
+		if !bailianAvailable() {
 			return nil, errors.New(i18n.T("provider.bailian.cli_required"))
 		}
 		p := provider.NewBailianProvider()
@@ -209,14 +192,20 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 	if credPath == "" {
 		return nil, fmt.Errorf("%s", i18n.T("error.query.no_cred_path", providerID))
 	}
+	// Claude Code on macOS keeps the login in the Keychain; the token reader
+	// covers both the credentials file and the Keychain fallback.
+	if providerID == "claude" {
+		if token := localtools.ReadClaudeToken(credPath); token != "" {
+			p := provider.NewClaudeProviderWithToken(token, preset.Endpoint)
+			return func() (*provider.Usage, error) { return p.GetUsage() }, nil
+		}
+		return nil, fmt.Errorf("%s", i18n.T("error.query.local_not_found", credPath))
+	}
 	if _, err := os.Stat(credPath); err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("error.query.local_not_found", credPath))
 	}
 
 	switch providerID {
-	case "claude":
-		p := provider.NewClaudeProviderWithEndpoint(credPath, preset.Endpoint)
-		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	case "codex":
 		p := provider.NewCodexProviderWithEndpoint(credPath, preset.Endpoint)
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
@@ -233,70 +222,6 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 		return func() (*provider.Usage, error) { return p.GetUsage() }, nil
 	}
 	return nil, fmt.Errorf("%s", i18n.T("error.query.provider_no_local", providerID))
-}
-
-// volcengineOpencodeEntry is one Volcano provider entry in opencode.json.
-type volcengineOpencodeEntry struct {
-	ID  string // opencode.json provider.<id>
-	Key string // provider.<id>.options.apiKey
-}
-
-// volcengineOpencodeEntries parses every Volcano provider entry that
-// carries an API key. opencode.json may hold several accounts at once
-// (e.g. one per phone number); order follows the JSON document.
-func volcengineOpencodeEntries(path string) ([]volcengineOpencodeEntry, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("error.query.opencode_json_read", path, err))
-	}
-	var doc struct {
-		Provider map[string]struct {
-			Options struct {
-				APIKey string `json:"apiKey"`
-			} `json:"options"`
-		} `json:"provider"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("error.query.opencode_json_parse", path, err))
-	}
-	var entries []volcengineOpencodeEntry
-	for id, p := range doc.Provider {
-		if p.Options.APIKey != "" {
-			entries = append(entries, volcengineOpencodeEntry{ID: id, Key: p.Options.APIKey})
-		}
-	}
-	// Map order is random in Go; sort by id so detection is deterministic.
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
-	return entries, nil
-}
-
-// volcengineKeyForEntry returns the API key of one opencode.json provider
-// entry, falling back to the legacy candidates ("volcengine-coding-plan",
-// "coding-plan", first key) when no explicit binding is set.
-func volcengineKeyForEntry(path, ref string) (string, error) {
-	entries, err := volcengineOpencodeEntries(path)
-	if err != nil {
-		return "", err
-	}
-	if ref != "" {
-		for _, e := range entries {
-			if e.ID == ref {
-				return e.Key, nil
-			}
-		}
-		return "", fmt.Errorf("%s", i18n.T("error.query.volcengine_entry_not_found", ref, path))
-	}
-	for _, candidate := range []string{"volcengine-coding-plan", "coding-plan"} {
-		for _, e := range entries {
-			if e.ID == candidate {
-				return e.Key, nil
-			}
-		}
-	}
-	if len(entries) > 0 {
-		return entries[0].Key, nil
-	}
-	return "", fmt.Errorf("%s", i18n.T("error.query.no_api_key", path))
 }
 
 // resolveCustomKey returns the query closure for a custom provider account.
@@ -421,7 +346,9 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				plan, profile := volcenginePlanProfile(cfg, pa.Account)
 				p := provider.NewVolcengineProvider("", plan, profile, acc.ArkcliHome)
 				return func() (*provider.Usage, error) { return p.GetUsage() }, nil
-			case pa.Data.Source == config.SourceLocal:
+			case pa.Data.Source == config.SourceLocal, pa.Data.Source == config.SourceCLI:
+				// Both read a credential owned by an official tool; the
+				// local resolver picks the reader by provider id.
 				return resolveLocalKey(cfg, pa.ProviderID, pa.Account)
 			default:
 				key, err := resolveStoredKey(pa.ProviderID, pa.Account)
@@ -548,9 +475,12 @@ type queryResult struct {
 // not hold the entire report hostage. Variable for test injection.
 var queryOverallTimeout = 60 * time.Second
 
-// arkcliAvailable is a variable so target-building tests can simulate an
-// installed Volcano CLI without shelling out.
-var arkcliAvailable = provider.ArkcliAvailable
+// arkcliAvailable and bailianAvailable are variables so target-building tests
+// can simulate an installed official CLI without shelling out.
+var (
+	arkcliAvailable  = provider.ArkcliAvailable
+	bailianAvailable = provider.BailianAvailable
+)
 
 func runQueryTargets(cfg *config.Config, targets []queryTarget) []queryResult {
 	if len(targets) == 0 {
@@ -574,19 +504,18 @@ func runQueryTargets(cfg *config.Config, targets []queryTarget) []queryResult {
 
 	results := make([]queryResult, len(targets))
 	completed := make([]bool, len(targets))
-	var wg sync.WaitGroup
+	// Start the clock before launching anything: waiting for the semaphore
+	// here would let a wedged first batch postpone the overall deadline.
+	deadline := time.After(queryOverallTimeout)
 	for i := range targets {
-		wg.Add(1)
-		sem <- struct{}{}
 		go func(i int) {
-			defer wg.Done()
+			sem <- struct{}{}
 			defer func() { <-sem }()
 			usage, err := targets[i].query()
 			msgs <- resultMsg{i, queryResult{Target: targets[i], Usage: usage, Err: err}}
 		}(i)
 	}
 
-	deadline := time.After(queryOverallTimeout)
 	for done := 0; done < len(targets); {
 		select {
 		case msg := <-msgs:
@@ -621,8 +550,11 @@ func defaultAccountFor(cfg *config.Config, providerID string) string {
 
 // opencodeAuthPath is where opencode stores the active provider keys.
 func opencodeAuthPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "share", "opencode", "auth.json")
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return config.OpenCodeAuthPath(home)
 }
 
 type opencodeAuthEntry struct {
@@ -633,31 +565,42 @@ type opencodeAuthEntry struct {
 // opencodeAuthKey reads one API key from opencode's own auth.json. Local
 // accounts use this instead of copying subscription keys into token-usage.
 func opencodeAuthKey(id string) (string, error) {
-	path := opencodeAuthPath()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("%s", i18n.T("error.query.opencode_auth_read", path, err))
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if err == nil {
+			err = errors.New("home directory is not set")
+		}
+		return "", fmt.Errorf("%s", i18n.T("error.query.home", err))
 	}
-	var providers map[string]opencodeAuthEntry
-	if err := json.Unmarshal(data, &providers); err != nil {
-		return "", fmt.Errorf("%s", i18n.T("error.query.opencode_auth_parse", path, err))
+	var lastErr error
+	for _, path := range config.OpenCodeAuthPaths(home) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			lastErr = fmt.Errorf("%s", i18n.T("error.query.opencode_auth_read", path, err))
+			continue
+		}
+		var providers map[string]opencodeAuthEntry
+		if err := json.Unmarshal(data, &providers); err != nil {
+			lastErr = fmt.Errorf("%s", i18n.T("error.query.opencode_auth_parse", path, err))
+			continue
+		}
+		entry, ok := providers[id]
+		if ok && entry.Key != "" {
+			return entry.Key, nil
+		}
+		lastErr = fmt.Errorf("%s", i18n.T("error.query.opencode_auth_missing", id, path))
 	}
-	entry, ok := providers[id]
-	if !ok || entry.Key == "" {
-		return "", fmt.Errorf("%s", i18n.T("error.query.opencode_auth_missing", id, path))
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%s", i18n.T("error.query.opencode_auth_missing", id, opencodeAuthPath()))
 	}
-	return entry.Key, nil
+	return "", lastErr
 }
 
 func timeNow() time.Time { return time.Now() }
 
 // validateProviderKey does a live check of a key before persisting it.
-func validateProviderKey(providerType, plan, apiKey, endpoint string) error {
+func validateProviderKey(providerType, apiKey, endpoint string) error {
 	switch providerType {
-	case "volcengine":
-		p := provider.NewVolcengineProvider(apiKey, plan, "", "")
-		_, err := p.GetUsage()
-		return err
 	case "opencode":
 		q, _ := provider.LookupKeyQuery("opencode")
 		_, err := q(apiKey, endpoint)

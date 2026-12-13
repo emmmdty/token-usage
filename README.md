@@ -58,8 +58,10 @@ All providers live in one catalog grouped by **Coding Plan / Token Plan / pay-as
 Local agents (OpenCode, Claude Code, Codex, Antigravity, DSH, MiniMax Code,
 ZCode, Kimi Code) and API-key providers (Z.ai, Kimi, MiniMax, DeepSeek,
 Moonshot, OpenRouter, SiliconFlow) are configured through the first-run scan,
-`provider`, or `add`. Volcano Engine and Alibaba Bailian are explicit Coding
-Plan choices and are never auto-detected.
+`provider`, or `add`. Local credential paths honor `CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, and `XDG_DATA_HOME`; on macOS the Claude Code Keychain login is
+read as well. Volcano Engine and Alibaba Bailian are explicit Coding Plan
+choices and are never auto-detected.
 
 ### Antigravity (Google AI Pro/Ultra) quota
 
@@ -314,6 +316,9 @@ token-usage alias uninstall
 token-usage version
 token-usage update
 ```
+
+`update` installs the raw release binary only after verifying the SHA-256
+entry from the release's `checksums.txt`.
 
 ## Internationalization (i18n)
 
