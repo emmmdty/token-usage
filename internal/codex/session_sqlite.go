@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,28 +43,6 @@ func NewSQLiteCLI() SQLiteRunner {
 }
 
 func (s *sqliteCLI) Available() bool { return s != nil && s.path != "" }
-
-func sqliteReadOnlyURI(dbPath string) string {
-	abs, err := filepath.Abs(dbPath)
-	if err != nil {
-		abs = dbPath
-	}
-	p := filepath.ToSlash(abs)
-	if len(p) > 0 && p[0] != '/' {
-		p = "/" + p
-	}
-	u := url.URL{Scheme: "file", Path: p}
-	q := u.Query()
-	q.Set("mode", "ro")
-	q.Set("immutable", "1")
-	u.RawQuery = q.Encode()
-	return u.String()
-}
-
-func hasNonEmptyWAL(dbPath string) bool {
-	info, err := os.Stat(dbPath + "-wal")
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
-}
 
 func copyFileForRead(src, dst string) error {
 	in, err := os.Open(src)
@@ -114,27 +91,26 @@ func (s *sqliteCLI) QueryJSON(dbPath, sql string) (string, error) {
 	if !s.Available() {
 		return "", errors.New("sqlite3 CLI not found")
 	}
-	if hasNonEmptyWAL(dbPath) {
-		// Read a temporary copy so WAL data is visible without creating
-		// -shm/-wal files next to the user's database (dry-run/status must be
-		// strictly read-only). If the snapshot cannot be made, fail instead
-		// of silently reading a stale main database without its WAL.
-		tmp, err := os.MkdirTemp("", "token-usage-sqlite-*")
-		if err != nil {
-			return "", fmt.Errorf("sqlite3 WAL snapshot failed: %w", err)
-		}
-		defer func() { _ = os.RemoveAll(tmp) }()
-		dbCopy := filepath.Join(tmp, filepath.Base(dbPath))
-		if err := copyFileForRead(dbPath, dbCopy); err != nil {
-			return "", fmt.Errorf("sqlite3 WAL snapshot failed: %w", err)
-		}
-		if err := copyFileForRead(dbPath+"-wal", dbCopy+"-wal"); err != nil {
-			return "", fmt.Errorf("sqlite3 WAL snapshot failed: %w", err)
-		}
-		return s.runQueryJSON(dbCopy, sql)
+	// Always query a temporary copy of the database (and a non-empty WAL).
+	// Some platform sqlite3 builds do not enable file: URI filenames, while
+	// opening the original DB read-only can create -shm/-wal side files next
+	// to the user's database during dry-run/status. The copy keeps both WAL
+	// visibility and strict read-only behavior portable.
+	tmp, err := os.MkdirTemp("", "token-usage-sqlite-*")
+	if err != nil {
+		return "", fmt.Errorf("sqlite3 snapshot failed: %w", err)
 	}
-	// immutable=1 guarantees SQLite does not create -shm/-wal side files.
-	return s.runQueryJSON(sqliteReadOnlyURI(dbPath), sql)
+	defer func() { _ = os.RemoveAll(tmp) }()
+	dbCopy := filepath.Join(tmp, filepath.Base(dbPath))
+	if err := copyFileForRead(dbPath, dbCopy); err != nil {
+		return "", fmt.Errorf("sqlite3 snapshot failed: %w", err)
+	}
+	if info, err := os.Stat(dbPath + "-wal"); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		if err := copyFileForRead(dbPath+"-wal", dbCopy+"-wal"); err != nil {
+			return "", fmt.Errorf("sqlite3 snapshot failed: %w", err)
+		}
+	}
+	return s.runQueryJSON(dbCopy, sql)
 }
 
 func (s *sqliteCLI) ExecScript(dbPath, script string) error {
