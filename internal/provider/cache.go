@@ -19,6 +19,9 @@ var forceRefresh bool
 // SetForceRefresh bypasses short-lived CLI caches for one process.
 func SetForceRefresh(v bool) { forceRefresh = v }
 
+// IsForceRefresh reports whether --refresh or TOKEN_USAGE_REFRESH was set.
+func IsForceRefresh() bool { return forceRefresh || os.Getenv("TOKEN_USAGE_REFRESH") != "" }
+
 // cachedQuery keeps slow official-CLI calls (agy, arkcli, bl) from running
 // on every refresh. Credential pointers are still re-read by the calling
 // provider before this cache is consulted; local HTTP providers are not

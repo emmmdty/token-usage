@@ -3,15 +3,15 @@ package provider
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"errors"
+	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/i18n"
 )
 
@@ -23,14 +23,10 @@ type CodexProvider struct {
 	accessToken string
 }
 
-// codexClientUA mirrors the official Codex CLI user agent. Empirically
-// (verified 2026-09-06 against the live endpoint) wham/usage does NOT gate
-// on User-Agent — empty and curl UAs return 200 with a valid Bearer token,
-// 401 without — so this header is defensive camouflage, not a functional
-// requirement; it is kept so requests blend in with official client traffic
-// in case bot protection tightens. Bump it when the installed codex CLI
-// moves significantly ahead (the test pins this value).
-const codexClientUA = "codex-cli/0.153.4"
+// codexClientUA mirrors the official Codex CLI user agent. The pin forces a
+// conscious bump when the installed CLI moves ahead; the quota endpoint does
+// not gate on User-Agent today, but matching official traffic is defensive.
+const codexClientUA = "codex-cli/0.177.4"
 
 func NewCodexProvider(authPath string) *CodexProvider {
 	return &CodexProvider{
@@ -70,17 +66,9 @@ func (p *CodexProvider) IsAvailable() bool {
 	return err == nil
 }
 
-type codexAuth struct {
-	Tokens struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		IDToken      string `json:"id_token"`
-	} `json:"tokens"`
-}
-
-// codexAccountEmail reads the signed-in email from the ID token's JWT
-// payload. The CLI stores no account name elsewhere; callers display the
-// value masked.
+// codexAccountEmail reads the signed-in email from an ID token's JWT
+// payload. It is kept for compatibility with existing callers/tests; new
+// code uses codex.ParseAuth which extracts email and account_id together.
 func codexAccountEmail(idToken string) string {
 	parts := strings.Split(idToken, ".")
 	if len(parts) < 2 {
@@ -100,68 +88,84 @@ func codexAccountEmail(idToken string) string {
 	return claims.Email
 }
 
-func (p *CodexProvider) loadAuth() (*codexAuth, error) {
+func (p *CodexProvider) loadDoc() (*codex.AuthDoc, error) {
 	if p.accessToken != "" {
-		return &codexAuth{}, nil
+		return codex.ParseAccessToken(p.accessToken), nil
 	}
-	data, err := os.ReadFile(p.authPath)
+	_, doc, err := codex.ReadAuthFile(p.authPath)
 	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("provider.codex.read_auth", err))
-	}
-
-	var auth codexAuth
-	if err := json.Unmarshal(data, &auth); err != nil {
+		if errors.Is(err, codex.ErrNotAuthFile) {
+			return nil, errors.New(i18n.T("provider.codex.no_token"))
+		}
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%s", i18n.T("provider.codex.read_auth", err))
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("%s", i18n.T("provider.codex.read_auth", err))
+		}
+		if _, ok := err.(*os.PathError); ok {
+			return nil, fmt.Errorf("%s", i18n.T("provider.codex.read_auth", err))
+		}
 		return nil, fmt.Errorf("%s", i18n.T("provider.codex.parse_auth", err))
 	}
-
-	if auth.Tokens.AccessToken == "" {
+	if doc.AccessToken == "" {
 		return nil, errors.New(i18n.T("provider.codex.no_token"))
 	}
-
-	return &auth, nil
+	return doc, nil
 }
 
 func (p *CodexProvider) GetUsage() (*Usage, error) {
-	auth, err := p.loadAuth()
+	doc, err := p.loadDoc()
 	if err != nil {
 		return nil, err
 	}
+	return p.getUsageCached(doc)
+}
 
-	// 使用 wham/usage 端点（codex/usage 有 Cloudflare 保护）
+func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Duration, bool, error) {
+	// wham/usage endpoint (codex/usage is protected by Cloudflare).
 	req, err := http.NewRequest("GET", p.endpoint+"/backend-api/wham/usage", nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("provider.codex.create_request", err))
+		return nil, 0, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.create_request", err))
 	}
-
-	token := p.accessToken
-	if token == "" {
-		token = auth.Tokens.AccessToken
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+doc.AccessToken)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", codexClientUA)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("provider.codex.make_request", err))
+		return nil, 0, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.make_request", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// 读取响应体
-	respBody, err := io.ReadAll(resp.Body)
+	const maxBody = 1 << 20
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("provider.codex.read_response", err))
+		return nil, resp.StatusCode, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.read_response", err))
+	}
+	if len(respBody) > maxBody {
+		return nil, resp.StatusCode, 0, false, errors.New(i18n.T("provider.codex.response_too_large"))
 	}
 	respStr := string(respBody)
+	lowerBody := strings.ToLower(respStr)
+	isHTML := strings.Contains(lowerBody, "<html") || strings.Contains(lowerBody, "<!doctype")
+	retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 
-	// 检查是否返回 HTML（通常是认证失败）
-	if strings.Contains(respStr, "<html>") || strings.Contains(respStr, "<!DOCTYPE") {
-		return nil, errors.New(i18n.T("provider.codex.token_expired"))
+	if isHTML {
+		return nil, resp.StatusCode, retryAfter, true, errors.New(i18n.T("provider.codex.blocked"))
 	}
-
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, resp.StatusCode, retryAfter, false, errors.New(i18n.T("provider.codex.token_expired"))
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, resp.StatusCode, retryAfter, false, fmt.Errorf("%s", i18n.T("provider.codex.rate_limited"))
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, resp.StatusCode, retryAfter, false, errors.New(i18n.T("provider.codex.blocked"))
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s", i18n.T("provider.codex.api_error", resp.StatusCode, truncateStr(respStr, 100)))
+		return nil, resp.StatusCode, retryAfter, false, fmt.Errorf("%s", i18n.T("provider.codex.http_error", resp.StatusCode))
 	}
 
 	var result struct {
@@ -179,56 +183,34 @@ func (p *CodexProvider) GetUsage() (*Usage, error) {
 			} `json:"secondary_window"`
 		} `json:"rate_limit"`
 	}
-
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("provider.codex.decode_response", err))
+		return nil, resp.StatusCode, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.decode_response", err))
 	}
 
-	// A window without reset_at resolves to a zero time (rendered "n/a")
-	// instead of 1970-01-01 (rendered "expired").
-	resetAtOrZero := func(p *int64) time.Time {
-		if p == nil {
+	resetAtOrZero := func(t *int64) time.Time {
+		if t == nil {
 			return time.Time{}
 		}
-		return time.Unix(*p, 0)
+		return time.Unix(*t, 0)
 	}
-
 	usage := &Usage{
 		Provider: "codex",
 		PlanType: result.PlanType,
-		Account:  codexAccountEmail(auth.Tokens.IDToken),
+		Account:  doc.Email,
 	}
-
-	// Parse 5h window (primary)
+	if usage.Account == "" && doc.IDToken != "" {
+		usage.Account = codexAccountEmail(doc.IDToken)
+	}
 	usage.Rolling = QuotaWindow{
 		Percent: int(result.RateLimit.PrimaryWindow.UsedPercent),
 		ResetAt: resetAtOrZero(result.RateLimit.PrimaryWindow.ResetAt),
 		Status:  "ok",
 	}
-
-	// Parse 7d window (secondary)
 	usage.Weekly = QuotaWindow{
 		Percent: int(result.RateLimit.SecondaryWindow.UsedPercent),
 		ResetAt: resetAtOrZero(result.RateLimit.SecondaryWindow.ResetAt),
 		Status:  "ok",
 	}
-
-	// Codex has no monthly limit at all; mark the window explicitly "none"
-	// so it renders as not-applicable instead of an ambiguous n/a (which is
-	// what a genuinely undeterminable window shows).
 	usage.Monthly = QuotaWindow{Status: StatusNone}
-
-	return usage, nil
-}
-
-func (p *CodexProvider) GetDefaultPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".codex", "auth.json")
-}
-
-func truncateStr(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
+	return usage, resp.StatusCode, retryAfter, false, nil
 }

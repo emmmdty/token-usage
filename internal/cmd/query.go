@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 	"unicode"
 
 	"errors"
 
 	"github.com/emmmdty/token-usage/internal/auth"
+	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
@@ -290,11 +292,65 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	var targets []queryTarget
 	var notes []string
 
+	// Managed Codex snapshots are explicit state stored outside config.yaml;
+	// include them in the quota view when the codex provider is enabled. A
+	// managed snapshot that matches the active auth identity is represented
+	// by an existing config local target reading the active file; when no
+	// such target exists, or the user filtered directly by the managed name,
+	// the target reads the active file itself instead of a stale snapshot.
+	type managedCodexEntry struct {
+		acct codex.StoredAccount
+		path string
+	}
+	var codexManager *codex.Manager
+	var managedCodex []managedCodexEntry
+	if cx, ok := cfg.Providers["codex"]; ok && cx.Enabled && (providerFilter == "" || providerFilter == "codex") {
+		if mgr, err := codex.NewManager(cfg); err == nil {
+			codexManager = mgr
+			var activeDoc *codex.AuthDoc
+			if _, doc, err := codex.ReadAuthFile(mgr.ActivePath); err == nil {
+				activeDoc = doc
+			}
+			localActiveNames := codexActiveLocalAccounts(cfg, mgr.ActivePath)
+			stored, storeNotes, listErr := mgr.Store.ListAccounts()
+			for _, n := range storeNotes {
+				notes = append(notes, "codex/store: "+n)
+			}
+			if listErr != nil {
+				notes = append(notes, fmt.Sprintf("codex/store: %v", listErr))
+			} else {
+				for _, sa := range stored {
+					if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
+						continue
+					}
+					path := sa.Path
+					if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
+						path = mgr.ActivePath
+						coveredByConfig := false
+						for name := range localActiveNames {
+							if accountFilter == "" || matchAccount(name, accountFilter) {
+								coveredByConfig = true
+								break
+							}
+						}
+						if coveredByConfig {
+							continue
+						}
+					}
+					managedCodex = append(managedCodex, managedCodexEntry{acct: sa, path: path})
+				}
+			}
+		}
+	}
+
 	// Count accounts per provider so single-account providers can omit the
 	// account suffix in display names.
 	accountCount := map[string]int{}
 	for _, pa := range cfg.AllAccounts() {
 		accountCount[pa.ProviderID]++
+	}
+	if len(managedCodex) > 0 {
+		accountCount["codex"] += len(managedCodex)
 	}
 
 	for _, pa := range cfg.AllAccounts() {
@@ -390,8 +446,85 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			query:        query,
 		})
 	}
+
+	if codexManager != nil {
+		fullName := displayName("codex", "", nil)
+		short := presetShortName("codex", "")
+		endpoint := ""
+		if p, ok := cfg.Providers["codex"]; ok {
+			endpoint = p.Endpoint
+		}
+		for _, entry := range managedCodex {
+			sa := entry.acct
+			name := short
+			if accountCount["codex"] > 1 {
+				name = short + " · " + display.MaskAccount(sa.Name)
+			}
+			accountName := sa.Name
+			path := entry.path
+			query := func() (*provider.Usage, error) {
+				p := provider.NewCodexProviderWithEndpoint(path, endpoint)
+				return p.GetUsage()
+			}
+			targets = append(targets, queryTarget{
+				ProviderID:   "codex",
+				Account:      accountName,
+				Display:      fullName,
+				ShortDisplay: short,
+				AccountLabel: display.MaskAccount(accountName),
+				Plan:         sa.Doc.Plan,
+				Mode:         providerModeOf(cfg, "codex"),
+				Name:         name,
+				query:        query,
+			})
+		}
+	}
 	assignProviderCodes(targets)
 	return targets, notes, nil
+}
+
+// codexActiveLocalAccounts returns config local Codex account names whose
+// query reads the active auth file (legacy local accounts with no
+// LocalTool/LocalHome override).
+func codexActiveLocalAccounts(cfg *config.Config, activePath string) map[string]bool {
+	out := map[string]bool{}
+	p, ok := cfg.Providers["codex"]
+	if !ok {
+		return out
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return out
+	}
+	activeAbs, _ := filepath.Abs(codex.ExpandPath(activePath))
+	sameAsActive := func(path string) bool {
+		if path == "" {
+			return false
+		}
+		abs, _ := filepath.Abs(codex.ExpandPath(path))
+		return abs == activeAbs
+	}
+	legacyPath := p.CredentialPath("codex", home)
+	for name, acc := range p.Accounts {
+		if acc.Source != config.SourceLocal {
+			continue
+		}
+		switch acc.LocalTool {
+		case "":
+			if sameAsActive(legacyPath) {
+				out[name] = true
+			}
+		case "codex":
+			accHome := acc.LocalHome
+			if accHome == "" {
+				accHome = home
+			}
+			if sameAsActive(config.CodexAuthPath(accHome)) {
+				out[name] = true
+			}
+		}
+	}
+	return out
 }
 
 // providerCode returns a short fallback code only for exceptionally long

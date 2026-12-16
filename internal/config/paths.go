@@ -3,7 +3,25 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+// expandUserPath expands a leading ~/ (or ~\) to the user's home directory.
+func expandUserPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return path
+	}
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
 
 // sameHome reports whether home is the current user's home directory. Env
 // overrides (CLAUDE_CONFIG_DIR, CODEX_HOME, XDG_DATA_HOME) only apply to the

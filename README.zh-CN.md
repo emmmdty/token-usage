@@ -301,6 +301,32 @@ token-usage --json
 首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），按量计费账户单独
 计数，不再计入“未知”。进度条越满表示剩余越多，红色空条表示已用尽。
 
+### Codex 多账号
+
+裸 `token-usage codex` 仍然显示 Codex 配额；带子命令时管理 Codex 授权：
+
+```bash
+# 通过官方 codex login 登录（隔离 CODEX_HOME，不碰当前 auth.json）
+token-usage codex login --name work
+
+# 只读查看：当前活跃 auth、TU 托管快照、自动发现的 auth JSON
+token-usage codex list
+
+# 把已有 auth 文件（不限文件名/后缀）复制到 TU 托管存储
+token-usage codex adopt ~/.codex/accounts/163.json --name 163
+
+# 切换当前 $CODEX_HOME/auth.json；会先检查运行进程并停止/恢复 daemon
+token-usage codex switch work
+
+token-usage codex status
+token-usage codex remove work
+```
+
+- `list/status` 只读，不访问网络，也不会修改 `~/.codex`。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
+- TU 绝不调用 OAuth 刷新接口，也不解析后重写 auth JSON；账号快照按原始字节以 0600 存放在 `~/.config/token-usage/codex/accounts/`。
+- `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。
+- Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。
+
 ### 诊断
 
 ```bash
@@ -408,7 +434,8 @@ providers:
         source: local         # 读取 Claude Code 登录
   codex:
     enabled: true
-    auth_path: ~/.codex/auth.json
+    auth_path: ~/.codex/auth.json  # 当前活跃授权文件
+    auth_dirs: []                  # 额外只读发现目录（可写 ~/... 路径）
     accounts:
       local:
         source: local
@@ -453,6 +480,7 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | 启用/停用服务商 |
 | `providers.*.endpoint` | - | 自定义 API 端点 |
+| `providers.codex.auth_dirs` | - | Codex 额外只读发现目录（递归扫描其中的 auth JSON） |
 | `providers.*.default_account` | - | 列表中用 `->` 标记的默认账户 |
 | `providers.*.accounts.*.source` | manual | `manual`（凭据存储）或 `local`（工具自身登录） |
 | `providers.*.accounts.*.opencode_auth` | - | local 账户读取的 opencode auth.json 条目（`opencode-go`、`minimax-cn` 等） |

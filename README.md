@@ -294,6 +294,43 @@ masked with the first and last characters visible and the middle hidden
 accounts are counted separately, not as “unknown”. A full bar means plenty of
 quota left; an empty red bar means exhausted.
 
+### Codex multi-account
+
+Bare `token-usage codex` still shows the Codex quota; subcommands manage
+Codex authorizations:
+
+```bash
+# Sign in with the official codex login in an isolated CODEX_HOME
+token-usage codex login --name work
+
+# Read-only view: active auth, TU-managed snapshots, discovered auth JSON
+token-usage codex list
+
+# Copy an existing auth file (any filename/extension) into TU storage
+token-usage codex adopt ~/.codex/accounts/163.json --name 163
+
+# Switch the active $CODEX_HOME/auth.json (checks processes, stops/restarts daemon)
+token-usage codex switch work
+
+token-usage codex status
+token-usage codex remove work
+```
+
+- `list`/`status` are read-only and never touch `~/.codex`. Discovery recurses
+  under `$CODEX_HOME` (default `~/.codex`) and any configured
+  `providers.codex.auth_dirs`, identifies auth files by their contents
+  (`tokens.access_token`) rather than extension, skips symlinks/data dirs,
+  and deduplicates by `account_id`/email.
+- TU never calls OAuth refresh endpoints and never reserializes auth JSON;
+  snapshots are stored as raw bytes with mode 0600 under
+  `~/.config/token-usage/codex/accounts/`.
+- `switch` saves the current active auth bytes first, refuses to run while a
+  Codex process is active, stops/restarts the official app-server daemon
+  when needed, and atomically replaces `$CODEX_HOME/auth.json`.
+- Codex quota queries use a per-account cache, serial requests with cooldown,
+  local JWT expiry prechecks, and no retry on 401/403/429. `--refresh` still
+  respects a per-account minimum request interval.
+
 ### Diagnostics
 
 ```bash
@@ -403,7 +440,8 @@ providers:
         source: local         # read from the Claude Code login
   codex:
     enabled: true
-    auth_path: ~/.codex/auth.json
+    auth_path: ~/.codex/auth.json  # active auth file
+    auth_dirs: []                  # extra read-only discovery directories
     accounts:
       local:
         source: local
@@ -448,6 +486,7 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | Enable/disable provider |
 | `providers.*.endpoint` | - | Custom API endpoint |
+| `providers.codex.auth_dirs` | - | Extra Codex auth discovery directories (scanned recursively) |
 | `providers.*.default_account` | - | Default account marker shown with `->` in listings |
 | `providers.*.accounts.*.source` | manual | `manual` (credential store) or `local` (tool login) |
 | `providers.*.accounts.*.opencode_auth` | - | opencode auth.json entry for a local account (`opencode-go`, `minimax-cn`, ...) |

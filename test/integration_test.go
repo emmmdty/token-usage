@@ -45,6 +45,7 @@ func cliRun(t *testing.T, binary string, home string, args ...string) (string, s
 		"XDG_DATA_HOME=",
 		"CLAUDE_CONFIG_DIR=",
 		"CODEX_HOME=",
+		"TOKEN_USAGE_CODEX_BIN=/nonexistent/codex",
 	)
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
@@ -151,5 +152,38 @@ func TestCLIDoctorFreshHome(t *testing.T) {
 	}
 	if !strings.Contains(out, "Config") {
 		t.Errorf("expected config check in doctor output, got:\n%s", out)
+	}
+}
+
+// New Codex account commands must work read-only in a fresh home and bare
+// `tu codex --json` must keep its quota-filter semantics.
+func TestCLICodexCommandsFreshHome(t *testing.T) {
+	binary := buildCLIBinary(t)
+	home := t.TempDir()
+
+	out, _, code := cliRun(t, binary, home, "codex", "list")
+	if code != 0 || !strings.Contains(out, "No Codex accounts found") {
+		t.Fatalf("codex list: code=%d out=%s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "codex", "status")
+	if code != 0 || !strings.Contains(out, "Active auth file") {
+		t.Fatalf("codex status: code=%d out=%s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "codex", "--json")
+	if code != 0 {
+		t.Fatalf("codex --json exited %d: %s", code, out)
+	}
+	var resp struct {
+		Version  string            `json:"version"`
+		Accounts []json.RawMessage `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out)
+	}
+	if resp.Version != "2" || len(resp.Accounts) != 0 {
+		t.Fatalf("unexpected quota json: %+v", resp)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
+		t.Fatalf("read-only Codex commands created ~/.codex: %v", err)
 	}
 }

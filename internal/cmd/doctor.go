@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/auth"
+	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
@@ -140,6 +142,7 @@ presence.`,
 						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "WARN", detail: i18n.T("output.doctor.agy_warn")})
 					}
 				}
+				checks = checkCodexStatus(cfg, checks)
 			}
 		}
 
@@ -208,6 +211,68 @@ type doctorCheck struct {
 	name   string
 	status string
 	detail string
+}
+
+// checkCodexStatus adds read-only Codex checks only when the user has an
+// active Codex auth file or managed snapshots; fresh installs stay quiet.
+func checkCodexStatus(cfg *config.Config, checks []doctorCheck) []doctorCheck {
+	cx, ok := cfg.Providers["codex"]
+	if !ok || !cx.Enabled {
+		return checks
+	}
+	mgr, err := codex.NewManager(cfg)
+	if err != nil {
+		return append(checks, doctorCheck{name: i18n.T("output.doctor.codex_auth"), status: "WARN", detail: err.Error()})
+	}
+	_, doc, readErr := codex.ReadAuthFile(mgr.ActivePath)
+	managed, notes, storeErr := mgr.Store.ListAccounts()
+	hasActive := readErr == nil || !os.IsNotExist(readErr)
+	_, metaStatErr := os.Stat(filepath.Join(mgr.Store.Root, "accounts.json"))
+	hasStore := storeErr != nil || len(managed) > 0 || len(notes) > 0 || metaStatErr == nil
+	if !hasActive && !hasStore {
+		// Fresh install with no Codex data stays quiet.
+		return checks
+	}
+	if readErr == nil {
+		status := "OK"
+		detail := i18n.T("output.doctor.codex_auth_ok", codex.MaskedIdentity(doc), mgr.ActivePath)
+		if doc.ExpiredAt(time.Now(), 60*time.Second) {
+			status = "WARN"
+			detail = i18n.T("output.doctor.codex_auth_expired", codex.MaskedIdentity(doc), mgr.ActivePath)
+		}
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.codex_auth"), status: status, detail: detail})
+	} else if !os.IsNotExist(readErr) {
+		checks = append(checks, doctorCheck{
+			name:   i18n.T("output.doctor.codex_auth"),
+			status: "WARN",
+			detail: i18n.T("output.doctor.codex_auth_warn", mgr.ActivePath, readErr),
+		})
+	}
+	if storeErr != nil {
+		checks = append(checks, doctorCheck{
+			name:   i18n.T("output.doctor.codex_store"),
+			status: "WARN",
+			detail: i18n.T("output.doctor.codex_store_error", storeErr),
+		})
+	} else if len(managed) > 0 || len(notes) > 0 {
+		status := "OK"
+		if len(notes) > 0 {
+			status = "WARN"
+		}
+		checks = append(checks, doctorCheck{
+			name:   i18n.T("output.doctor.codex_store"),
+			status: status,
+			detail: i18n.T("output.doctor.codex_store_detail", len(managed), mgr.Store.Root),
+		})
+	}
+	if mgr.CodexBin == "" && (readErr == nil || len(managed) > 0) {
+		checks = append(checks, doctorCheck{
+			name:   i18n.T("output.doctor.codex_cli"),
+			status: "WARN",
+			detail: i18n.T("output.doctor.codex_cli_warn"),
+		})
+	}
+	return checks
 }
 
 type doctorTheme struct {

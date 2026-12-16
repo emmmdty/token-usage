@@ -60,7 +60,8 @@ type PresetProvider struct {
 	Enabled        bool               `yaml:"enabled"`
 	Endpoint       string             `yaml:"endpoint,omitempty"`        // API endpoint override
 	CredsPath      string             `yaml:"creds_path,omitempty"`      // claude
-	AuthPath       string             `yaml:"auth_path,omitempty"`       // codex
+	AuthPath       string             `yaml:"auth_path,omitempty"`       // codex active auth file
+	AuthDirs       []string           `yaml:"auth_dirs,omitempty"`       // codex extra discovery directories
 	DefaultAccount string             `yaml:"default_account,omitempty"` // "current" marker
 	Accounts       map[string]Account `yaml:"accounts"`
 }
@@ -108,12 +109,12 @@ func (p *PresetProvider) CredentialPath(providerID, home string) string {
 	switch providerID {
 	case "claude":
 		if p.CredsPath != "" {
-			return p.CredsPath
+			return expandUserPath(p.CredsPath)
 		}
 		return ClaudeCredentialPath(home)
 	case "codex":
 		if p.AuthPath != "" {
-			return p.AuthPath
+			return expandUserPath(p.AuthPath)
 		}
 		return CodexAuthPath(home)
 	case "opencode":

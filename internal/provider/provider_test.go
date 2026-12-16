@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+func isolateCodexCache(t *testing.T) {
+	t.Helper()
+	t.Setenv("TOKEN_USAGE_CODEX_CACHE_DIR", t.TempDir())
+	oldGap := codexRequestGap
+	oldTTL := codexCacheTTL
+	oldJitter := codexCacheJitter
+	oldMin := codexMinRequestInterval
+	codexRequestGap = 0
+	t.Cleanup(func() {
+		codexRequestGap = oldGap
+		codexCacheTTL = oldTTL
+		codexCacheJitter = oldJitter
+		codexMinRequestInterval = oldMin
+	})
+}
+
 func TestProviderInterface(t *testing.T) {
 	var _ Provider = (*ClaudeProvider)(nil)
 	var _ Provider = (*CodexProvider)(nil)
@@ -188,6 +204,7 @@ func TestCodexAccountEmailFromIDToken(t *testing.T) {
 }
 
 func TestCodexProvider_GetUsage(t *testing.T) {
+	isolateCodexCache(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -345,6 +362,7 @@ func TestNormalizeWindowStatus(t *testing.T) {
 // the TUI renders as "n/a"), not to 1970-01-01 (which renders as a
 // misleading "expired").
 func TestCodexProvider_MissingResetAtIsNot1970(t *testing.T) {
+	isolateCodexCache(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"plan_type":"pro","rate_limit":{
 			"primary_window":{"used_percent":42},
@@ -393,6 +411,7 @@ func TestClaudeProvider_TruncatedBodySurfacesReadError(t *testing.T) {
 }
 
 func TestCodexProvider_TruncatedBodySurfacesReadError(t *testing.T) {
+	isolateCodexCache(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
 		fmt.Fprint(w, `{"plan_ty`)
@@ -414,6 +433,7 @@ func TestCodexProvider_TruncatedBodySurfacesReadError(t *testing.T) {
 // and curl UAs return 200 with a valid token), so the value is defensive
 // camouflage; the pin forces a conscious bump instead of silent staleness.
 func TestCodexProvider_UserAgent(t *testing.T) {
+	isolateCodexCache(t)
 	var gotUA string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.Header.Get("User-Agent")
@@ -425,8 +445,8 @@ func TestCodexProvider_UserAgent(t *testing.T) {
 	if _, err := p.GetUsage(); err != nil {
 		t.Fatalf("failed to get usage: %v", err)
 	}
-	if gotUA != "codex-cli/0.153.4" {
-		t.Errorf("User-Agent = %q, want codex-cli/0.153.4 (keep in sync with the installed codex CLI)", gotUA)
+	if gotUA != "codex-cli/0.177.4" {
+		t.Errorf("User-Agent = %q, want codex-cli/0.177.4 (keep in sync with the installed codex CLI)", gotUA)
 	}
 }
 
