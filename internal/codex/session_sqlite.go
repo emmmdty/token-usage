@@ -116,14 +116,35 @@ func (s *sqliteCLI) QueryJSON(dbPath, sql string) (string, error) {
 	return s.runQueryJSON(dbCopy, sql)
 }
 
+// resolveSQLiteTarget resolves symlinks in the parent directory while leaving
+// the final component intact, then verifies that component is a regular file
+// (not a symlink). sqlite3 -nofollow rejects symlinked path components, and
+// macOS temp directories live under /var -> /private/var.
+func resolveSQLiteTarget(dbPath string) (string, error) {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(dbPath))
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, filepath.Base(dbPath))
+	if _, exists, err := fileExistsRegular(target); err != nil {
+		return "", err
+	} else if !exists {
+		return "", fmt.Errorf("file not found: %s", target)
+	}
+	return target, nil
+}
+
 func (s *sqliteCLI) ExecScript(dbPath, script string) error {
 	if !s.Available() {
 		return errors.New("sqlite3 CLI not found")
 	}
+	target, err := resolveSQLiteTarget(dbPath)
+	if err != nil {
+		return fmt.Errorf("sqlite3 update failed: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteTimeout)
 	defer cancel()
-	// Callers verify dbPath is a regular non-symlink file before writing.
-	cmd := exec.CommandContext(ctx, s.path, "-batch", "-bail", dbPath)
+	cmd := exec.CommandContext(ctx, s.path, "-batch", "-bail", "-nofollow", target)
 	cmd.Stdin = strings.NewReader(script)
 	data, err := cmd.CombinedOutput()
 	if err != nil {

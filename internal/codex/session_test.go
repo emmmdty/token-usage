@@ -1174,6 +1174,65 @@ func TestWALCopyFailureReturnsError(t *testing.T) {
 	}
 }
 
+func TestSQLiteCLIThroughSymlinkedParentAndTempDir(t *testing.T) {
+	requireSQLite(t)
+	root := t.TempDir()
+	realData := filepath.Join(root, "real-data")
+	realTmp := filepath.Join(root, "real-tmp")
+	for _, dir := range []string{realData, realTmp} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkData := filepath.Join(root, "link-data")
+	linkTmp := filepath.Join(root, "link-tmp")
+	if err := os.Symlink(realData, linkData); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(realTmp, linkTmp); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	dbPath := filepath.Join(realData, stateDBFileName)
+	createCreatorStateDB(t, dbPath, map[string][2]string{
+		"tid-sym": {"user-sym", "acct-sym"},
+	})
+	linkedDB := filepath.Join(linkData, stateDBFileName)
+	finalLink := filepath.Join(realData, "final-link.sqlite")
+	if err := os.Symlink(dbPath, finalLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// macOS TMPDIR is under /var, a symlink to /private/var; temp snapshots
+	// and DB paths therefore pass through symlinked parents in normal use.
+	t.Setenv("TMPDIR", linkTmp)
+	t.Setenv("TMP", linkTmp)
+	t.Setenv("TEMP", linkTmp)
+
+	runner := &sqliteCLI{path: "sqlite3"}
+	raw, err := runner.QueryJSON(linkedDB, "SELECT creator_user_id FROM threads WHERE id='tid-sym';")
+	if err != nil {
+		t.Fatalf("query through symlinked parent/temp dir failed: %v", err)
+	}
+	if !strings.Contains(raw, "user-sym") {
+		t.Fatalf("unexpected query output: %s", raw)
+	}
+	if err := runner.ExecScript(linkedDB, "UPDATE threads SET creator_user_id=NULL, creator_account_id=NULL WHERE id='tid-sym';"); err != nil {
+		t.Fatalf("exec through symlinked parent failed: %v", err)
+	}
+	cleared := sqliteJSON(t, dbPath, "SELECT COUNT(*) AS n FROM threads WHERE creator_user_id IS NULL AND creator_account_id IS NULL;")
+	if !strings.Contains(cleared, `"n":1`) {
+		t.Fatalf("creator columns not cleared: %s", cleared)
+	}
+	if err := runner.ExecScript(finalLink, "DELETE FROM threads;"); !errors.Is(err, ErrSymlink) {
+		t.Fatalf("exec on symlink target err = %v, want ErrSymlink", err)
+	}
+	rows := sqliteJSON(t, dbPath, "SELECT COUNT(*) AS n FROM threads;")
+	if !strings.Contains(rows, `"n":1`) {
+		t.Fatalf("rejected symlink target modified database: %s", rows)
+	}
+}
+
 func TestManifestCreatorEncodedAndValidated(t *testing.T) {
 	requireSQLite(t)
 	m := newTestManager(t)
