@@ -20,6 +20,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
+	"golang.org/x/term"
 )
 
 // DaemonState describes the Codex app-server daemon.
@@ -54,10 +55,14 @@ type Manager struct {
 	DaemonStart  func(context.Context) error
 	LoginRunner  func(context.Context, string, bool) error
 	Now          func() time.Time
+	IsTTY        func() bool
+	SQLite       SQLiteRunner
 
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+
+	beforeSessionReplace func(string)
 }
 
 // NewManager builds a Manager from the current config and environment.
@@ -155,6 +160,12 @@ func (m *Manager) ensureDefaults() {
 	}
 	if m.LoginRunner == nil {
 		m.LoginRunner = m.defaultLoginRunner
+	}
+	if m.IsTTY == nil {
+		m.IsTTY = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+	}
+	if m.SQLite == nil {
+		m.SQLite = NewSQLiteCLI()
 	}
 }
 

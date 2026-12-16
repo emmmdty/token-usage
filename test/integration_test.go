@@ -187,3 +187,99 @@ func TestCLICodexCommandsFreshHome(t *testing.T) {
 		t.Fatalf("read-only Codex commands created ~/.codex: %v", err)
 	}
 }
+
+// Codex session sharing commands work end-to-end and dry-run is read-only.
+func TestCLICodexSessionCommands(t *testing.T) {
+	binary := buildCLIBinary(t)
+	home := t.TempDir()
+
+	out, _, code := cliRun(t, binary, home, "codex", "sessions", "status", "--json")
+	if code != 0 {
+		t.Fatalf("sessions status exited %d: %s", code, out)
+	}
+	var status map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		t.Fatalf("sessions status invalid JSON: %v\n%s", err, out)
+	}
+	if _, ok := status["codex_home"]; !ok {
+		t.Fatalf("sessions status JSON missing codex_home: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
+		t.Fatalf("sessions status created ~/.codex: %v", err)
+	}
+	out, _, code = cliRun(t, binary, home, "codex", "unscope", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("unscope dry-run exited %d: %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
+		t.Fatalf("unscope dry-run created ~/.codex: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "token-usage", "codex", "session-backups")); !os.IsNotExist(err) {
+		t.Fatalf("unscope dry-run created backups: %v", err)
+	}
+
+	// Create one scoped rollout under the isolated HOME.
+	sessDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "16")
+	if err := os.MkdirAll(sessDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	firstLine := `{"timestamp":"2026-12-16T10:00:00Z","type":"session_meta","payload":{"id":"33333333-3333-3333-3333-333333333333","session_id":"33333333-3333-3333-3333-333333333333","cwd":"/tmp","originator":"cli","cli_version":"0.177.4","source":"cli","model_provider":"openai","account_scoped":true,"creator_user_id":"u-int","creator_account_id":"a-int"}}` + "\n"
+	rest := `{"timestamp":"2026-12-16T10:00:01Z","type":"response_item","payload":{"text":"CANARY-INTEGRATION-TOKEN"}}` + "\n"
+	rollout := filepath.Join(sessDir, "rollout-2026-12-16T10-00-00-33333333-3333-3333-3333-333333333333.jsonl")
+	original := []byte(firstLine + rest)
+	if err := os.WriteFile(rollout, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-interactive modification without --yes fails and writes nothing.
+	_, stderr, code := cliRun(t, binary, home, "codex", "unscope", "--all")
+	if code == 0 {
+		t.Fatalf("unscope without --yes unexpectedly succeeded: %s", stderr)
+	}
+	if got, _ := os.ReadFile(rollout); string(got) != string(original) {
+		t.Fatal("refused unscope modified rollout")
+	}
+
+	out, stderr, code = cliRun(t, binary, home, "codex", "unscope", "--all", "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("unscope exited %d: %s\n%s", code, out, stderr)
+	}
+	if strings.Contains(out, "CANARY-INTEGRATION-TOKEN") || strings.Contains(stderr, "CANARY-INTEGRATION-TOKEN") {
+		t.Fatal("unscope output leaked session content")
+	}
+	var unscopeResp struct {
+		Changed  int    `json:"changed"`
+		BackupID string `json:"backup_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &unscopeResp); err != nil || unscopeResp.Changed != 1 || unscopeResp.BackupID == "" {
+		t.Fatalf("unexpected unscope response: %v\n%s", err, out)
+	}
+	modified, err := os.ReadFile(rollout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modified) != len(original) {
+		t.Fatalf("unscope changed rollout size: %d != %d", len(modified), len(original))
+	}
+	if strings.Contains(string(modified[:len(firstLine)]), "account_scoped") {
+		t.Fatal("unscope left account_scoped in first line")
+	}
+	if string(modified[len(firstLine):]) != rest {
+		t.Fatal("unscope changed bytes after first line")
+	}
+
+	out, _, code = cliRun(t, binary, home, "codex", "restore", "--all", "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("restore exited %d: %s", code, out)
+	}
+	var restoreResp struct {
+		Changed  int    `json:"changed"`
+		BackupID string `json:"backup_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &restoreResp); err != nil || restoreResp.Changed != 1 || restoreResp.BackupID != unscopeResp.BackupID {
+		t.Fatalf("unexpected restore response: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(rollout); string(got) != string(original) {
+		t.Fatal("restore did not restore exact original bytes")
+	}
+}

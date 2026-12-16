@@ -359,3 +359,52 @@ func TestBuildTargetsPrefixedStoreNotes(t *testing.T) {
 		t.Fatalf("store notes not prefixed: %v", notes)
 	}
 }
+
+func TestCodexSessionCommandsTreeAndRender(t *testing.T) {
+	for _, path := range [][]string{
+		{"codex", "sessions"},
+		{"codex", "sessions", "status"},
+		{"codex", "sessions", "repair"},
+		{"codex", "unscope"},
+		{"codex", "restore"},
+	} {
+		c, _, err := rootCmd.Find(path)
+		if err != nil || c == nil || c.Name() != path[len(path)-1] {
+			t.Errorf("command %v not registered (cmd=%v err=%v)", path, c, err)
+		}
+	}
+	statusOut := renderCodexSessionsStatus(codex.SessionsStatus{
+		CodexHome: "/tmp/.codex", Total: 3, Scoped: 1, Unscoped: 1, Invalid: 1,
+		CreatorFields: 1, LegacyModified: 1, ProjectionRisk: 1,
+		Daemon: codex.DaemonStopped, Processes: []codex.RunningProcess{},
+		SQLiteCreatorRows: 2, SQLiteAvailable: true, ThreadHistoryPresent: true,
+		Backups:             codex.SessionBackupSummary{Root: "/tmp/backups", Total: 1, Committed: 1, ModifiedFiles: 1},
+		LegacyBackupPresent: true, LegacyBackupEntries: 2,
+	})
+	for _, want := range []string{"Session files", "Paginated projection risks", "TU session backups", "Legacy unscope backup"} {
+		if !strings.Contains(statusOut, want) {
+			t.Errorf("sessions status output missing %q:\n%s", want, statusOut)
+		}
+	}
+	dryOut := renderCodexSessionResult(codex.SessionOperationResult{
+		Command: "unscope", DryRun: true, WouldChange: 2, Skipped: 1,
+		Notes: []string{"note"}, Warnings: []string{"warn"},
+	})
+	for _, want := range []string{"Preview", "Would change: 2", "Skipped: 1", "Note:", "Warning:"} {
+		if !strings.Contains(dryOut, want) {
+			t.Errorf("dry-run output missing %q:\n%s", want, dryOut)
+		}
+	}
+	doneOut := renderCodexSessionResult(codex.SessionOperationResult{
+		Command: "unscope", Changed: 1, BackupID: "b1", SQLiteCleared: 1,
+	})
+	for _, want := range []string{"Changed: 1", "Backup ID: b1", "SQLite creator rows cleared: 1"} {
+		if !strings.Contains(doneOut, want) {
+			t.Errorf("operation output missing %q:\n%s", want, doneOut)
+		}
+	}
+	canceled := renderCodexSessionResult(codex.SessionOperationResult{Canceled: true})
+	if !strings.Contains(canceled, "Canceled") {
+		t.Errorf("canceled output missing message: %s", canceled)
+	}
+}

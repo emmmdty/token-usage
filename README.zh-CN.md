@@ -327,6 +327,36 @@ token-usage codex remove work
 - `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。
 - Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。
 
+#### 跨账号会话共享
+
+Codex 0.177.4 会在 rollout 元数据中写入 `account_scoped`、`creator_user_id`、`creator_account_id`，并在 `state_5.sqlite` 同步 creator 列。TU 可以显式解除这些隔离，让切换账号后仍能看到会话：
+
+```bash
+# 只读审计：隔离/已解除数量、creator 字段、旧脚本改动、分页投影风险、
+# daemon/进程状态、SQLite 行数、cli_resume_account_check、TU 备份与旧脚本备份
+token-usage codex sessions status
+
+# 预览或执行解除隔离（默认全部会话，也可指定 SESSION_ID）
+token-usage codex unscope --dry-run
+token-usage codex unscope --all --yes
+
+# 从 TU 版本化备份恢复（全部、指定会话或指定备份 ID）
+token-usage codex restore --dry-run
+token-usage codex restore --all --yes
+token-usage codex restore --backup <backup-id> --yes
+
+# 安全修复旧 codex-account 脚本改动过的 rollout 文件
+token-usage codex sessions repair --dry-run
+token-usage codex sessions repair --yes
+```
+
+- 这只是客户端本地过滤，不是服务端授权：解除隔离后跨账号会话内容会发送到当前账号 API，交互确认会显示该隐私警告。`switch`、`list`、`status`、`login` 和裸 `tu codex` 都不会自动修改会话文件。
+- 修改需要显式确认；非交互环境必须加 `--yes`，`--dry-run` 不写任何文件；写入前会停止官方 daemon，检测到运行中的 Codex 进程时拒绝执行。TU 还会获取自身存储锁、官方 `.tmp/rollout-maintenance.lock` 以及每个 thread 的非阻塞 `thread-writer-locks/<thread_id>.lock`。
+- `unscope` 移除 JSONL 首行的三个字段，并在事务中清理 `state_5.sqlite` 对应 creator 列；只替换首行，其余字节流式原样复制，并通过尾部空格保持首行字节长度完全不变，从而不破坏 `thread_history_1.sqlite` 的偏移。TU 绝不修改 `thread_history_1.sqlite` 本身。若 `cli_resume_account_check` 开启，creator 字段与 SQLite 列都会完整清理。
+- 完整的 SQLite 清理/恢复依赖 `PATH` 中的 `sqlite3` CLI（不引入 CGO 或嵌入式 SQLite 依赖）。若存在 `state_5.sqlite` 但 `sqlite3` 不可用或事务失败，TU 会在写入前拒绝，不做半套修改；执行中失败会回滚文件与 SQLite。
+- 备份只保存恢复所需的首行原始字节（base64）、哈希元数据与追加式 journal，存放在 `~/.config/token-usage/codex/session-backups/`（0700/0600）。不会输出完整对话、邮箱或令牌；备份需由用户手动清理旧 manifest。`restore` 只信任 TU 自己的版本化完整性校验备份，当前首行与 TU 写入后的预期哈希不一致（官方 revert/fork/migrate/压缩改动）时跳过并报告冲突，路径迁移时按 thread ID 查找。
+- `.jsonl.zst` 与 `archived_sessions` 会话会被检测并明确标记为暂不支持，不会静默声称已处理。旧的 `~/.codex/accounts/unscope-backup.jsonl` 只做只读检测，绝不直接信任或恢复；`sessions repair` 修复旧脚本改动过的文件时会保持当前首行字节长度不变，避免缩短首行破坏历史偏移。
+
 ### 诊断
 
 ```bash

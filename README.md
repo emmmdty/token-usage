@@ -331,6 +331,68 @@ token-usage codex remove work
   local JWT expiry prechecks, and no retry on 401/403/429. `--refresh` still
   respects a per-account minimum request interval.
 
+#### Cross-account session sharing
+
+Codex 0.177.4 stores `account_scoped`, `creator_user_id`, and
+`creator_account_id` in rollout metadata and mirrors creator columns in
+`state_5.sqlite`. TU can explicitly remove that scoping so sessions remain
+visible after switching accounts:
+
+```bash
+# Read-only audit: scoped/unscoped counts, creator fields, legacy helper
+# changes, paginated projection risks, daemon/process state, SQLite rows,
+# cli_resume_account_check, TU backups and the old helper backup
+token-usage codex sessions status
+
+# Preview or apply unscoping (all sessions by default, or pass session IDs)
+token-usage codex unscope --dry-run
+token-usage codex unscope --all --yes
+
+# Restore from TU's versioned backups (all, session IDs, or one backup ID)
+token-usage codex restore --dry-run
+token-usage codex restore --all --yes
+token-usage codex restore --backup <backup-id> --yes
+
+# Safely clean rollout files modified by the old codex-account helper
+token-usage codex sessions repair --dry-run
+token-usage codex sessions repair --yes
+```
+
+- This is local client-side filtering, not server authorization. Unscoping
+  means cross-account session content will be sent to the current account's
+  API; interactive confirmation shows that privacy warning. `switch`,
+  `list`, `status`, `login`, and bare `tu codex` never modify session files.
+- Modifications require explicit confirmation; non-interactive use requires
+  `--yes`, `--dry-run` writes nothing, and writes stop the official daemon and
+  refuse while any Codex process is running. TU also takes its store lock,
+  the official `.tmp/rollout-maintenance.lock`, and non-blocking per-thread
+  `thread-writer-locks/<thread_id>.lock` locks.
+- `unscope` removes the three JSONL metadata fields and clears matching
+  `state_5.sqlite` creator columns in a transaction. Only the first line is
+  edited (other bytes are streamed unchanged); trailing spaces keep the
+  first-line byte length identical so `thread_history_1.sqlite` offsets stay
+  valid. `thread_history_1.sqlite` itself is never modified. When
+  `cli_resume_account_check` is enabled, creator fields and SQLite columns
+  must both be cleaned.
+- Complete SQLite cleanup/restore uses the `sqlite3` CLI on `PATH` (TU does
+  not add a CGO or embedded SQLite dependency). If `state_5.sqlite` exists
+  but `sqlite3` is unavailable or the transaction fails, TU refuses before
+  half-applying the operation and rolls back files/SQLite on errors.
+- Backups keep only the original first-line bytes (base64), metadata hashes
+  and an append-only journal under
+  `~/.config/token-usage/codex/session-backups/` (0700/0600). No full
+  conversation, email or token is printed. Backups are retained until you
+  remove old manifests manually. `restore` only trusts TU's versioned,
+  integrity-checked manifests and skips files whose current first line was
+  changed by official revert/fork/migrate/compression, resolving moved paths
+  by thread ID.
+- `.jsonl.zst` and `archived_sessions` sessions are detected and reported as
+  unsupported rather than silently claimed as processed. The old
+  `~/.codex/accounts/unscope-backup.jsonl` is read-only detected and never
+  restored directly; `sessions repair` cleans legacy-modified files while
+  preserving their current first-line byte length to avoid shrinking history
+  offsets.
+
 ### Diagnostics
 
 ```bash

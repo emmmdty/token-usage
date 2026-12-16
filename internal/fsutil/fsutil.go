@@ -45,5 +45,17 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
+	SyncDir(dir)
 	return nil
+}
+
+// SyncDir fsyncs a directory after an atomic rename. Some platforms do not
+// support fsync on directories, so errors are intentionally best-effort.
+func SyncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }
