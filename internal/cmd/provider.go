@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
 
 	"errors"
 	"github.com/emmmdty/token-usage/internal/auth"
@@ -56,7 +57,7 @@ details add credential source, masked key id and plan.`,
 		if err != nil {
 			return err
 		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		cfg, err := config.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -104,6 +105,18 @@ func isPresetProviderID(id string) bool {
 // runProviderAdd implements both `tu provider` (scanAccounts=true, the
 // action-first flow) and `tu provider add` (scanAccounts=false, definition
 // only, matching its help text).
+func validProviderID(name string) bool {
+	if name == "" || strings.ContainsAny(name, " /\\:") {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error {
 	cfgPath, err := getConfigPath()
 	if err != nil {
@@ -220,16 +233,16 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 			}
 			if !scanAccounts {
 				if id == "volcengine" || id == "bailian" {
-					fmt.Printf(i18n.T("output.provider.add_preset_cli")+"\n", providerDisplayName(cfg, id), id)
+					fmt.Printf(i18n.T("output.provider.add_preset_cli")+"\n", providerDisplayName(cfg, id), display.SanitizeControl(id))
 				} else {
-					fmt.Printf(i18n.T("output.provider.add_preset")+"\n", providerDisplayName(cfg, id), id)
+					fmt.Printf(i18n.T("output.provider.add_preset")+"\n", providerDisplayName(cfg, id), display.SanitizeControl(id))
 				}
 				return nil
 			}
 			if id == "volcengine" || id == "bailian" {
 				fmt.Printf(i18n.T("output.provider.add_preset_coding")+"\n", providerDisplayName(cfg, id))
 			} else {
-				fmt.Printf(i18n.T("output.provider.add_preset")+"\n", providerDisplayName(cfg, id), id)
+				fmt.Printf(i18n.T("output.provider.add_preset")+"\n", providerDisplayName(cfg, id), display.SanitizeControl(id))
 			}
 			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
 		}
@@ -242,7 +255,7 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 				}
 			}
 			if !scanAccounts {
-				fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, id), id)
+				fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, id), display.SanitizeControl(id))
 				return nil
 			}
 			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
@@ -263,7 +276,7 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 			return err
 		}
 	}
-	if strings.ContainsAny(name, " \n\x00:") {
+	if !validProviderID(name) {
 		return errors.New(i18n.T("error.provider.name_spaces"))
 	}
 	if _, exists := cfg.Providers[name]; exists {
@@ -285,7 +298,7 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
 	}
-	fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, name), name)
+	fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, name), display.SanitizeControl(name))
 	if !scanAccounts {
 		return nil
 	}
@@ -357,27 +370,27 @@ func renderProviderList(cfg *config.Config) string {
 		b.WriteString("\n  " + mode.heading() + "\n")
 		for _, r := range rows {
 			fmt.Fprintf(&b, "  %s  %s  %s  %s",
-				padDisplay(r.id, idW),
-				padDisplay(r.display, nameW),
+				padDisplay(display.SanitizeControl(r.id), idW),
+				padDisplay(display.SanitizeControl(r.display), nameW),
 				padDisplay(r.state, stateW),
 				accountCountLabel(len(r.accounts)))
 			if r.defAcc != "" {
-				fmt.Fprintf(&b, "  "+i18n.T("output.provider.list.default"), display.MaskAccount(r.defAcc))
+				fmt.Fprintf(&b, "  "+i18n.T("output.provider.list.default"), display.SanitizeControl(display.MaskAccount(r.defAcc)))
 			}
 			b.WriteString("\n")
 			for _, name := range sortedAccountNames(r.accounts) {
 				acc := r.accounts[name]
 				detail := accountSourceLabel(acc)
 				if acc.KeyID != "" {
-					detail += "  " + i18n.T("output.provider.list.key") + ": sk-..." + acc.KeyID
+					detail += "  " + i18n.T("output.provider.list.key") + ": sk-..." + display.SanitizeControl(acc.KeyID)
 				}
 				if acc.Plan != "" {
-					detail += "  " + i18n.T("output.provider.list.plan") + ": " + acc.Plan
+					detail += "  " + i18n.T("output.provider.list.plan") + ": " + display.SanitizeControl(acc.Plan)
 				}
 				if acc.OpencodeAuth != "" {
-					detail += "  " + i18n.T("output.provider.list.opencode_auth") + ": " + acc.OpencodeAuth
+					detail += "  " + i18n.T("output.provider.list.opencode_auth") + ": " + display.SanitizeControl(acc.OpencodeAuth)
 				}
-				fmt.Fprintf(&b, "      %s %s\n", padDisplay(display.MaskAccount(name), 16), detail)
+				fmt.Fprintf(&b, "      %s %s\n", padDisplay(display.SanitizeControl(display.MaskAccount(name)), 16), display.SanitizeControl(detail))
 			}
 		}
 	}
@@ -532,7 +545,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 			}
 			accountName = name
 		}
-		if strings.ContainsAny(accountName, "/\n\x00:") {
+		if !validAccountName(accountName) {
 			return errors.New(i18n.T("error.account.name_invalid"))
 		}
 		// Check before storing: a failed add must not overwrite the key of
@@ -561,7 +574,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	if validated {
 		acc.LastVerified = timeNow()
 	}
-	if strings.ContainsAny(accountName, "/\n\x00:") {
+	if !validAccountName(accountName) {
 		return errors.New(i18n.T("error.account.name_invalid"))
 	}
 
@@ -678,23 +691,33 @@ are kept); re-enable with 'token-usage provider enable <provider>'.`,
 
 		if c, ok := cfg.Custom[id]; ok {
 			display := providerDisplayName(cfg, id)
+			accountNames := make([]string, 0, len(c.Accounts))
 			for accName := range c.Accounts {
-				_ = auth.DeleteAPIKey("token-usage", id+"/"+accName)
+				accountNames = append(accountNames, accName)
 			}
 			delete(cfg.Custom, id)
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
+			var cleanupErr error
+			for _, accName := range accountNames {
+				if err := auth.DeleteAPIKey("token-usage", id+"/"+accName); err != nil && cleanupErr == nil {
+					cleanupErr = err
+				}
+			}
 			fmt.Printf("%s", i18n.T("output.provider.remove.custom_removed", display)+"\n")
+			if cleanupErr != nil {
+				return fmt.Errorf("%s", i18n.T("error.provider.remove_key_cleanup", cleanupErr))
+			}
 			return nil
 		}
 		if _, ok := cfg.Providers[id]; ok {
-			display := providerDisplayName(cfg, id)
+			displayName := providerDisplayName(cfg, id)
 			ensureProviderEnabled(cfg, id, false)
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
-			fmt.Printf("%s", i18n.T("output.provider.remove.preset_disabled", display, id)+"\n")
+			fmt.Printf("%s", i18n.T("output.provider.remove.preset_disabled", displayName, display.SanitizeControl(id))+"\n")
 			return nil
 		}
 		return fmt.Errorf("%s", i18n.T("error.provider.not_found", id))

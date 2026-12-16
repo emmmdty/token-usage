@@ -124,6 +124,20 @@ func TestCheckArkcliSsoSilentForAksk(t *testing.T) {
 	}
 }
 
+// A whoami response with logged_in=false must warn even when sso_expired
+// is false (for example a fresh, never-logged-in HOME).
+func TestCheckArkcliSsoWarnsWhenNotLoggedIn(t *testing.T) {
+	defer stubArkcliSso(true, provider.ArkcliHomeStatus{LoggedIn: false, SsoExpired: false}, nil)()
+
+	checks := checkArkcliSso(volcengineTestCfg(true), nil)
+	if len(checks) != 2 {
+		t.Fatalf("expected one WARN per account, got %d: %+v", len(checks), checks)
+	}
+	if checks[0].status != "WARN" {
+		t.Errorf("expected WARN, got %q", checks[0].status)
+	}
+}
+
 // A whoami failure (e.g. HOME never logged in) must warn, not crash.
 func TestCheckArkcliSsoWarnsOnWhoamiFailure(t *testing.T) {
 	defer stubArkcliSso(true, provider.ArkcliHomeStatus{}, errors.New("exit status 1"))()

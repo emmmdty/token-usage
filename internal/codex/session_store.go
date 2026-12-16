@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,7 +20,7 @@ import (
 )
 
 const (
-	sessionBackupSchemaVersion = 1
+	sessionBackupSchemaVersion = 2
 
 	phasePrepared      = "prepared"
 	phaseFilesWriting  = "files_writing"
@@ -178,13 +179,26 @@ func validateBackupManifest(man *SessionBackupManifest) error {
 	if man.Integrity == "" || man.Integrity != want {
 		return errors.New("backup integrity checksum mismatch")
 	}
-	if len(man.Entries) == 0 {
+	return validateBackupEntries(man.Entries)
+}
+
+func validateBackupEntries(entries []SessionBackupEntry) error {
+	if len(entries) == 0 {
 		return errors.New("backup has no entries")
 	}
-	for idx := range man.Entries {
-		e := &man.Entries[idx]
+	for idx := range entries {
+		e := &entries[idx]
 		if e.ThreadID == "" || e.Path == "" {
 			return errors.New("backup entry missing thread or path")
+		}
+		if !threadIDPattern.MatchString(e.ThreadID) {
+			return errors.New("backup entry has an invalid thread id")
+		}
+		if e.RolloutID != "" && !threadIDPattern.MatchString(e.RolloutID) {
+			return errors.New("backup entry has an invalid rollout id")
+		}
+		if !filepath.IsAbs(e.Path) || strings.ContainsRune(e.Path, 0) {
+			return errors.New("backup entry has an invalid path")
 		}
 		orig, err := base64.StdEncoding.DecodeString(e.OriginalFirstLine)
 		if err != nil {
@@ -203,6 +217,14 @@ func validateBackupManifest(man *SessionBackupManifest) error {
 		} else if e.ModifiedSHA256 != e.OriginalSHA256 {
 			return errors.New("unchanged backup entry has different modified checksum")
 		}
+		if e.SQLiteOld != nil {
+			if e.SQLiteOld.ThreadID != e.ThreadID || !threadIDPattern.MatchString(e.SQLiteOld.ThreadID) {
+				return errors.New("backup sqlite creator record does not match thread id")
+			}
+			if !e.SQLiteOld.hasValue() {
+				return errors.New("backup sqlite creator record has no values")
+			}
+		}
 	}
 	return nil
 }
@@ -217,6 +239,9 @@ func (s *sessionBackupStore) writeManifest(man *SessionBackupManifest) error {
 		return err
 	}
 	man.Integrity = integrity
+	if err := validateBackupManifest(man); err != nil {
+		return fmt.Errorf("invalid backup manifest: %w", err)
+	}
 	data, err := json.MarshalIndent(man, "", "  ")
 	if err != nil {
 		return err
@@ -230,6 +255,113 @@ func (s *sessionBackupStore) writeManifest(man *SessionBackupManifest) error {
 	return nil
 }
 
+// legacy* structs mirror schema version 1 manifests, whose sqlite_old
+// creator values were stored as plaintext before migration to base64 encoding.
+type legacyCreatorRecord struct {
+	ThreadID    string  `json:"thread_id"`
+	CreatorUser *string `json:"creator_user_id"`
+	CreatorAcct *string `json:"creator_account_id"`
+}
+
+type legacySessionBackupEntry struct {
+	ThreadID          string               `json:"thread_id"`
+	RolloutID         string               `json:"rollout_id,omitempty"`
+	SessionID         string               `json:"session_id,omitempty"`
+	Path              string               `json:"path"`
+	OriginalFirstLine string               `json:"original_first_line_base64"`
+	OriginalLength    int                  `json:"original_length"`
+	OriginalSHA256    string               `json:"original_sha256"`
+	ModifiedLength    int                  `json:"modified_length"`
+	ModifiedSHA256    string               `json:"modified_sha256"`
+	FileChanged       bool                 `json:"file_changed"`
+	Legacy            bool                 `json:"legacy,omitempty"`
+	OriginalMode      uint32               `json:"original_mode,omitempty"`
+	OriginalFileSize  int64                `json:"original_file_size"`
+	OriginalModTimeNS int64                `json:"original_mod_time_ns"`
+	SQLiteOld         *legacyCreatorRecord `json:"sqlite_old,omitempty"`
+	SQLiteCleared     bool                 `json:"sqlite_cleared,omitempty"`
+	RestoredAt        *time.Time           `json:"restored_at,omitempty"`
+}
+
+type legacySessionBackupManifest struct {
+	SchemaVersion int                        `json:"schema_version"`
+	BackupID      string                     `json:"backup_id"`
+	CreatedAt     time.Time                  `json:"created_at"`
+	UpdatedAt     time.Time                  `json:"updated_at"`
+	ToolVersion   string                     `json:"tool_version"`
+	Command       string                     `json:"command"`
+	Phase         string                     `json:"phase"`
+	Entries       []legacySessionBackupEntry `json:"entries"`
+	Integrity     string                     `json:"integrity_sha256"`
+}
+
+func (m *legacySessionBackupManifest) computeLegacyIntegrity() (string, error) {
+	cp := *m
+	cp.Integrity = ""
+	data, err := json.Marshal(cp)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (m *legacySessionBackupManifest) toCurrent() SessionBackupManifest {
+	out := SessionBackupManifest{
+		SchemaVersion: sessionBackupSchemaVersion,
+		BackupID:      m.BackupID,
+		CreatedAt:     m.CreatedAt,
+		UpdatedAt:     m.UpdatedAt,
+		ToolVersion:   m.ToolVersion,
+		Command:       m.Command,
+		Phase:         m.Phase,
+	}
+	for _, e := range m.Entries {
+		rolloutID := e.RolloutID
+		if rolloutID != "" && !threadIDPattern.MatchString(rolloutID) {
+			rolloutID = e.ThreadID
+		}
+		path := e.Path
+		if !filepath.IsAbs(path) {
+			if abs, err := filepath.Abs(path); err == nil {
+				path = filepath.Clean(abs)
+			}
+		}
+		entry := SessionBackupEntry{
+			ThreadID:          e.ThreadID,
+			RolloutID:         rolloutID,
+			SessionID:         e.SessionID,
+			Path:              path,
+			OriginalFirstLine: e.OriginalFirstLine,
+			OriginalLength:    e.OriginalLength,
+			OriginalSHA256:    e.OriginalSHA256,
+			ModifiedLength:    e.ModifiedLength,
+			ModifiedSHA256:    e.ModifiedSHA256,
+			FileChanged:       e.FileChanged,
+			Legacy:            e.Legacy,
+			OriginalMode:      e.OriginalMode,
+			OriginalFileSize:  e.OriginalFileSize,
+			OriginalModTimeNS: e.OriginalModTimeNS,
+			SQLiteCleared:     e.SQLiteCleared,
+			RestoredAt:        e.RestoredAt,
+		}
+		if e.SQLiteOld != nil {
+			rec := CreatorRecord{ThreadID: e.SQLiteOld.ThreadID}
+			if e.SQLiteOld.CreatorUser != nil {
+				v := *e.SQLiteOld.CreatorUser
+				rec.CreatorUser = &v
+			}
+			if e.SQLiteOld.CreatorAcct != nil {
+				v := *e.SQLiteOld.CreatorAcct
+				rec.CreatorAcct = &v
+			}
+			entry.SQLiteOld = &rec
+		}
+		out.Entries = append(out.Entries, entry)
+	}
+	return out
+}
+
 func (s *sessionBackupStore) readManifest(id string) (*SessionBackupManifest, error) {
 	if !validBackupID(id) {
 		return nil, errors.New("invalid backup id")
@@ -239,17 +371,48 @@ func (s *sessionBackupStore) readManifest(id string) (*SessionBackupManifest, er
 	if err != nil {
 		return nil, err
 	}
-	var man SessionBackupManifest
-	if err := json.Unmarshal(data, &man); err != nil {
+	var probe struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
 		return nil, fmt.Errorf("backup manifest corrupt: %w", err)
 	}
-	if man.BackupID != id {
-		return nil, errors.New("backup id does not match manifest filename")
+	switch probe.SchemaVersion {
+	case 1:
+		var legacy legacySessionBackupManifest
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return nil, fmt.Errorf("backup manifest corrupt: %w", err)
+		}
+		if legacy.BackupID != id {
+			return nil, errors.New("backup id does not match manifest filename")
+		}
+		want, err := legacy.computeLegacyIntegrity()
+		if err != nil {
+			return nil, err
+		}
+		if legacy.Integrity == "" || legacy.Integrity != want {
+			return nil, errors.New("backup integrity checksum mismatch")
+		}
+		man := legacy.toCurrent()
+		if err := validateBackupEntries(man.Entries); err != nil {
+			return nil, err
+		}
+		return &man, nil
+	case sessionBackupSchemaVersion:
+		var man SessionBackupManifest
+		if err := json.Unmarshal(data, &man); err != nil {
+			return nil, fmt.Errorf("backup manifest corrupt: %w", err)
+		}
+		if man.BackupID != id {
+			return nil, errors.New("backup id does not match manifest filename")
+		}
+		if err := validateBackupManifest(&man); err != nil {
+			return nil, err
+		}
+		return &man, nil
+	default:
+		return nil, fmt.Errorf("unsupported backup schema version %d", probe.SchemaVersion)
 	}
-	if err := validateBackupManifest(&man); err != nil {
-		return nil, err
-	}
-	return &man, nil
 }
 
 func (s *sessionBackupStore) loadManifests() ([]SessionBackupManifest, []string, int, error) {
@@ -340,7 +503,7 @@ func legacyUnscopeBackupInfo(codexHome string) (bool, int) {
 		if n > 0 {
 			chunk := buf[:n]
 			for len(chunk) > 0 {
-				idx := strings.IndexByte(string(chunk), '\n')
+				idx := bytes.IndexByte(chunk, '\n')
 				if idx < 0 {
 					line = append(line, chunk...)
 					if len(line) > 1<<20 {

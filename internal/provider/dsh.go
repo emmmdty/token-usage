@@ -72,8 +72,12 @@ func (p *DSHDeepSeekProvider) GetUsage() (*Usage, error) {
 		return nil, fmt.Errorf("%s", i18n.T("provider.dsh.http_error", resp.StatusCode))
 	}
 
+	body, err := readProviderBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%s", i18n.T("provider.dsh.decode_failed", err))
+	}
 	var out dshSummary
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.dsh.decode_failed", err))
 	}
 	normal := out.Data.BizData.NormalWallets

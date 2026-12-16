@@ -78,11 +78,18 @@ func ExpandPath(path string) string {
 // DefaultCodexHome returns $CODEX_HOME or ~/.codex.
 func DefaultCodexHome() (string, error) {
 	if env := strings.TrimSpace(os.Getenv("CODEX_HOME")); env != "" {
-		return ExpandPath(env), nil
+		path := ExpandPath(env)
+		if abs, err := filepath.Abs(path); err == nil {
+			return filepath.Clean(abs), nil
+		}
+		return filepath.Clean(path), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
+	}
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
 	}
 	return filepath.Join(home, ".codex"), nil
 }

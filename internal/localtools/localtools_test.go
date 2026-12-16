@@ -2,6 +2,7 @@ package localtools
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -253,4 +254,33 @@ func TestZCodeProviderScanAndResolve(t *testing.T) {
 		return
 	}
 	t.Fatal("no zcode candidate")
+}
+
+func TestMiniMaxRegionAndExpiryResolution(t *testing.T) {
+	home := testHome(t)
+	writeAuth := func(region, token string, expires int64) {
+		dir := filepath.Join(home, ".minimax", "auth", "prod", region, "mcode-public")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		auth := fmt.Sprintf(`{"records":{"shared-key":{"accessToken":%q,"expiresAtMs":%d}}}`, token, expires)
+		if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(auth), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAuth("cn", "cn-token", 9999999999999)
+	writeAuth("global", "global-token", 9999999999999)
+	secret, _, err := Resolve(config.Account{LocalTool: "mcode", LocalRef: "mcode:cn:shared-key", LocalHome: home})
+	if err != nil || secret != "cn-token" {
+		t.Fatalf("cn resolve = %q, %v", secret, err)
+	}
+	secret, _, err = Resolve(config.Account{LocalTool: "mcode", LocalRef: "mcode:global:shared-key", LocalHome: home})
+	if err != nil || secret != "global-token" {
+		t.Fatalf("global resolve = %q, %v", secret, err)
+	}
+	// Expired token must be rejected even if the record exists.
+	writeAuth("cn", "cn-token", 1)
+	if _, _, err := Resolve(config.Account{LocalTool: "mcode", LocalRef: "mcode:cn:shared-key", LocalHome: home}); err == nil {
+		t.Fatal("expected expired MiniMax login to be rejected")
+	}
 }

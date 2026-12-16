@@ -26,7 +26,7 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
 - **Account masking** — names, phone numbers and emails keep their first and last characters; generic labels such as main/local stay intact
-- **Secure storage** — API keys stored in system keyring, with fallback to encrypted config
+- **Secure storage** — API keys stored in system keyring, with fallback to an encrypted secrets file
 - **Concurrent queries with short-lived caches** — parallel quota fetching; slow official CLIs (agy/arkcli/bl) are cached briefly for faster warm runs; `--refresh` bypasses them
 
 ## Supported Providers
@@ -316,7 +316,7 @@ token-usage codex status
 token-usage codex remove work
 ```
 
-- `list`/`status` are read-only and never touch `~/.codex`. Discovery recurses
+- `list`/`status`/`sessions status` and all `--dry-run` commands are read-only and never create config or session files. Discovery recurses
   under `$CODEX_HOME` (default `~/.codex`) and any configured
   `providers.codex.auth_dirs`, identifies auth files by their contents
   (`tokens.access_token`) rather than extension, skips symlinks/data dirs,
@@ -378,11 +378,12 @@ token-usage codex sessions repair --yes
   not add a CGO or embedded SQLite dependency). If `state_5.sqlite` exists
   but `sqlite3` is unavailable or the transaction fails, TU refuses before
   half-applying the operation and rolls back files/SQLite on errors.
-- Backups keep only the original first-line bytes (base64), metadata hashes
-  and an append-only journal under
+- Backups keep the original first-line bytes (base64), base64-encoded SQLite
+  creator values, metadata hashes and an append-only journal under
   `~/.config/token-usage/codex/session-backups/` (0700/0600). No full
   conversation, email or token is printed. Backups are retained until you
-  remove old manifests manually. `restore` only trusts TU's versioned,
+  remove old manifests manually; a manifest marked `recovery_failed` must be
+  inspected/removed manually before further session writes. `restore` only trusts TU's versioned,
   integrity-checked manifests and skips files whose current first line was
   changed by official revert/fork/migrate/compression, resolving moved paths
   by thread ID.
@@ -474,6 +475,8 @@ TOKEN_USAGE_LANG=zh token-usage
 | `-n, --account` | Specify account |
 | `-o, --output` | Output to file |
 | `--no-color` | Disable color output |
+| `--refresh` | Bypass short-lived quota caches (also `TOKEN_USAGE_REFRESH`) |
+| `--lang` | Set display language for this run (`en` or `zh`) |
 
 ## Configuration
 
@@ -567,16 +570,20 @@ use_master_password: false
 | `TOKEN_USAGE_MASTER_PASSWORD` | Master password for encrypted storage |
 | `TOKEN_USAGE_KEYRING_PASSWORD` | Password for keyring file backend |
 | `TOKEN_USAGE_LANG` | Display language override (`zh` or `en`) |
-| `ARKCLI_SKIP_POSTINSTALL` | Skip ark-cli installer side effects (agent skill injection) |
 | `TOKEN_USAGE_KEYRING_DISABLED` | Disable system keyring probing and use the encrypted file backend (headless/CI environments) |
+| `TOKEN_USAGE_REFRESH` | Any non-empty value bypasses short-lived quota caches |
+| `TOKEN_USAGE_CODEX_BIN` | Override the Codex CLI binary path |
+| `TOKEN_USAGE_CODEX_CACHE_DIR` | Override the Codex quota cache directory |
+| `TOKEN_USAGE_DEBUG` | Non-empty value writes Claude raw API responses to `~/.config/token-usage/claude_debug.log` (sensitive; delete after debugging) |
 
 ## Security
 
 - API keys are stored in the system keyring (Linux: Secret Service, macOS: Keychain, Windows: Credential Manager)
 - Config file only stores the last 6 characters of each key ID (`sk-...XXXXXX`)
-- Falls back to AES-256-GCM encrypted config file if keyring is unavailable
-- Master password option for encrypted config
-- Config and secrets files use restrictive permissions (0600)
+- Falls back to an AES-256-GCM encrypted secrets file (`~/.config/token-usage/secrets.enc`) if the keyring is unavailable
+- With `use_master_password` off/unset, the encrypted-file fallback uses a fixed documented password and is only obfuscation against casual inspection; set `use_master_password: true` (or `TOKEN_USAGE_MASTER_PASSWORD`) for real protection
+- Child CLIs (`agy`, `bl`, `arkcli`, `opencode`) inherit a sanitized environment without TU/provider secrets
+- Config and secrets files use restrictive permissions (0600); secrets file access is serialized across processes on Windows and Unix
 
 ## Exit codes
 

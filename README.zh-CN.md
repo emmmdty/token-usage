@@ -26,7 +26,7 @@
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
 - **账户掩码** —— 账户名、手机号、邮箱首尾可见、中间隐藏；main、local 等通用标签保持原样
-- **安全存储** —— API 密钥存入系统 keyring，不可用时回退到加密配置文件
+- **安全存储** —— API 密钥存入系统 keyring，不可用时回退到加密的 secrets 文件
 - **并发查询与短时缓存** —— 并行拉取配额；慢速官方 CLI（agy/arkcli/bl）结果短时缓存，热启动更快，`--refresh` 强制刷新
 
 ## 支持的服务商
@@ -322,7 +322,7 @@ token-usage codex status
 token-usage codex remove work
 ```
 
-- `list/status` 只读，不访问网络，也不会修改 `~/.codex`。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
+- `list/status`/`sessions status` 以及所有 `--dry-run` 命令只读，不访问网络，也不会创建 config 或修改 `~/.codex`。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
 - TU 绝不调用 OAuth 刷新接口，也不解析后重写 auth JSON；账号快照按原始字节以 0600 存放在 `~/.config/token-usage/codex/accounts/`。
 - `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。
 - Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。
@@ -354,7 +354,7 @@ token-usage codex sessions repair --yes
 - 修改需要显式确认；非交互环境必须加 `--yes`，`--dry-run` 不写任何文件；写入前会停止官方 daemon，检测到运行中的 Codex 进程时拒绝执行。TU 还会获取自身存储锁、官方 `.tmp/rollout-maintenance.lock` 以及每个 thread 的非阻塞 `thread-writer-locks/<thread_id>.lock`。
 - `unscope` 移除 JSONL 首行的三个字段，并在事务中清理 `state_5.sqlite` 对应 creator 列；只替换首行，其余字节流式原样复制，并通过尾部空格保持首行字节长度完全不变，从而不破坏 `thread_history_1.sqlite` 的偏移。TU 绝不修改 `thread_history_1.sqlite` 本身。若 `cli_resume_account_check` 开启，creator 字段与 SQLite 列都会完整清理。
 - 完整的 SQLite 清理/恢复依赖 `PATH` 中的 `sqlite3` CLI（不引入 CGO 或嵌入式 SQLite 依赖）。若存在 `state_5.sqlite` 但 `sqlite3` 不可用或事务失败，TU 会在写入前拒绝，不做半套修改；执行中失败会回滚文件与 SQLite。
-- 备份只保存恢复所需的首行原始字节（base64）、哈希元数据与追加式 journal，存放在 `~/.config/token-usage/codex/session-backups/`（0700/0600）。不会输出完整对话、邮箱或令牌；备份需由用户手动清理旧 manifest。`restore` 只信任 TU 自己的版本化完整性校验备份，当前首行与 TU 写入后的预期哈希不一致（官方 revert/fork/migrate/压缩改动）时跳过并报告冲突，路径迁移时按 thread ID 查找。
+- 备份只保存恢复所需的首行原始字节（base64）、同样以 base64 保存的 SQLite creator 旧值、哈希元数据与追加式 journal，存放在 `~/.config/token-usage/codex/session-backups/`（0700/0600）。不会输出完整对话、邮箱或令牌；备份需由用户手动清理旧 manifest；标记为 `recovery_failed` 的 manifest 需人工检查/移除后才能继续会话写入。`restore` 只信任 TU 自己的版本化完整性校验备份，当前首行与 TU 写入后的预期哈希不一致（官方 revert/fork/migrate/压缩改动）时跳过并报告冲突，路径迁移时按 thread ID 查找。
 - `.jsonl.zst` 与 `archived_sessions` 会话会被检测并明确标记为暂不支持，不会静默声称已处理。旧的 `~/.codex/accounts/unscope-backup.jsonl` 只做只读检测，绝不直接信任或恢复；`sessions repair` 修复旧脚本改动过的文件时会保持当前首行字节长度不变，避免缩短首行破坏历史偏移。
 
 ### 诊断
@@ -436,6 +436,8 @@ TOKEN_USAGE_LANG=zh token-usage
 | `-n, --account` | 指定账户 |
 | `-o, --output` | 输出到文件 |
 | `--no-color` | 关闭彩色输出 |
+| `--refresh` | 绕过短时配额缓存（也支持 `TOKEN_USAGE_REFRESH`） |
+| `--lang` | 设置本次运行的显示语言（`en` 或 `zh`） |
 
 ## 配置
 
@@ -529,16 +531,20 @@ use_master_password: false
 | `TOKEN_USAGE_MASTER_PASSWORD` | 加密存储的主密码 |
 | `TOKEN_USAGE_KEYRING_PASSWORD` | keyring 文件后端的密码 |
 | `TOKEN_USAGE_LANG` | 显示语言覆盖（`zh` 或 `en`） |
-| `ARKCLI_SKIP_POSTINSTALL` | 跳过 ark-cli 安装器的副作用（agent skill 注入） |
 | `TOKEN_USAGE_KEYRING_DISABLED` | 禁用系统 keyring 探测，改用加密文件后端（适用于无 keyring 的环境） |
+| `TOKEN_USAGE_REFRESH` | 任意非空值绕过短时配额缓存 |
+| `TOKEN_USAGE_CODEX_BIN` | 覆盖 Codex CLI 二进制路径 |
+| `TOKEN_USAGE_CODEX_CACHE_DIR` | 覆盖 Codex 配额缓存目录 |
+| `TOKEN_USAGE_DEBUG` | 非空时把 Claude 原始 API 响应写入 `~/.config/token-usage/claude_debug.log`（含敏感信息，排查后请删除） |
 
 ## 安全
 
 - API 密钥存储在系统 keyring（Linux: Secret Service，macOS: Keychain，Windows: Credential Manager）
 - 配置文件只保存密钥 ID 的最后 6 位（`sk-...XXXXXX`）
-- keyring 不可用时回退到 AES-256-GCM 加密配置文件
-- 加密配置可选用主密码
-- 配置与密钥文件使用受限权限（0600）
+- keyring 不可用时回退到 AES-256-GCM 加密的 secrets 文件（`~/.config/token-usage/secrets.enc`）
+- 未开启 `use_master_password` 时，加密文件回退使用固定公开密码，只相当于防止随意查看的混淆；如需真正保护请开启 `use_master_password: true` 或设置 `TOKEN_USAGE_MASTER_PASSWORD`
+- 第三方 CLI（`agy`、`bl`、`arkcli`、`opencode`）只会继承清洗后的环境变量，不传递 TU/服务商密钥
+- 配置与密钥文件使用受限权限（0600）；Windows 与 Unix 上 secrets 文件访问均有跨进程锁
 
 ## 退出码
 

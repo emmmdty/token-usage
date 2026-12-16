@@ -12,7 +12,7 @@ import (
 )
 
 // configExistedAtStartup records whether the config file was present before
-// resolveLanguage called LoadOrCreateConfig (which creates a default file).
+// resolveLanguage called LoadConfig (which never creates a missing file).
 // The first-run scan needs this distinction: stat-ing inside a command would
 // always see the file that language resolution just created.
 var configExistedAtStartup bool
@@ -27,7 +27,7 @@ func resolveLanguage() {
 		if _, err := os.Stat(cfgPath); err == nil {
 			configExistedAtStartup = true
 		}
-		if cfg, err := config.LoadOrCreateConfig(cfgPath); err == nil {
+		if cfg, err := config.LoadConfig(cfgPath); err == nil {
 			configLang = cfg.Language
 		}
 	}

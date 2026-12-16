@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -187,12 +188,6 @@ func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Dura
 		return nil, resp.StatusCode, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.decode_response", err))
 	}
 
-	resetAtOrZero := func(t *int64) time.Time {
-		if t == nil {
-			return time.Time{}
-		}
-		return time.Unix(*t, 0)
-	}
 	usage := &Usage{
 		Provider: "codex",
 		PlanType: result.PlanType,
@@ -201,16 +196,25 @@ func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Dura
 	if usage.Account == "" && doc.IDToken != "" {
 		usage.Account = codexAccountEmail(doc.IDToken)
 	}
-	usage.Rolling = QuotaWindow{
-		Percent: int(result.RateLimit.PrimaryWindow.UsedPercent),
-		ResetAt: resetAtOrZero(result.RateLimit.PrimaryWindow.ResetAt),
-		Status:  "ok",
-	}
-	usage.Weekly = QuotaWindow{
-		Percent: int(result.RateLimit.SecondaryWindow.UsedPercent),
-		ResetAt: resetAtOrZero(result.RateLimit.SecondaryWindow.ResetAt),
-		Status:  "ok",
-	}
+	now := codexNow()
+	usage.Rolling = codexQuotaWindow(result.RateLimit.PrimaryWindow.UsedPercent,
+		result.RateLimit.PrimaryWindow.ResetAfterSecs, result.RateLimit.PrimaryWindow.ResetAt, now)
+	usage.Weekly = codexQuotaWindow(result.RateLimit.SecondaryWindow.UsedPercent,
+		result.RateLimit.SecondaryWindow.ResetAfterSecs, result.RateLimit.SecondaryWindow.ResetAt, now)
 	usage.Monthly = QuotaWindow{Status: StatusNone}
 	return usage, resp.StatusCode, retryAfter, false, nil
+}
+
+func codexQuotaWindow(usedPercent float64, resetAfterSecs int, resetAt *int64, now time.Time) QuotaWindow {
+	window := QuotaWindow{
+		Percent: clampPercent(int(math.Round(usedPercent))),
+		Status:  "ok",
+	}
+	switch {
+	case resetAt != nil && *resetAt > 0:
+		window.ResetAt = time.Unix(*resetAt, 0)
+	case resetAfterSecs > 0:
+		window.ResetAt = now.Add(time.Duration(resetAfterSecs) * time.Second)
+	}
+	return window
 }

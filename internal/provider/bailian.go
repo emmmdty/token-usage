@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"errors"
+	"github.com/emmmdty/token-usage/internal/envutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 )
 
@@ -66,6 +67,7 @@ func (p *BailianProvider) GetUsage() (*Usage, error) {
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, p.bin, "usage", "coding-plan", "--output", "json")
+		cmd.Env = envutil.SanitizedEnv(nil)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

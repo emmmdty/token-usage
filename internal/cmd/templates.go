@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
 )
@@ -332,18 +333,18 @@ func configuredProviderIDs(cfg *config.Config) []string {
 func providerDisplayName(cfg *config.Config, id string) string {
 	if c, ok := cfg.Custom[id]; ok {
 		if t, ok := customTemplate(c, id); ok && !customNameIsCustom(c.DisplayName) {
-			return t.DisplayName()
+			return display.SanitizeControl(t.DisplayName())
 		}
 		if c.DisplayName != "" {
-			return c.DisplayName
+			return display.SanitizeControl(c.DisplayName)
 		}
 		if name := defaultCustomDisplayName(c.QueryType); name != "" {
-			return name
+			return display.SanitizeControl(name)
 		}
-		return id
+		return display.SanitizeControl(id)
 	}
 	accounts, _, _ := cfg.FindProvider(id)
-	return presetDisplayName(id, planOf(accounts, defaultAccountFor(cfg, id)))
+	return display.SanitizeControl(presetDisplayName(id, planOf(accounts, defaultAccountFor(cfg, id))))
 }
 
 // providerLabel renders a provider for interactive menus.

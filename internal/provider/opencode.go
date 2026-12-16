@@ -93,7 +93,11 @@ func (p *OpenCodeProvider) GetUsage() (*Usage, error) {
 		} `json:"usage"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	body, err := readProviderBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%s", i18n.T("provider.opencode.decode_response", err))
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.opencode.decode_response", err))
 	}
 

@@ -30,7 +30,7 @@ func loadCodexManager() (*codex.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return nil, err
 	}
@@ -257,12 +257,7 @@ running before). OAuth tokens are copied as raw bytes and never refreshed.`,
 }
 
 func sanitizeCell(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return -1
-		}
-		return r
-	}, s)
+	return display.SanitizeControl(s)
 }
 
 func renderCodexList(report codex.ListReport) string {
@@ -315,11 +310,11 @@ func renderCodexList(report codex.ListReport) string {
 	}
 	for _, e := range report.Accounts {
 		if e.Conflict && len(e.ConflictPaths) > 0 {
-			fmt.Fprintf(&out, "\n  %s\n", i18n.T("output.codex.list.conflict", e.Name, strings.Join(e.ConflictPaths, ", ")))
+			fmt.Fprintf(&out, "\n  %s\n", sanitizeCell(i18n.T("output.codex.list.conflict", e.Name, strings.Join(e.ConflictPaths, ", "))))
 		}
 	}
 	for _, note := range report.Notes {
-		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.note_prefix", note))
+		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.note_prefix", sanitizeCell(note)))
 	}
 	return out.String()
 }
@@ -327,29 +322,29 @@ func renderCodexList(report codex.ListReport) string {
 func renderCodexStatus(rep codex.StatusReport) string {
 	var out strings.Builder
 	out.WriteString("\n")
-	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.active_path"), rep.ActivePath)
+	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.active_path"), sanitizeCell(rep.ActivePath))
 	if rep.ActiveExists {
 		fmt.Fprintf(&out, "  %s: %s (%s)\n", i18n.T("output.codex.status.active_account"), sanitizeCell(rep.ActiveAccount), sanitizeCell(rep.ActiveStatus))
 		if rep.ActivePlan != "" {
-			fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.plan"), rep.ActivePlan)
+			fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.plan"), sanitizeCell(rep.ActivePlan))
 		}
 	} else {
-		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.active_account"), rep.ActiveStatus)
+		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.active_account"), sanitizeCell(rep.ActiveStatus))
 		if rep.ActiveError != "" {
-			fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.error"), rep.ActiveError)
+			fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.error"), sanitizeCell(rep.ActiveError))
 		}
 	}
-	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.store"), rep.StoreRoot)
+	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.store"), sanitizeCell(rep.StoreRoot))
 	fmt.Fprintf(&out, "  %s: %d\n", i18n.T("output.codex.status.managed"), rep.ManagedCount)
-	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.daemon"), rep.Daemon)
+	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.daemon"), localizedDaemonState(rep.Daemon))
 	fmt.Fprintf(&out, "  %s: %d\n", i18n.T("output.codex.status.processes"), len(rep.Processes))
 	sort.Slice(rep.Processes, func(i, j int) bool { return rep.Processes[i].PID < rep.Processes[j].PID })
 	for _, p := range rep.Processes {
-		fmt.Fprintf(&out, "    pid=%d %s\n", p.PID, p.Command)
+		fmt.Fprintf(&out, "    pid=%d %s\n", p.PID, sanitizeCell(p.Command))
 	}
 	fmt.Fprintf(&out, "  %s: %d (%s: %d)\n", i18n.T("output.codex.status.discovered"), rep.DiscoveryCount, i18n.T("output.codex.status.conflicts"), rep.ConflictCount)
 	for _, w := range rep.Warnings {
-		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.warning_prefix", w))
+		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.warning_prefix", sanitizeCell(w)))
 	}
 	return out.String()
 }

@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -83,7 +85,9 @@ func copyFileForRead(src, dst string) error {
 }
 
 func (s *sqliteCLI) runQueryJSON(target, sql string) (string, error) {
-	cmd := exec.Command(s.path, "-batch", "-readonly", "-json", "-nofollow", target, sql)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.path, "-batch", "-readonly", "-json", "-nofollow", target, sql)
 	data, err := cmd.Output()
 	if err != nil {
 		msg := ""
@@ -93,6 +97,9 @@ func (s *sqliteCLI) runQueryJSON(target, sql string) (string, error) {
 		}
 		if msg == "" {
 			msg = err.Error()
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			msg = "sqlite3 query timed out"
 		}
 		return "", fmt.Errorf("sqlite3 query failed: %s", msg)
 	}
@@ -110,19 +117,21 @@ func (s *sqliteCLI) QueryJSON(dbPath, sql string) (string, error) {
 	if hasNonEmptyWAL(dbPath) {
 		// Read a temporary copy so WAL data is visible without creating
 		// -shm/-wal files next to the user's database (dry-run/status must be
-		// strictly read-only).
+		// strictly read-only). If the snapshot cannot be made, fail instead
+		// of silently reading a stale main database without its WAL.
 		tmp, err := os.MkdirTemp("", "token-usage-sqlite-*")
-		if err == nil {
-			defer func() { _ = os.RemoveAll(tmp) }()
-			dbCopy := filepath.Join(tmp, filepath.Base(dbPath))
-			copyErr := copyFileForRead(dbPath, dbCopy)
-			if copyErr == nil {
-				copyErr = copyFileForRead(dbPath+"-wal", dbCopy+"-wal")
-			}
-			if copyErr == nil {
-				return s.runQueryJSON(dbCopy, sql)
-			}
+		if err != nil {
+			return "", fmt.Errorf("sqlite3 WAL snapshot failed: %w", err)
 		}
+		defer func() { _ = os.RemoveAll(tmp) }()
+		dbCopy := filepath.Join(tmp, filepath.Base(dbPath))
+		if err := copyFileForRead(dbPath, dbCopy); err != nil {
+			return "", fmt.Errorf("sqlite3 WAL snapshot failed: %w", err)
+		}
+		if err := copyFileForRead(dbPath+"-wal", dbCopy+"-wal"); err != nil {
+			return "", fmt.Errorf("sqlite3 WAL snapshot failed: %w", err)
+		}
+		return s.runQueryJSON(dbCopy, sql)
 	}
 	// immutable=1 guarantees SQLite does not create -shm/-wal side files.
 	return s.runQueryJSON(sqliteReadOnlyURI(dbPath), sql)
@@ -132,7 +141,9 @@ func (s *sqliteCLI) ExecScript(dbPath, script string) error {
 	if !s.Available() {
 		return errors.New("sqlite3 CLI not found")
 	}
-	cmd := exec.Command(s.path, "-batch", "-bail", "-nofollow", dbPath)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.path, "-batch", "-bail", "-nofollow", dbPath)
 	cmd.Stdin = strings.NewReader(script)
 	data, err := cmd.CombinedOutput()
 	if err != nil {
@@ -140,17 +151,78 @@ func (s *sqliteCLI) ExecScript(dbPath, script string) error {
 		if msg == "" {
 			msg = err.Error()
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			msg = "sqlite3 update timed out"
+		}
 		return fmt.Errorf("sqlite3 update failed: %s", msg)
 	}
 	return nil
 }
 
 // CreatorRecord is one threads row's creator identity, with pointers so NULL
-// and empty strings stay distinguishable during backup/restore.
+// and empty strings stay distinguishable during backup/restore. JSON
+// marshaling base64-encodes the creator values so manifests never store
+// them in plaintext.
 type CreatorRecord struct {
 	ThreadID    string  `json:"thread_id"`
 	CreatorUser *string `json:"creator_user_id"`
 	CreatorAcct *string `json:"creator_account_id"`
+}
+
+func encodeOptionalString(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(*v))
+	return &encoded
+}
+
+func decodeOptionalString(v *string) (*string, error) {
+	if v == nil {
+		return nil, nil
+	}
+	data, err := base64.StdEncoding.DecodeString(*v)
+	if err != nil {
+		return nil, err
+	}
+	s := string(data)
+	return &s, nil
+}
+
+func (c CreatorRecord) MarshalJSON() ([]byte, error) {
+	type wireRecord struct {
+		ThreadID    string  `json:"thread_id"`
+		CreatorUser *string `json:"creator_user_id"`
+		CreatorAcct *string `json:"creator_account_id"`
+	}
+	return json.Marshal(wireRecord{
+		ThreadID:    c.ThreadID,
+		CreatorUser: encodeOptionalString(c.CreatorUser),
+		CreatorAcct: encodeOptionalString(c.CreatorAcct),
+	})
+}
+
+func (c *CreatorRecord) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		ThreadID    string  `json:"thread_id"`
+		CreatorUser *string `json:"creator_user_id"`
+		CreatorAcct *string `json:"creator_account_id"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	user, err := decodeOptionalString(wire.CreatorUser)
+	if err != nil {
+		return err
+	}
+	acct, err := decodeOptionalString(wire.CreatorAcct)
+	if err != nil {
+		return err
+	}
+	c.ThreadID = wire.ThreadID
+	c.CreatorUser = user
+	c.CreatorAcct = acct
+	return nil
 }
 
 func (c CreatorRecord) hasValue() bool {
@@ -196,9 +268,11 @@ func queryJSONArray(r SQLiteRunner, dbPath, sql string, out any) error {
 }
 
 type sqliteSchema struct {
-	hasTable      bool
-	hasCreatorCol bool
-	hasStateCols  bool
+	hasTable          bool
+	hasID             bool
+	hasCreatorCol     bool
+	hasPartialCreator bool
+	hasStateCols      bool
 }
 
 func readThreadsSchema(r SQLiteRunner, dbPath string) (sqliteSchema, error) {
@@ -209,16 +283,21 @@ func readThreadsSchema(r SQLiteRunner, dbPath string) (sqliteSchema, error) {
 		return sqliteSchema{}, err
 	}
 	schema := sqliteSchema{hasTable: len(rows) > 0}
-	hasID := false
+	hasUser := false
+	hasAcct := false
 	for _, row := range rows {
 		switch row.Name {
 		case "id":
-			hasID = true
-		case "creator_user_id", "creator_account_id":
-			schema.hasCreatorCol = true
+			schema.hasID = true
+		case "creator_user_id":
+			hasUser = true
+		case "creator_account_id":
+			hasAcct = true
 		}
 	}
-	schema.hasStateCols = hasID && schema.hasCreatorCol
+	schema.hasCreatorCol = hasUser && hasAcct
+	schema.hasPartialCreator = (hasUser || hasAcct) && !schema.hasCreatorCol
+	schema.hasStateCols = schema.hasID && schema.hasCreatorCol
 	return schema, nil
 }
 

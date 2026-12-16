@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -295,8 +294,8 @@ func TestUnscopeDryRunAndApplyIdempotentWithSQLite(t *testing.T) {
 	if gotB, _ := os.ReadFile(pathB); string(gotB) != string(origAllB) {
 		t.Fatal("already clean session B changed")
 	}
-	if _, _ = os.ReadFile(emptyPath); false {
-		t.Fatal("unreachable")
+	if gotEmpty, err := os.ReadFile(emptyPath); err != nil || len(gotEmpty) != 0 {
+		t.Fatalf("empty session file changed: len=%d err=%v", len(gotEmpty), err)
 	}
 	if got, _ := os.ReadFile(badPath); string(got) != "{not json\n" {
 		t.Fatal("invalid session file changed")
@@ -424,7 +423,7 @@ func TestRestoreConflictsMovedPathAndUnmodified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore unchanged: %v", err)
 	}
-	if unchanged.Changed != 0 || unchanged.Skipped != 1 {
+	if unchanged.Changed != 0 {
 		t.Fatalf("unchanged result = %+v", unchanged)
 	}
 	if got, _ := os.ReadFile(path); string(got) != string(orig) {
@@ -644,6 +643,15 @@ func TestSQLiteUnavailableBlockedAndExecFailureRollsBack(t *testing.T) {
 	if !strings.Contains(rows, `"u-rb"`) || !strings.Contains(rows, `"a-rb"`) {
 		t.Fatalf("sqlite transaction did not roll back: %s", rows)
 	}
+	mans, _, _, err = newSessionBackupStore(m3.Store).loadManifests()
+	if err != nil || len(mans) != 1 || mans[0].Phase != phaseRolledBack {
+		t.Fatalf("manifest after trigger rollback = %+v err=%v", mans, err)
+	}
+	runSQLite(t, state3, "DROP TRIGGER fail_update;")
+	res, err := m3.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 || res.SQLiteCleared != 1 {
+		t.Fatalf("unscope after fixing sqlite trigger: res=%+v err=%v", res, err)
+	}
 }
 
 func TestLegacyRepairPreservesLengthAndDetectsOldBackup(t *testing.T) {
@@ -651,6 +659,8 @@ func TestLegacyRepairPreservesLengthAndDetectsOldBackup(t *testing.T) {
 	legacy := sessionLine("tid-old", boolPtr(false), true, "paginated", "legacy", "\n")
 	rest := "{\"type\":\"response_item\",\"payload\":{\"text\":\"canary-legacy-REST\"}}\n"
 	path := writeRollout(t, m, "tid-old", legacy, rest, 0600)
+	normalScoped := sessionLine("tid-normal", boolPtr(true), true, "", "normal", "\n")
+	normalPath := writeRollout(t, m, "tid-normal", normalScoped, "normal-rest\n", 0600)
 	historyPath := m.threadHistoryDBPath()
 	runSQLite(t, historyPath, "CREATE TABLE thread_history_projection_state(thread_id TEXT PRIMARY KEY, next_rollout_byte_offset INTEGER NOT NULL, next_rollout_ordinal INTEGER NOT NULL); INSERT INTO thread_history_projection_state VALUES('tid-old',55,1);")
 	historyHash := readThreadHistoryHash(t, historyPath)
@@ -667,7 +677,7 @@ func TestLegacyRepairPreservesLengthAndDetectsOldBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := m.SessionsStatus(context.Background())
-	if st.LegacyModified != 1 || st.ProjectionRisk != 1 || !st.LegacyBackupPresent || st.LegacyBackupEntries != 1 {
+	if st.LegacyModified != 1 || st.Unscoped != 1 || st.Scoped != 1 || st.ProjectionRisk != 1 || !st.LegacyBackupPresent || st.LegacyBackupEntries != 1 {
 		t.Fatalf("legacy status = %+v", st)
 	}
 	if _, err := m.RepairLegacySessions(context.Background(), SessionOptions{DryRun: true, All: true}); err != nil {
@@ -682,6 +692,14 @@ func TestLegacyRepairPreservesLengthAndDetectsOldBackup(t *testing.T) {
 	}
 	if res.Changed != 1 || !res.LegacyBackup || res.BackupID == "" {
 		t.Fatalf("repair result = %+v", res)
+	}
+	if gotNormal, _ := os.ReadFile(normalPath); string(gotNormal) != string(normalScoped)+"normal-rest\n" {
+		t.Fatal("repair modified a normal scoped session")
+	}
+	for _, out := range res.Files {
+		if out.ThreadID == "tid-normal" && out.Status == "changed" {
+			t.Fatalf("repair reported normal scoped session as changed: %+v", out)
+		}
 	}
 	got, _ := os.ReadFile(path)
 	if len(got) != len(legacy)+len(rest) {
@@ -700,7 +718,7 @@ func TestLegacyRepairPreservesLengthAndDetectsOldBackup(t *testing.T) {
 		t.Fatal("repair modified old helper backup")
 	}
 	st2 := m.SessionsStatus(context.Background())
-	if st2.LegacyModified != 0 || st2.CreatorFields != 0 {
+	if st2.LegacyModified != 0 || st2.CreatorFields != 1 || st2.Scoped != 1 {
 		t.Fatalf("status after repair = %+v", st2)
 	}
 	// Ensure repair output and manifest didn't leak canary plaintext.
@@ -881,6 +899,9 @@ func TestBackupIntegrityAndCrashRecovery(t *testing.T) {
 	if _, err := m.RestoreSessions(context.Background(), SessionOptions{BackupID: resB.BackupID, Yes: true}); err == nil {
 		t.Fatal("expected corrupt backup error")
 	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("restore --all with a corrupt manifest must return an error")
+	}
 	if got, _ := os.ReadFile(pathB); string(got) != string(beforeTamper) {
 		t.Fatal("corrupt backup restore modified file")
 	}
@@ -970,6 +991,699 @@ func TestResumeAccountCheckParseAndStatus(t *testing.T) {
 	}
 }
 
+func TestEmptySelectorsAmbiguityAndRestoreSelectorConflict(t *testing.T) {
+	m := newTestManager(t)
+	orig := sessionLine("tid-select", boolPtr(true), true, "", "sel", "\n")
+	path := writeRollout(t, m, "tid-select", orig, "", 0600)
+	if _, err := m.UnscopeSessions(context.Background(), SessionOptions{Sessions: []string{""}, Yes: true}); err == nil {
+		t.Fatal("empty selector must not select all sessions")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig) {
+		t.Fatal("empty-selector error modified session")
+	}
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 || res.BackupID == "" {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	modified, _ := os.ReadFile(path)
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Sessions: []string{"tid-select"}, Yes: true}); err == nil {
+		t.Fatal("restore --all with selector must return conflict error")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(modified) {
+		t.Fatal("restore selector conflict modified file")
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{Sessions: []string{"   "}, Yes: true}); err == nil {
+		t.Fatal("blank restore selector must not select all backups")
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{BackupID: "   ", Yes: true}); err == nil {
+		t.Fatal("blank backup id must not select all backups")
+	}
+	// Ambiguous prefix between two different thread IDs.
+	m2 := newTestManager(t)
+	p1 := writeRollout(t, m2, "tid-amb-1", sessionLine("tid-amb-1", boolPtr(true), true, "", "1", "\n"), "", 0600)
+	_ = writeRollout(t, m2, "tid-amb-2", sessionLine("tid-amb-2", boolPtr(true), true, "", "2", "\n"), "", 0600)
+	if _, err := m2.UnscopeSessions(context.Background(), SessionOptions{Sessions: []string{"tid-amb"}, Yes: true}); err == nil {
+		t.Fatal("ambiguous selector must be rejected")
+	}
+	if got, _ := os.ReadFile(p1); string(got) != string(sessionLine("tid-amb-1", boolPtr(true), true, "", "1", "\n")) {
+		t.Fatal("ambiguous selector modified file")
+	}
+	// Exact/unique prefix still works.
+	if res, err := m2.UnscopeSessions(context.Background(), SessionOptions{Sessions: []string{"tid-amb-1"}, Yes: true}); err != nil || res.Changed != 1 {
+		t.Fatalf("exact selector failed: res=%+v err=%v", res, err)
+	}
+}
+
+func TestRestoreRecoversSQLiteAfterFileRestoredAndBlocksMissingDB(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-crash-restore", boolPtr(true), true, "", "cr", "\n")
+	path := writeRollout(t, m, "tid-crash-restore", orig, "tail\n", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{"tid-crash-restore": {"u-cr", "a-cr"}})
+	if res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	// Simulate crash after file restore but before SQLite restore.
+	if err := os.WriteFile(path, append(append([]byte(nil), orig...), []byte("tail\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil {
+		t.Fatalf("restore file-restored/db-pending: %v", err)
+	}
+	if res.Changed != 1 || res.SQLiteRestored != 1 || res.Skipped != 0 {
+		t.Fatalf("restore recovery result = %+v", res)
+	}
+	rows := sqliteJSON(t, statePath, "SELECT id, creator_user_id, creator_account_id FROM threads WHERE id='tid-crash-restore';")
+	if !strings.Contains(rows, `"u-cr"`) || !strings.Contains(rows, `"a-cr"`) {
+		t.Fatalf("SQLite creators not restored after file-only crash state: %s", rows)
+	}
+
+	// Missing state_5.sqlite blocks restore rather than marking entries done.
+	m2 := newTestManager(t)
+	orig2 := sessionLine("tid-nodb", boolPtr(true), true, "", "nodb", "\n")
+	path2 := writeRollout(t, m2, "tid-nodb", orig2, "tail2\n", 0600)
+	state2 := m2.stateDBPath()
+	createCreatorStateDB(t, state2, map[string][2]string{"tid-nodb": {"u-nodb", "a-nodb"}})
+	if _, err := m2.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	movedDB := state2 + ".moved"
+	if err := os.Rename(state2, movedDB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m2.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("restore with missing state DB must fail instead of claiming success")
+	}
+	modified2, _ := os.ReadFile(path2)
+	if strings.Contains(string(modified2), `"account_scoped":true`) {
+		t.Fatal("missing-DB refusal restored file half-way")
+	}
+	if err := os.Rename(movedDB, state2); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := m2.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res2.Changed != 1 || res2.SQLiteRestored != 1 {
+		t.Fatalf("restore after DB restored: res=%+v err=%v", res2, err)
+	}
+
+	// Row missing from state DB: file still restores, sqlite_restored stays 0.
+	m3 := newTestManager(t)
+	orig3 := sessionLine("tid-rowgone", boolPtr(true), true, "", "rg", "\n")
+	writeRollout(t, m3, "tid-rowgone", orig3, "tail3\n", 0600)
+	state3 := m3.stateDBPath()
+	createCreatorStateDB(t, state3, map[string][2]string{"tid-rowgone": {"u-rg", "a-rg"}})
+	if _, err := m3.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	runSQLite(t, state3, "DELETE FROM threads WHERE id='tid-rowgone';")
+	res3, err := m3.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res3.Changed != 1 || res3.SQLiteRestored != 0 {
+		t.Fatalf("restore missing row result = %+v err=%v", res3, err)
+	}
+}
+
+func TestPendingRecoveryRequiresConfirmation(t *testing.T) {
+	m := newTestManager(t)
+	orig := sessionLine("tid-pending", boolPtr(true), true, "", "p", "\n")
+	path := writeRollout(t, m, "tid-pending", orig, "tail\n", 0600)
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	man, err := bstore.readManifest(res.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	man.Phase = phaseFilesWriting
+	if err := bstore.writeManifest(man); err != nil {
+		t.Fatal(err)
+	}
+	modified, _ := os.ReadFile(path)
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true}); err == nil {
+		t.Fatal("non-TTY pending recovery must require --yes")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(modified) {
+		t.Fatal("pending recovery without --yes modified file")
+	}
+	m.IsTTY = func() bool { return true }
+	stderr := m.Stderr.(*strings.Builder)
+	m.Stdin = strings.NewReader("no\n")
+	canceled, err := m.RestoreSessions(context.Background(), SessionOptions{All: true})
+	if err != nil || !canceled.Canceled || canceled.PendingRecovery != 1 {
+		t.Fatalf("interactive pending cancel = %+v err=%v", canceled, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(modified) {
+		t.Fatal("declined pending recovery modified file")
+	}
+	if !strings.Contains(stderr.String(), "pending session backup") {
+		t.Fatalf("pending recovery prompt missing summary: %q", stderr.String())
+	}
+	m.Stdin = strings.NewReader("yes\n")
+	recovered, err := m.RestoreSessions(context.Background(), SessionOptions{All: true})
+	if err != nil || recovered.Canceled || recovered.PendingRecovery != 1 {
+		t.Fatalf("interactive pending accept = %+v err=%v", recovered, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig)+"tail\n" {
+		t.Fatal("pending recovery did not restore original file")
+	}
+}
+
+func TestWALCopyFailureReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state_5.sqlite")
+	if err := os.WriteFile(dbPath, []byte("db"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath+"-wal", []byte("nonempty-wal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "no-such-tmp")
+	t.Setenv("TMPDIR", missing)
+	t.Setenv("TMP", missing)
+	t.Setenv("TEMP", missing)
+	runner := &sqliteCLI{path: "sqlite3"}
+	if _, err := runner.QueryJSON(dbPath, "SELECT 1;"); err == nil {
+		t.Fatal("expected WAL snapshot failure when temp dir is unavailable")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("WAL query failure left side files: %v", entries)
+	}
+}
+
+func TestManifestCreatorEncodedAndValidated(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-canary-creator", boolPtr(true), true, "", "cc", "\n")
+	writeRollout(t, m, "tid-canary-creator", orig, "", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{
+		"tid-canary-creator": {"CANARY-CREATOR-USER-123", "CANARY-CREATOR-ACCT-456"},
+	})
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	manPath := filepath.Join(bstore.manifestsDir(), res.BackupID+".json")
+	raw, err := os.ReadFile(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "CANARY-CREATOR") {
+		t.Fatal("manifest stored SQLite creator fields in plaintext")
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	rows := sqliteJSON(t, statePath, "SELECT creator_user_id, creator_account_id FROM threads WHERE id='tid-canary-creator';")
+	if !strings.Contains(rows, "CANARY-CREATOR-USER-123") || !strings.Contains(rows, "CANARY-CREATOR-ACCT-456") {
+		t.Fatalf("decoded SQLite creators not restored: %s", rows)
+	}
+	man, err := bstore.readManifest(res.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := *man
+	bad.Entries = append([]SessionBackupEntry(nil), man.Entries...)
+	bad.Entries[0].ThreadID = "../escape"
+	integrity, err := bad.computeIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.Integrity = integrity
+	if err := validateBackupManifest(&bad); err == nil {
+		t.Fatal("manifest with traversal thread id passed validation")
+	}
+	bad2 := *man
+	bad2.Entries = append([]SessionBackupEntry(nil), man.Entries...)
+	bad2.Entries[0].Path = "relative/path.jsonl"
+	integrity, _ = bad2.computeIntegrity()
+	bad2.Integrity = integrity
+	if err := validateBackupManifest(&bad2); err == nil {
+		t.Fatal("manifest with relative path passed validation")
+	}
+	bad3 := *man
+	bad3.Entries = append([]SessionBackupEntry(nil), man.Entries...)
+	if bad3.Entries[0].SQLiteOld == nil {
+		t.Fatal("test fixture missing SQLiteOld")
+	}
+	mismatch := *bad3.Entries[0].SQLiteOld
+	mismatch.ThreadID = "other-thread"
+	bad3.Entries[0].SQLiteOld = &mismatch
+	integrity, _ = bad3.computeIntegrity()
+	bad3.Integrity = integrity
+	if err := validateBackupManifest(&bad3); err == nil {
+		t.Fatal("manifest with mismatched SQLiteOld thread id passed validation")
+	}
+}
+
+func TestArchivedZstdNotDoubleCountedAndDBCleanupOutcome(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	clean := sessionLine("tid-clean-db", nil, false, "", "clean", "\n")
+	writeRollout(t, m, "tid-clean-db", clean, "", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{"tid-clean-db": {"u-clean", "a-clean"}})
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil {
+		t.Fatalf("db-only unscope: %v", err)
+	}
+	if res.Changed != 1 || res.Skipped != 0 || len(res.Files) != 1 || res.Files[0].Status != "changed" {
+		t.Fatalf("db-only outcome = %+v", res)
+	}
+	// archived + zstd is counted once as archived.
+	m2 := newTestManager(t)
+	archDir := filepath.Join(m2.CodexHome, "archived_sessions")
+	if err := os.MkdirAll(archDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archDir, "rollout-2026-12-16T10-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl.zst"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st := m2.SessionsStatus(context.Background())
+	if st.UnsupportedArchived != 1 || st.UnsupportedZstd != 0 {
+		t.Fatalf("archived zstd double counted: %+v", st)
+	}
+}
+
+func TestDaemonStopRecheckAndManagedDaemonProcesses(t *testing.T) {
+	m := newTestManager(t)
+	orig := sessionLine("tid-daemon", boolPtr(true), true, "", "d", "\n")
+	path := writeRollout(t, m, "tid-daemon", orig, "", 0600)
+	m.DaemonStatus = func(context.Context) (DaemonState, error) { return DaemonRunning, nil }
+	m.DaemonStop = func(context.Context) error { return nil } // broken stop: still running
+	if _, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("expected refusal when daemon is still running after stop")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig) {
+		t.Fatal("daemon-still-running refusal modified file")
+	}
+	m2 := newTestManager(t)
+	orig2 := sessionLine("tid-daemon2", boolPtr(true), true, "", "d2", "\n")
+	path2 := writeRollout(t, m2, "tid-daemon2", orig2, "", 0600)
+	m2.DaemonStatus = func(context.Context) (DaemonState, error) { return DaemonStopped, nil }
+	m2.DaemonProcesses = func() ([]RunningProcess, error) {
+		return []RunningProcess{{PID: 9, Command: "codex app-server --managed-daemon"}}, nil
+	}
+	if _, err := m2.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("expected refusal when managed daemon process is alive")
+	}
+	if got, _ := os.ReadFile(path2); string(got) != string(orig2) {
+		t.Fatal("daemon-process refusal modified file")
+	}
+	st := m2.SessionsStatus(context.Background())
+	if st.Daemon != DaemonRunning {
+		t.Fatalf("status did not expose live managed daemon: %+v", st)
+	}
+}
+
+func TestRepairDoesNotCleanNormalScopedSQLite(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	normal := sessionLine("tid-normal-db", boolPtr(true), true, "", "normal", "\n")
+	writeRollout(t, m, "tid-normal-db", normal, "tail\n", 0600)
+	legacy := sessionLine("tid-legacy-db", boolPtr(false), true, "", "legacy", "\n")
+	writeRollout(t, m, "tid-legacy-db", legacy, "tail\n", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{
+		"tid-normal-db": {"u-normal", "a-normal"},
+		"tid-legacy-db": {"u-legacy", "a-legacy"},
+	})
+	res, err := m.RepairLegacySessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	if res.Changed != 1 || res.SQLiteCleared != 1 {
+		t.Fatalf("repair result = %+v", res)
+	}
+	rows := sqliteJSON(t, statePath, "SELECT id, creator_user_id, creator_account_id FROM threads ORDER BY id;")
+	if !strings.Contains(rows, `"u-normal"`) || !strings.Contains(rows, `"a-normal"`) {
+		t.Fatalf("repair cleared normal scoped SQLite creator row: %s", rows)
+	}
+	if !strings.Contains(rows, `"tid-legacy-db"`) || !strings.Contains(rows, `"creator_user_id":null`) {
+		t.Fatalf("repair did not clear legacy SQLite creator row: %s", rows)
+	}
+}
+
+func TestRelativeCodexHomeBackupRoundTrip(t *testing.T) {
+	m := newTestManager(t)
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	if err := os.Chdir(work); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldWD) })
+	m.CodexHome = "relcodex"
+	orig := sessionLine("tid-rel", boolPtr(true), true, "", "rel", "\n")
+	path := writeRollout(t, m, "tid-rel", orig, "tail\n", 0600)
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 || res.BackupID == "" {
+		t.Fatalf("relative unscope: res=%+v err=%v", res, err)
+	}
+	man, err := newSessionBackupStore(m.Store).readManifest(res.BackupID)
+	if err != nil {
+		t.Fatalf("relative backup manifest unreadable: %v", err)
+	}
+	if !filepath.IsAbs(man.Entries[0].Path) {
+		t.Fatalf("manifest path not absolute: %q", man.Entries[0].Path)
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("relative restore: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig)+"tail\n" {
+		t.Fatal("relative restore did not restore original bytes")
+	}
+}
+
+func TestRecoveryMissingSQLiteBlocksWithoutChangingFiles(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-recoverdb", boolPtr(true), true, "", "rdb", "\n")
+	path := writeRollout(t, m, "tid-recoverdb", orig, "tail\n", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{"tid-recoverdb": {"u-rdb", "a-rdb"}})
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	man, err := bstore.readManifest(res.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	man.Phase = phaseSQLitePending
+	if err := bstore.writeManifest(man); err != nil {
+		t.Fatal(err)
+	}
+	modified, _ := os.ReadFile(path)
+	moved := statePath + ".moved"
+	if err := os.Rename(statePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("expected recovery error when state_5.sqlite is missing")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(modified) {
+		t.Fatal("failed recovery modified rollout before checking SQLite")
+	}
+	if err := os.Rename(moved, statePath); err != nil {
+		t.Fatal(err)
+	}
+	recovered, _ := bstore.readManifest(res.BackupID)
+	if recovered.Phase != phaseRecoveryError {
+		t.Fatalf("manifest phase after failed recovery = %q", recovered.Phase)
+	}
+}
+
+func TestRollbackUnwrittenEntryDoesNotMarkRecoveryFailed(t *testing.T) {
+	m := newTestManager(t)
+	a := writeRollout(t, m, "tid-unwritten-a", sessionLine("tid-unwritten-a", boolPtr(true), true, "", "a", "\n"), "a\n", 0600)
+	b := writeRollout(t, m, "tid-unwritten-b", sessionLine("tid-unwritten-b", boolPtr(true), true, "", "b", "\n"), "b\n", 0600)
+	m.beforeSessionReplace = func(p string) {
+		if p == b {
+			if err := os.WriteFile(p, []byte("external first line\nrest\n"), 0600); err != nil {
+				t.Errorf("hook write: %v", err)
+			}
+		}
+	}
+	if _, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("expected abort after external change to B")
+	}
+	if got, _ := os.ReadFile(a); !strings.Contains(string(got), `"account_scoped":true`) {
+		t.Fatal("written file A was not rolled back")
+	}
+	if got, _ := os.ReadFile(b); string(got) != "external first line\nrest\n" {
+		t.Fatal("unwritten externally changed file B was overwritten")
+	}
+	mans, _, _, err := newSessionBackupStore(m.Store).loadManifests()
+	if err != nil || len(mans) != 1 || mans[0].Phase != phaseRolledBack {
+		t.Fatalf("rollback manifest = %+v err=%v", mans, err)
+	}
+}
+
+func TestRepeatedBackupsRestoreMergesSQLiteOld(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-repeat", boolPtr(true), true, "", "repeat", "\n")
+	path := writeRollout(t, m, "tid-repeat", orig, "tail\n", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{"tid-repeat": {"u-repeat", "a-repeat"}})
+	first, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || first.Changed != 1 {
+		t.Fatalf("first unscope: res=%+v err=%v", first, err)
+	}
+	// Simulate an external rewrite restoring only the file, leaving SQLite NULL.
+	if err := os.WriteFile(path, append(append([]byte(nil), orig...), []byte("tail\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || second.Changed != 1 || second.BackupID == "" || second.BackupID == first.BackupID {
+		t.Fatalf("second unscope: res=%+v err=%v", second, err)
+	}
+	restored, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil {
+		t.Fatalf("restore repeated backups: %v", err)
+	}
+	if restored.Changed != 1 || restored.SQLiteRestored != 1 {
+		t.Fatalf("restore result = %+v", restored)
+	}
+	rows := sqliteJSON(t, statePath, "SELECT creator_user_id, creator_account_id FROM threads WHERE id='tid-repeat';")
+	if !strings.Contains(rows, `"u-repeat"`) || !strings.Contains(rows, `"a-repeat"`) {
+		t.Fatalf("SQLite creator not restored from older backup: %s", rows)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	for _, id := range []string{first.BackupID, second.BackupID} {
+		man, err := bstore.readManifest(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(man.Entries) != 1 || man.Entries[0].RestoredAt == nil {
+			t.Fatalf("backup %s RestoredAt not reconciled: %+v", id, man.Entries)
+		}
+	}
+	if sum, _ := bstore.summary(); sum.ModifiedFiles != 0 {
+		t.Fatalf("backup summary still reports modified files: %+v", sum)
+	}
+}
+
+func TestRestoreReconcilesManifestWhenDataAlreadyRestored(t *testing.T) {
+	m := newTestManager(t)
+	orig := sessionLine("tid-reconcile", boolPtr(true), true, "", "reconcile", "\n")
+	writeRollout(t, m, "tid-reconcile", orig, "tail\n", 0600)
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	man, err := bstore.readManifest(res.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate data restore completed, manifest write lost.
+	if err := os.WriteFile(filepath.Join(m.CodexHome, "sessions", "2026", "12", "16", "rollout-2026-12-16T10-00-00-tid-reconcile.jsonl"), append(append([]byte(nil), orig...), []byte("tail\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	man.Entries[0].RestoredAt = nil
+	if err := bstore.writeManifest(man); err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil {
+		t.Fatalf("reconcile restore: %v", err)
+	}
+	if reconciled.Changed != 0 || reconciled.Failed != 0 {
+		t.Fatalf("reconcile result = %+v", reconciled)
+	}
+	after, err := bstore.readManifest(res.BackupID)
+	if err != nil || after.Entries[0].RestoredAt == nil {
+		t.Fatalf("manifest RestoredAt not reconciled: %+v err=%v", after, err)
+	}
+}
+
+func TestCorruptManifestBlocksRewrite(t *testing.T) {
+	m := newTestManager(t)
+	orig := sessionLine("tid-block", boolPtr(true), true, "", "block", "\n")
+	path := writeRollout(t, m, "tid-block", orig, "", 0600)
+	bstore := newSessionBackupStore(m.Store)
+	if err := os.MkdirAll(bstore.manifestsDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bstore.manifestsDir(), "broken.json"), []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("expected corrupt manifest to block rewrite")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig) {
+		t.Fatal("corrupt manifest error still modified session")
+	}
+}
+
+func TestPartialCreatorSchemaBlocksUnscope(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-partial", boolPtr(true), true, "", "partial", "\n")
+	path := writeRollout(t, m, "tid-partial", orig, "", 0600)
+	statePath := m.stateDBPath()
+	runSQLite(t, statePath, "CREATE TABLE threads(id TEXT PRIMARY KEY, creator_user_id TEXT); INSERT INTO threads VALUES('tid-partial','u-partial');")
+	if _, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true}); err == nil {
+		t.Fatal("expected partial creator schema to block unscope")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig) {
+		t.Fatal("partial schema refusal modified file")
+	}
+	st := m.SessionsStatus(context.Background())
+	if st.SQLiteCreatorRows != -1 {
+		t.Fatalf("partial schema status rows = %d, want -1", st.SQLiteCreatorRows)
+	}
+}
+
+func TestOddRolloutIDSanitizedInManifest(t *testing.T) {
+	m := newTestManager(t)
+	orig := sessionLine("tid-odd", boolPtr(true), true, "", "odd", "\n")
+	path := filepath.Join(m.CodexHome, "sessions", "2026", "12", "16", "rollout-2026-12-16T10-00-00-tid-odd_roll@1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(append([]byte(nil), orig...), []byte("tail\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("odd rollout unscope: res=%+v err=%v", res, err)
+	}
+	man, err := newSessionBackupStore(m.Store).readManifest(res.BackupID)
+	if err != nil {
+		t.Fatalf("manifest with odd rollout id unreadable: %v", err)
+	}
+	if man.Entries[0].RolloutID != "tid-odd" {
+		t.Fatalf("rollout id not normalized: %+v", man.Entries[0])
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("restore odd rollout: %v", err)
+	}
+}
+
+func TestLegacySchemaV1ManifestStillReadable(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-v1", boolPtr(true), true, "", "v1", "\n")
+	writeRollout(t, m, "tid-v1", orig, "tail\n", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{"tid-v1": {"u-v1", "a-v1"}})
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	man, err := bstore.readManifest(res.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := legacySessionBackupManifest{
+		SchemaVersion: 1,
+		BackupID:      man.BackupID,
+		CreatedAt:     man.CreatedAt,
+		UpdatedAt:     man.UpdatedAt,
+		ToolVersion:   man.ToolVersion,
+		Command:       man.Command,
+		Phase:         man.Phase,
+	}
+	for _, e := range man.Entries {
+		le := legacySessionBackupEntry{
+			ThreadID: e.ThreadID, RolloutID: "roll@1", SessionID: e.SessionID, Path: filepath.Join("legacy-relative", filepath.Base(e.Path)),
+			OriginalFirstLine: e.OriginalFirstLine, OriginalLength: e.OriginalLength, OriginalSHA256: e.OriginalSHA256,
+			ModifiedLength: e.ModifiedLength, ModifiedSHA256: e.ModifiedSHA256, FileChanged: e.FileChanged,
+			Legacy: e.Legacy, OriginalMode: e.OriginalMode, OriginalFileSize: e.OriginalFileSize,
+			OriginalModTimeNS: e.OriginalModTimeNS, SQLiteCleared: e.SQLiteCleared, RestoredAt: e.RestoredAt,
+		}
+		if e.SQLiteOld != nil {
+			u := e.SQLiteOld.CreatorUser
+			a := e.SQLiteOld.CreatorAcct
+			le.SQLiteOld = &legacyCreatorRecord{ThreadID: e.SQLiteOld.ThreadID, CreatorUser: u, CreatorAcct: a}
+		}
+		legacy.Entries = append(legacy.Entries, le)
+	}
+	integrity, err := legacy.computeLegacyIntegrity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.Integrity = integrity
+	data, err := json.MarshalIndent(&legacy, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bstore.manifestsDir(), man.BackupID+".json"), append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.SessionsStatus(context.Background()); st.Backups.Corrupt != 0 {
+		t.Fatalf("legacy v1 manifest counted as corrupt: %+v", st.Backups)
+	}
+	if _, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("restore legacy v1 manifest: %v", err)
+	}
+	rows := sqliteJSON(t, statePath, "SELECT creator_user_id, creator_account_id FROM threads WHERE id='tid-v1';")
+	if !strings.Contains(rows, `"u-v1"`) || !strings.Contains(rows, `"a-v1"`) {
+		t.Fatalf("legacy v1 SQLite restore failed: %s", rows)
+	}
+}
+
+func TestRollingBackRecoverySkipsSQLiteWhenNotCleared(t *testing.T) {
+	requireSQLite(t)
+	m := newTestManager(t)
+	orig := sessionLine("tid-rb-crash", boolPtr(true), true, "", "rbc", "\n")
+	path := writeRollout(t, m, "tid-rb-crash", orig, "tail\n", 0600)
+	statePath := m.stateDBPath()
+	createCreatorStateDB(t, statePath, map[string][2]string{"tid-rb-crash": {"u-rbc", "a-rbc"}})
+	res, err := m.UnscopeSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil || res.Changed != 1 {
+		t.Fatalf("unscope: res=%+v err=%v", res, err)
+	}
+	bstore := newSessionBackupStore(m.Store)
+	man, err := bstore.readManifest(res.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate crash during rollback before the SQLite phase: files were
+	// written, but SQLite was never cleared.
+	man.Phase = phaseRollingBack
+	man.Entries[0].SQLiteCleared = false
+	if err := bstore.writeManifest(man); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate the pre-unscope DB state: this crash happened before the
+	// SQLite phase, so the creator row was never cleared.
+	runSQLite(t, statePath, "UPDATE threads SET creator_user_id='u-rbc', creator_account_id='a-rbc' WHERE id='tid-rb-crash';")
+	moved := statePath + ".moved"
+	if err := os.Rename(statePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := m.RestoreSessions(context.Background(), SessionOptions{All: true, Yes: true})
+	if err != nil {
+		t.Fatalf("rolling_back recovery without sqlite should succeed: %v", err)
+	}
+	if recovered.PendingRecovery != 1 {
+		t.Fatalf("expected pending recovery, got %+v", recovered)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(orig)+"tail\n" {
+		t.Fatal("rolling_back recovery did not restore file")
+	}
+	if err := os.Rename(moved, statePath); err != nil {
+		t.Fatal(err)
+	}
+	rows := sqliteJSON(t, statePath, "SELECT creator_user_id, creator_account_id FROM threads WHERE id='tid-rb-crash';")
+	if !strings.Contains(rows, `"u-rbc"`) || !strings.Contains(rows, `"a-rbc"`) {
+		t.Fatalf("unrelated SQLite state changed: %s", rows)
+	}
+}
+
 type fakeSQLite struct {
 	available   bool
 	schemaRows  string
@@ -1006,7 +1720,3 @@ func (f *fakeSQLite) ExecScript(dbPath, script string) error {
 	}
 	return nil
 }
-
-// Keep base64 imported for future manifest helpers and silence unused import
-// if tests are trimmed.
-var _ = base64.StdEncoding

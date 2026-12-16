@@ -31,7 +31,19 @@ func listRunningCodexProcesses() ([]RunningProcess, error) {
 	return nil, err
 }
 
+func listManagedDaemonProcesses() ([]RunningProcess, error) {
+	procs, err := listWindowsCIMProcessesFiltered(true)
+	if err != nil {
+		return nil, err
+	}
+	return procs, nil
+}
+
 func listWindowsCIMProcesses() ([]RunningProcess, error) {
+	return listWindowsCIMProcessesFiltered(false)
+}
+
+func listWindowsCIMProcessesFiltered(managedOnly bool) ([]RunningProcess, error) {
 	script := `Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress`
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	data, err := cmd.Output()
@@ -64,7 +76,9 @@ func listWindowsCIMProcesses() ([]RunningProcess, error) {
 		}
 		cmdline := p.CommandLine
 		lowerCmd := strings.ReplaceAll(strings.ToLower(cmdline), `\`, `/`)
-		if strings.Contains(lowerCmd, "--managed-daemon") {
+		args := strings.Fields(strings.ToLower(cmdline))
+		isManaged := hasManagedDaemonArg(args)
+		if managedOnly != isManaged {
 			continue
 		}
 		name := strings.ToLower(p.Name)
@@ -73,7 +87,8 @@ func listWindowsCIMProcesses() ([]RunningProcess, error) {
 			if strings.Contains(lowerCmd, "codex.js") ||
 				strings.Contains(lowerCmd, "@openai/codex") ||
 				strings.Contains(lowerCmd, "/codex.cmd") ||
-				strings.Contains(lowerCmd, "/codex.bat") {
+				strings.Contains(lowerCmd, "/codex.bat") ||
+				strings.Contains(lowerCmd, "/codex.exe") {
 				isCodex = true
 			}
 		}

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -178,8 +180,8 @@ func importLabel(c localtools.Candidate) string {
 	} else if c.Active {
 		status = "  (active)"
 	}
-	return fmt.Sprintf("%s → %s / %s [%s]%s",
-		c.ToolLabel, c.Target.ProviderID, display.MaskAccount(c.AccountName()), c.Kind, status)
+	return display.SanitizeControl(fmt.Sprintf("%s → %s / %s [%s]%s",
+		c.ToolLabel, c.Target.ProviderID, display.MaskAccount(c.AccountName()), c.Kind, status))
 }
 
 func printImportTable(cands []localtools.Candidate) {
@@ -193,9 +195,35 @@ func printImportTable(cands []localtools.Candidate) {
 	for _, c := range cands {
 		fmt.Println("  " + importLabel(c))
 		if c.SourcePath != "" {
-			fmt.Println("      " + c.SourcePath)
+			fmt.Println("      " + display.SanitizeControl(c.SourcePath))
 		}
 	}
+}
+
+func sameImportHome(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func effectiveImportHome(home string) string {
+	if home != "" {
+		return home
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return ""
+}
+
+func implicitNativeAccountCovers(acc config.Account, c localtools.Candidate) bool {
+	if acc.Source != config.SourceLocal || acc.LocalTool != "" {
+		return false
+	}
+	return sameImportHome(effectiveImportHome(acc.LocalHome), effectiveImportHome(c.LocalHome))
 }
 
 // importCandidate writes one discovered account into the config. Secrets are
@@ -224,10 +252,12 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 		}
 		// Native Claude/Codex/Antigravity accounts already read their own
 		// configs (including a custom creds_path); do not replace that with
-		// a token snapshot just because the login was discovered again.
+		// a token snapshot just because the login was discovered again. This
+		// only applies to the same HOME: a Windows/WSL profile login must
+		// become a separate account with its own LocalHome.
 		if c.Target.ProviderID == "claude" || c.Target.ProviderID == "codex" || c.Target.ProviderID == "antigravity" {
 			for name, existing := range p.Accounts {
-				if existing.Source == config.SourceLocal && existing.LocalTool == "" {
+				if implicitNativeAccountCovers(existing, c) {
 					existing.LastVerified = timeNow()
 					p.Accounts[name] = existing
 					cfg.Providers[c.Target.ProviderID] = p
@@ -313,7 +343,7 @@ func accountNameFor(accounts map[string]config.Account, c localtools.Candidate) 
 	}
 	if c.Target.Preset && (c.Target.ProviderID == "claude" || c.Target.ProviderID == "codex" || c.Target.ProviderID == "antigravity") {
 		for name, acc := range accounts {
-			if acc.Source == config.SourceLocal && acc.LocalTool == "" {
+			if implicitNativeAccountCovers(acc, c) {
 				return name
 			}
 		}
@@ -385,8 +415,13 @@ func validateCandidate(c localtools.Candidate) error {
 }
 
 func normalizeAccountName(name string) string {
-	name = strings.TrimSpace(name)
-	name = strings.NewReplacer("/", "-", ":", "-", "\n", " ", "\x00", "").Replace(name)
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(name))
+	name = strings.NewReplacer("/", "-", ":", "-").Replace(name)
 	if name == "" {
 		return "local"
 	}

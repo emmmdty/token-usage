@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (defaults to the latest git tag)"
-        required: false
+        description: "Tag to release (for example v0.12.0)"
+        required: true
 
 permissions:
   contents: write
@@ -18,7 +18,7 @@ permissions:
 # push racing a manual dispatch) cancels the earlier run so goreleaser
 # does not fail uploading assets that already exist.
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -38,18 +38,23 @@ jobs:
           cache: true
 
       - name: Check release does not exist yet
+        id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           tag="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if gh release view "$tag" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Release $tag already exists; skipping."
-            exit 0
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Release $tag does not exist; proceeding."
           fi
-          echo "Release $tag does not exist; proceeding."
 
       - name: Run GoReleaser
+        if: steps.check.outputs.exists != 'true'
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser

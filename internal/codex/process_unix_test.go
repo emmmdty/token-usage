@@ -25,3 +25,22 @@ func TestIsCodexProcessFiltersManagedDaemonAndFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestIsManagedDaemonProcessRequiresCodexIdentity(t *testing.T) {
+	cases := []struct {
+		name string
+		exe  string
+		args []string
+		want bool
+	}{
+		{"codex daemon", "/usr/local/bin/codex", []string{"codex", "app-server", "--managed-daemon"}, true},
+		{"node daemon", "/usr/bin/node", []string{"node", "/x/@openai/codex/bin/codex.js", "--managed-daemon"}, true},
+		{"unrelated daemon arg", "/usr/bin/sleep", []string{"sleep", "--managed-daemon"}, false},
+		{"codex non-daemon", "/usr/local/bin/codex", []string{"codex", "exec", "hi"}, false},
+	}
+	for _, tc := range cases {
+		if got := isManagedDaemonProcess(tc.exe, tc.args); got != tc.want {
+			t.Errorf("%s: isManagedDaemonProcess(%q, %v) = %v, want %v", tc.name, tc.exe, tc.args, got, tc.want)
+		}
+	}
+}

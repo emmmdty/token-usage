@@ -33,10 +33,6 @@ func SetUseMasterPassword(enabled *bool) {
 	useMasterPassword = enabled
 }
 
-func GetMasterPasswordMode() *bool {
-	return useMasterPassword
-}
-
 const (
 	encryptedDir  = ".config/token-usage"
 	encryptedFile = "secrets.enc"
@@ -291,8 +287,18 @@ func saveEncrypted(secrets map[string]string) error {
 	return fsutil.WriteFileAtomic(path, []byte(base64.StdEncoding.EncodeToString(encrypted)), 0600)
 }
 
+func validateAPIKey(apiKey string) error {
+	if strings.ContainsAny(apiKey, "\n\r\x00") {
+		return errors.New(i18n.T("error.auth.api_key_invalid_chars"))
+	}
+	return nil
+}
+
 func storeEncrypted(account, apiKey string) error {
 	if err := validateAccountName(account); err != nil {
+		return err
+	}
+	if err := validateAPIKey(apiKey); err != nil {
 		return err
 	}
 

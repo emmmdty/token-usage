@@ -53,6 +53,19 @@ func newHTTP(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout}
 }
 
+const maxProviderResponseBytes = 1 << 20
+
+func readProviderBody(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxProviderResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxProviderResponseBytes {
+		return nil, errors.New(i18n.T("provider.response_too_large"))
+	}
+	return body, nil
+}
+
 func getJSON(url, authHeader string, out interface{}) (int, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -66,7 +79,7 @@ func getJSON(url, authHeader string, out interface{}) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readProviderBody(resp.Body)
 	if err != nil {
 		return resp.StatusCode, err
 	}

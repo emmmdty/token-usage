@@ -211,7 +211,7 @@ func addTemplateAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader
 			return err
 		}
 	}
-	if strings.ContainsAny(name, " \n\x00:") {
+	if !validProviderID(name) {
 		return errors.New(i18n.T("error.provider.name_spaces"))
 	}
 	if _, exists := cfg.Providers[name]; exists {

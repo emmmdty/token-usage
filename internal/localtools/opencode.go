@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/envutil"
 )
 
 type openCodeCredential struct {
@@ -42,7 +43,7 @@ func scanOpenCode(homes []string) ([]Candidate, []string) {
 			// Legacy auth.json (OpenCode 1.x).
 			if entries, err := readOpenCodeAuth(authPath); err == nil {
 				for _, e := range entries {
-					if c, ok := openCodeCandidate(home, authPath, "auth:"+e.ID, e, false); ok {
+					if c, ok := openCodeCandidate(home, authPath, "auth:"+e.ID, e); ok {
 						out = append(out, c)
 						seenInHome[c.LocalRef] = true
 					}
@@ -63,7 +64,7 @@ func scanOpenCode(homes []string) ([]Candidate, []string) {
 						if seenInHome[ref] {
 							continue
 						}
-						if c, ok := openCodeCandidate(home, db, ref, e, true); ok {
+						if c, ok := openCodeCandidate(home, db, ref, e); ok {
 							out = append(out, c)
 							seenInHome[ref] = true
 						}
@@ -82,7 +83,7 @@ func scanOpenCode(homes []string) ([]Candidate, []string) {
 					if seenInHome[ref] {
 						continue
 					}
-					if c, ok := openCodeCandidate(home, cfgPath, ref, e, false); ok {
+					if c, ok := openCodeCandidate(home, cfgPath, ref, e); ok {
 						out = append(out, c)
 						seenInHome[ref] = true
 					}
@@ -273,7 +274,7 @@ func readOpenCodeConfig(path string) ([]openCodeCredential, error) {
 	return out, nil
 }
 
-func openCodeCandidate(home, sourcePath, ref string, e openCodeCredential, fromDB bool) (Candidate, bool) {
+func openCodeCandidate(home, sourcePath, ref string, e openCodeCredential) (Candidate, bool) {
 	target, ok, reason := mapOpenCode(e.IntegrationID, e.Label, e.Secret, e.Type, e.BaseURL)
 	if !ok {
 		if reason == "" {
@@ -313,7 +314,6 @@ func openCodeCandidate(home, sourcePath, ref string, e openCodeCredential, fromD
 		Active:      e.Active,
 		Supported:   true,
 	}
-	_ = fromDB
 	return c, true
 }
 
@@ -536,21 +536,10 @@ func dedupeStrings(in []string) []string {
 }
 
 func homeEnv(home string) []string {
-	env := append([]string{}, os.Environ()...)
+	overrides := map[string]string{}
 	if home != "" {
-		env = replaceEnv(env, "HOME", home)
-		env = replaceEnv(env, "USERPROFILE", home)
+		overrides["HOME"] = home
+		overrides["USERPROFILE"] = home
 	}
-	return env
-}
-
-func replaceEnv(env []string, key, value string) []string {
-	prefix := key + "="
-	for i, item := range env {
-		if strings.HasPrefix(item, prefix) {
-			env[i] = prefix + value
-			return env
-		}
-	}
-	return append(env, prefix+value)
+	return envutil.SanitizedEnv(overrides)
 }

@@ -83,6 +83,9 @@ func IsKeyringAvailable() bool {
 var ErrKeyNotFound = errors.New("API key not found")
 
 func StoreAPIKey(service, account, apiKey string) error {
+	if err := validateAPIKey(apiKey); err != nil {
+		return err
+	}
 	ensureKeyring()
 	if ring != nil {
 		return ring.Set(keyring.Item{

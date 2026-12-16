@@ -65,8 +65,6 @@ type SessionFile struct {
 	Mode      os.FileMode
 	Info      os.FileInfo
 	FirstLine []byte
-	Content   []byte
-	Ending    []byte
 	Meta      SessionMeta
 	Err       string
 	Legacy    bool
@@ -229,18 +227,35 @@ func parseRolloutFileName(name string) (threadID, rolloutID string, compressed b
 	return threadID, rolloutID, compressed
 }
 
-func readSessionFile(path string) (SessionFile, error) {
-	info, err := os.Lstat(path)
+func openVerifiedRegular(path string) (*os.File, os.FileInfo, error) {
+	linfo, err := os.Lstat(path)
 	if err != nil {
-		return SessionFile{}, err
+		return nil, nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return SessionFile{}, ErrSymlink
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, ErrSymlink
 	}
-	if !info.Mode().IsRegular() {
-		return SessionFile{}, fmt.Errorf("not a regular file")
+	if !linfo.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("not a regular file: %s", path)
 	}
 	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		_ = f.Close()
+		return nil, nil, ErrSymlink
+	}
+	return f, linfo, nil
+}
+
+func readSessionFile(path string) (SessionFile, error) {
+	f, info, err := openVerifiedRegular(path)
 	if err != nil {
 		return SessionFile{}, err
 	}
@@ -260,7 +275,6 @@ func readSessionFile(path string) (SessionFile, error) {
 		Info:      info,
 		FirstLine: first,
 	}
-	sf.Content, sf.Ending = splitLineEnding(first)
 	if len(first) == 0 {
 		sf.Err = "empty_file"
 		return sf, nil
@@ -284,6 +298,9 @@ func readSessionFile(path string) (SessionFile, error) {
 	if _, rid, _ := parseRolloutFileName(filepath.Base(path)); rid != "" && strings.Contains(baseName, "_"+rid) {
 		meta.RolloutID = rid
 	}
+	if !threadIDPattern.MatchString(meta.RolloutID) {
+		meta.RolloutID = meta.ThreadID
+	}
 	sf.Meta = meta
 	sf.Legacy = meta.LegacyModified()
 	return sf, nil
@@ -296,6 +313,7 @@ func ScanSessions(codexHome string) SessionScan {
 	if strings.TrimSpace(codexHome) == "" {
 		return scan
 	}
+	codexHome = cleanAbs(codexHome)
 	sessionsDir := filepath.Join(codexHome, "sessions")
 	scan.walkSessionsRoot(sessionsDir, false)
 	archivedDir := filepath.Join(codexHome, "archived_sessions")
@@ -383,40 +401,47 @@ func (s *SessionScan) walkSessionsRoot(root string, archived bool) {
 	})
 }
 
-// MatchSession reports whether selector identifies the session file.
-func MatchSession(sf SessionFile, selector string) bool {
-	q := strings.ToLower(strings.TrimSpace(selector))
-	if q == "" {
-		return false
-	}
-	for _, candidate := range []string{sf.Meta.ThreadID, sf.Meta.SessionID, sf.Meta.RolloutID} {
+func matchIDScore(q string, ids []string, path string) int {
+	best := 0
+	for _, candidate := range ids {
 		if candidate == "" {
 			continue
 		}
 		c := strings.ToLower(candidate)
-		if c == q || strings.HasPrefix(c, q) {
-			return true
+		if c == q {
+			best = 2
+			break
+		}
+		if strings.HasPrefix(c, q) && best < 1 {
+			best = 1
 		}
 	}
-	return strings.Contains(strings.ToLower(filepath.Base(sf.Path)), q)
+	if best == 0 && path != "" {
+		base := strings.ToLower(filepath.Base(path))
+		if base == q || strings.EqualFold(path, q) {
+			best = 2
+		}
+	}
+	return best
 }
 
-// MatchUnsupported reports whether selector identifies an unsupported file.
-func MatchUnsupported(u UnsupportedSession, selector string) bool {
+// MatchSessionScore returns 2 for an exact ID/filename match, 1 for a unique
+// ID prefix candidate, and 0 when the selector does not identify the file.
+func MatchSessionScore(sf SessionFile, selector string) int {
 	q := strings.ToLower(strings.TrimSpace(selector))
 	if q == "" {
-		return false
+		return 0
 	}
-	for _, candidate := range []string{u.ThreadID, u.RolloutID} {
-		if candidate == "" {
-			continue
-		}
-		c := strings.ToLower(candidate)
-		if c == q || strings.HasPrefix(c, q) {
-			return true
-		}
+	return matchIDScore(q, []string{sf.Meta.ThreadID, sf.Meta.SessionID, sf.Meta.RolloutID}, sf.Path)
+}
+
+// MatchUnsupportedScore scores an unsupported file selector match.
+func MatchUnsupportedScore(u UnsupportedSession, selector string) int {
+	q := strings.ToLower(strings.TrimSpace(selector))
+	if q == "" {
+		return 0
 	}
-	return strings.Contains(strings.ToLower(filepath.Base(u.Path)), q)
+	return matchIDScore(q, []string{u.ThreadID, u.RolloutID}, u.Path)
 }
 
 // ---- surgical JSON object member editing ----
@@ -724,17 +749,7 @@ func buildCleanedFirstLine(original []byte, meta SessionMeta) ([]byte, bool, err
 // replacing only the first line. It verifies the old first line hash/length
 // immediately before rename when expectHash is non-empty.
 func replaceFirstLineVerified(path string, newFirstLine []byte, expectHash string, expectLen int) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return ErrSymlink
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("not a regular file: %s", path)
-	}
-	src, err := os.Open(path)
+	src, info, err := openVerifiedRegular(path)
 	if err != nil {
 		return err
 	}
@@ -782,6 +797,14 @@ func replaceFirstLineVerified(path string, newFirstLine []byte, expectHash strin
 	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
 		_ = os.Remove(tmpName)
 		return err
+	}
+	cur, err := os.Lstat(path)
+	if err != nil || cur.Mode()&os.ModeSymlink != 0 || !os.SameFile(info, cur) {
+		_ = os.Remove(tmpName)
+		if err != nil {
+			return err
+		}
+		return errors.New("session file changed before rename")
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)

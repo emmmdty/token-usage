@@ -130,14 +130,7 @@ func fileExistsRegular(path string) (os.FileInfo, bool, error) {
 }
 
 func inspectSessionFirstLine(path string) (os.FileInfo, []byte, string, error) {
-	info, ok, err := fileExistsRegular(path)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	if !ok {
-		return nil, nil, "", os.ErrNotExist
-	}
-	f, err := os.Open(path)
+	f, info, err := openVerifiedRegular(path)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -272,35 +265,128 @@ func addOutcome(result *SessionOperationResult, out SessionFileOutcome, skipped,
 	result.Failed += failed
 }
 
+func optionalStringEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func pathWithinDir(path, dir string) bool {
+	cleanPath := filepath.Clean(path)
+	cleanDir := filepath.Clean(dir)
+	rel, err := filepath.Rel(cleanDir, cleanPath)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
+}
+
+func removeSkippedOutcome(result *SessionOperationResult, path, reason string) {
+	for i, out := range result.Files {
+		if out.Path == path && out.Status == "skipped" && out.Reason == reason {
+			result.Files = append(result.Files[:i], result.Files[i+1:]...)
+			if result.Skipped > 0 {
+				result.Skipped--
+			}
+			return
+		}
+	}
+}
+
+func resolveRewriteSelection(scan SessionScan, selectors []string) (map[string]bool, map[string]bool, error) {
+	selectedSessions := map[string]bool{}
+	selectedUnsupported := map[string]bool{}
+	for _, sel := range selectors {
+		bestScore := 0
+		var sessionMatches []SessionFile
+		var unsupportedMatches []UnsupportedSession
+		for _, sf := range scan.Sessions {
+			score := MatchSessionScore(sf, sel)
+			if score > bestScore {
+				bestScore = score
+				sessionMatches = []SessionFile{sf}
+				unsupportedMatches = nil
+			} else if score > 0 && score == bestScore {
+				sessionMatches = append(sessionMatches, sf)
+			}
+		}
+		for _, u := range scan.Unsupported {
+			score := MatchUnsupportedScore(u, sel)
+			if score > bestScore {
+				bestScore = score
+				unsupportedMatches = []UnsupportedSession{u}
+				sessionMatches = nil
+			} else if score > 0 && score == bestScore {
+				unsupportedMatches = append(unsupportedMatches, u)
+			}
+		}
+		if bestScore == 0 {
+			return nil, nil, fmt.Errorf("%s", i18n.T("codex.error.session_not_found", sel))
+		}
+		distinct := map[string]bool{}
+		for _, sf := range sessionMatches {
+			id := sf.Meta.ThreadID
+			if id == "" {
+				id = "path:" + filepath.Base(sf.Path)
+			}
+			distinct[strings.ToLower(id)] = true
+		}
+		for _, u := range unsupportedMatches {
+			id := u.ThreadID
+			if id == "" {
+				id = "path:" + filepath.Base(u.Path)
+			}
+			distinct[strings.ToLower(id)] = true
+		}
+		if len(distinct) > 1 {
+			return nil, nil, fmt.Errorf("%s", i18n.T("codex.error.session_ambiguous", sel))
+		}
+		for _, sf := range sessionMatches {
+			selectedSessions[sf.Path] = true
+		}
+		for _, u := range unsupportedMatches {
+			selectedUnsupported[u.Path] = true
+		}
+	}
+	return selectedSessions, selectedUnsupported, nil
+}
+
 func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, error) {
 	plan := &sessionPlan{result: SessionOperationResult{Command: mode}}
 	result := &plan.result
-	scan := ScanSessions(m.CodexHome)
-	result.Warnings = append(result.Warnings, scan.Warnings...)
 	selectors := make([]string, 0, len(opts.Sessions))
 	for _, s := range opts.Sessions {
-		if s = strings.TrimSpace(s); s != "" {
-			selectors = append(selectors, s)
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return plan, errors.New(i18n.T("codex.error.session_id_empty"))
+		}
+		selectors = append(selectors, s)
+	}
+	scan := ScanSessions(m.CodexHome)
+	result.Warnings = append(result.Warnings, scan.Warnings...)
+	all := opts.All || len(selectors) == 0
+	selectedSessions := map[string]bool{}
+	selectedUnsupported := map[string]bool{}
+	if all {
+		for _, sf := range scan.Sessions {
+			selectedSessions[sf.Path] = true
+		}
+		for _, u := range scan.Unsupported {
+			selectedUnsupported[u.Path] = true
+		}
+	} else {
+		var err error
+		selectedSessions, selectedUnsupported, err = resolveRewriteSelection(scan, selectors)
+		if err != nil {
+			return plan, err
 		}
 	}
-	all := opts.All || len(selectors) == 0
-	selectorMatched := make([]bool, len(selectors))
-	matchedSet := map[string]bool{}
 
 	selectedIDs := map[string]SessionFile{}
-	selectedEntries := map[string]*sessionPlanEntry{}
+	selectedEntries := map[string][]*sessionPlanEntry{}
 	for _, sf := range scan.Sessions {
-		selected := all
-		if !all {
-			for idx, sel := range selectors {
-				if MatchSession(sf, sel) {
-					selected = true
-					selectorMatched[idx] = true
-					matchedSet[sel] = true
-				}
-			}
-		}
-		if !selected {
+		if !selectedSessions[sf.Path] {
 			continue
 		}
 		if sf.Err != "" {
@@ -317,10 +403,15 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 			}, 1, 0)
 			continue
 		}
-		selectedIDs[sf.Meta.ThreadID] = sf
+		if _, exists := selectedIDs[sf.Meta.ThreadID]; !exists {
+			selectedIDs[sf.Meta.ThreadID] = sf
+		}
 		needs := false
 		if mode == "repair" {
-			needs = sf.Legacy || sf.Meta.NeedsUnscope()
+			// Repair is strictly limited to files carrying the old helper's
+			// explicit account_scoped=false marker; normal Codex 0.177.4
+			// scoped sessions must not be touched by repair.
+			needs = sf.Legacy
 		} else {
 			needs = sf.Meta.NeedsUnscope()
 		}
@@ -357,22 +448,11 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 			legacy:       sf.Legacy,
 		}
 		plan.entries = append(plan.entries, entry)
-		selectedEntries[sf.Meta.ThreadID] = entry
+		selectedEntries[sf.Meta.ThreadID] = append(selectedEntries[sf.Meta.ThreadID], entry)
 	}
 
-	// Unsupported archived/compressed files.
 	for _, u := range scan.Unsupported {
-		selected := all
-		if !all {
-			for idx, sel := range selectors {
-				if MatchUnsupported(u, sel) {
-					selected = true
-					selectorMatched[idx] = true
-					matchedSet[sel] = true
-				}
-			}
-		}
-		if !selected {
+		if !selectedUnsupported[u.Path] {
 			continue
 		}
 		result.Unsupported++
@@ -385,13 +465,6 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 		result.Skipped += scan.SkippedSymlinks
 		result.Notes = append(result.Notes, i18n.T("codex.note.symlinks_skipped", scan.SkippedSymlinks))
 	}
-	if !all {
-		for idx, sel := range selectors {
-			if !selectorMatched[idx] && !matchedSet[sel] {
-				return plan, fmt.Errorf("%s", i18n.T("codex.error.session_not_found", sel))
-			}
-		}
-	}
 
 	legacyPresent, legacyCount := legacyUnscopeBackupInfo(m.CodexHome)
 	result.LegacyBackup = legacyPresent
@@ -399,7 +472,6 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 		result.Notes = append(result.Notes, i18n.T("codex.note.legacy_backup_detected", legacyCount))
 	}
 
-	// Inspect state_5.sqlite read-only for creator rows.
 	statePath := m.stateDBPath()
 	plan.stateDBPath = statePath
 	_, stateExists, stateErr := fileExistsRegular(statePath)
@@ -415,10 +487,23 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 			}
 		} else {
 			schema, err := readThreadsSchema(runner, statePath)
-			if err != nil {
+			switch {
+			case err != nil:
 				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_read_failed", err))
 				plan.blocker = i18n.T("codex.error.sqlite_read_failed", err)
-			} else if schema.hasStateCols {
+			case !schema.hasTable || !schema.hasID:
+				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_schema_unsupported"))
+				if len(plan.entries) > 0 || len(selectedIDs) > 0 {
+					plan.blocker = i18n.T("codex.error.sqlite_schema_unsupported")
+				}
+			case schema.hasPartialCreator:
+				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_schema_unsupported"))
+				if len(plan.entries) > 0 || len(selectedIDs) > 0 {
+					plan.blocker = i18n.T("codex.error.sqlite_schema_unsupported")
+				}
+			case !schema.hasCreatorCol:
+				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_legacy_schema"))
+			default:
 				ids := make([]string, 0, len(selectedIDs))
 				for id := range selectedIDs {
 					ids = append(ids, id)
@@ -435,11 +520,19 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 							continue
 						}
 						recCopy := rec
-						if entry, ok := selectedEntries[id]; ok {
-							entry.sqliteOld = &recCopy
+						if entries := selectedEntries[id]; len(entries) > 0 {
+							for _, entry := range entries {
+								entry.sqliteOld = &recCopy
+							}
+							continue
+						}
+						if mode == "repair" {
+							// Repair must never touch normal scoped sessions via the
+							// SQLite-only path.
 							continue
 						}
 						sf := selectedIDs[id]
+						removeSkippedOutcome(result, sf.Path, "already_unscoped")
 						plan.entries = append(plan.entries, &sessionPlanEntry{
 							file:         sf,
 							originalLine: append([]byte(nil), sf.FirstLine...),
@@ -462,14 +555,18 @@ func (m *Manager) planRewrite(mode string, opts SessionOptions) (*sessionPlan, e
 	return plan, nil
 }
 
-func (m *Manager) confirmSessionAction(action string, plan *sessionPlan) (bool, error) {
+func (m *Manager) confirmSessionAction(action string, plan *sessionPlan, pending int) (bool, error) {
 	m.ensureDefaults()
 	if m.Stderr != nil {
 		actionKey := action
 		if action == "repair" {
 			actionKey = "sessions.repair"
 		}
-		fmt.Fprintf(m.Stderr, "%s\n", i18n.T("codex.confirm.sessions.summary", i18n.T("cmd.codex."+actionKey+".short"), len(plan.entries)))
+		if len(plan.entries) > 0 {
+			fmt.Fprintf(m.Stderr, "%s\n", i18n.T("codex.confirm.sessions.summary", i18n.T("cmd.codex."+actionKey+".short"), len(plan.entries)))
+		} else if pending > 0 {
+			fmt.Fprintf(m.Stderr, "%s\n", i18n.T("codex.confirm.sessions.recovery_summary", pending))
+		}
 		if action == "restore" {
 			fmt.Fprintf(m.Stderr, "%s\n", i18n.T("codex.warning.restore_scope"))
 		} else {
@@ -513,6 +610,14 @@ func (m *Manager) finalizeDryRunRewrite(plan *sessionPlan, result *SessionOperat
 		if sum.Pending > 0 {
 			result.Notes = append(result.Notes, i18n.T("codex.note.pending_recovery", sum.Pending))
 		}
+		if sum.Corrupt > 0 {
+			reason := i18n.T("codex.error.backup_manifest_failed", sum.Corrupt)
+			result.Blocked = true
+			if result.BlockReason == "" {
+				result.BlockReason = reason
+			}
+			result.Warnings = append(result.Warnings, reason)
+		}
 	}
 }
 
@@ -537,6 +642,11 @@ func (m *Manager) runSessionRewrite(ctx context.Context, mode string, opts Sessi
 	if m.Store == nil {
 		return SessionOperationResult{Command: mode}, errors.New(i18n.T("codex.error.store_unavailable"))
 	}
+	for _, sel := range opts.Sessions {
+		if strings.TrimSpace(sel) == "" {
+			return SessionOperationResult{Command: mode}, errors.New(i18n.T("codex.error.session_id_empty"))
+		}
+	}
 	if opts.All && len(opts.Sessions) > 0 {
 		return SessionOperationResult{Command: mode}, errors.New(i18n.T("codex.error.session_selector_conflict"))
 	}
@@ -553,19 +663,23 @@ func (m *Manager) runSessionRewrite(ctx context.Context, mode string, opts Sessi
 		return result, fmt.Errorf("%s", plan.blocker)
 	}
 	pendingCount := 0
+	corruptCount := 0
 	if bstore := newSessionBackupStore(m.Store); bstore != nil {
-		if sum, _ := bstore.summary(); sum.Pending > 0 {
-			pendingCount = sum.Pending
-		}
+		sum, _ := bstore.summary()
+		pendingCount = sum.Pending
+		corruptCount = sum.Corrupt
+	}
+	if corruptCount > 0 {
+		return result, fmt.Errorf("%s", i18n.T("codex.error.backup_manifest_failed", corruptCount))
 	}
 	if len(plan.entries) == 0 && pendingCount == 0 {
 		return result, nil
 	}
-	if len(plan.entries) > 0 && !opts.Yes {
+	if (len(plan.entries) > 0 || pendingCount > 0) && !opts.Yes {
 		if m.IsTTY == nil || !m.IsTTY() {
 			return result, errors.New(i18n.T("codex.error.session_yes_required"))
 		}
-		ok, err := m.confirmSessionAction(mode, plan)
+		ok, err := m.confirmSessionAction(mode, plan, pendingCount)
 		if err != nil {
 			return result, err
 		}
@@ -585,11 +699,15 @@ func buildBackupEntries(entries []*sessionPlanEntry) []SessionBackupEntry {
 		if !e.fileChanged {
 			newLine = e.originalLine
 		}
+		path := e.file.Path
+		if abs, err := filepath.Abs(path); err == nil {
+			path = filepath.Clean(abs)
+		}
 		entry := SessionBackupEntry{
 			ThreadID:          e.file.Meta.ThreadID,
 			RolloutID:         e.file.Meta.RolloutID,
 			SessionID:         e.file.Meta.SessionID,
-			Path:              e.file.Path,
+			Path:              path,
 			OriginalFirstLine: base64.StdEncoding.EncodeToString(e.originalLine),
 			OriginalLength:    len(e.originalLine),
 			OriginalSHA256:    e.originalHash,
@@ -672,31 +790,54 @@ func (e SessionJournalEntry) jsonLine() ([]byte, error) {
 }
 
 type threadWriterLock struct {
-	path    string
-	lock    *lockfile.Lock
-	created bool
+	lock *lockfile.Lock
 }
 
 func acquireThreadWriterLock(codexHome, threadID string) (*threadWriterLock, error) {
 	dir := filepath.Join(codexHome, "thread-writer-locks")
 	path := filepath.Join(dir, threadID+".lock")
-	_, err := os.Lstat(path)
-	created := errors.Is(err, os.ErrNotExist)
 	lk, err := lockfile.TryAcquire(path)
 	if err != nil {
 		return nil, err
 	}
-	return &threadWriterLock{path: path, lock: lk, created: created}, nil
+	return &threadWriterLock{lock: lk}, nil
 }
 
 func (l *threadWriterLock) release() {
 	if l == nil || l.lock == nil {
 		return
 	}
+	// Intentionally leave the lock file behind: unlinking after unlock can
+	// race with another process that already opened the same path.
 	_ = l.lock.Release()
 	l.lock = nil
-	if l.created {
-		_ = os.Remove(l.path)
+}
+
+type threadLockSet struct {
+	byThread map[string]*threadWriterLock
+	order    []*threadWriterLock
+}
+
+func newThreadLockSet() *threadLockSet {
+	return &threadLockSet{byThread: map[string]*threadWriterLock{}}
+}
+
+func (s *threadLockSet) acquire(codexHome, threadID string) error {
+	if _, ok := s.byThread[threadID]; ok {
+		return nil
+	}
+	lk, err := acquireThreadWriterLock(codexHome, threadID)
+	if err != nil {
+		return err
+	}
+	s.byThread[threadID] = lk
+	s.order = append(s.order, lk)
+	return nil
+}
+
+func (s *threadLockSet) release() {
+	for i := len(s.order) - 1; i >= 0; i-- {
+		s.order[i].release()
 	}
 }
 
@@ -717,12 +858,24 @@ func (m *Manager) prepareExclusiveSessionAccess(ctx context.Context, result *Ses
 	default:
 		return errors.New(i18n.T("codex.error.daemon_unknown"))
 	}
+	// Re-check after stopping: a broken stop command must not let rollout
+	// edits proceed while the official daemon is still alive.
+	if state, err := m.DaemonState(ctx); err != nil {
+		return err
+	} else if state == DaemonRunning {
+		return errors.New(i18n.T("codex.error.daemon_still_running"))
+	}
 	procs, err := m.RunningProcesses()
 	if err != nil {
 		return fmt.Errorf("%s", i18n.T("codex.error.process_check", err))
 	}
 	if len(procs) > 0 {
 		return fmt.Errorf("%s", i18n.T("codex.error.session_processes_running", len(procs)))
+	}
+	if daemonProcs, err := m.ManagedDaemonProcesses(); err != nil {
+		return fmt.Errorf("%s", i18n.T("codex.error.process_check", err))
+	} else if len(daemonProcs) > 0 {
+		return fmt.Errorf("%s", i18n.T("codex.error.daemon_process_running", len(daemonProcs)))
 	}
 	return nil
 }
@@ -774,16 +927,11 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 			return nil
 		}
 
-		var locks []*threadWriterLock
-		defer func() {
-			for i := len(locks) - 1; i >= 0; i-- {
-				locks[i].release()
-			}
-		}()
+		locks := newThreadLockSet()
+		defer locks.release()
 		active := make([]*sessionPlanEntry, 0, len(fresh.entries))
 		for _, e := range fresh.entries {
-			lk, err := acquireThreadWriterLock(m.CodexHome, e.file.Meta.ThreadID)
-			if err != nil {
+			if err := locks.acquire(m.CodexHome, e.file.Meta.ThreadID); err != nil {
 				if errors.Is(err, lockfile.ErrLocked) {
 					addOutcome(result, entryOutcome(e, "skipped", "writer_lock_busy"), 1, 0)
 					continue
@@ -792,7 +940,6 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 				result.Warnings = append(result.Warnings, i18n.T("codex.warning.writer_lock_failed", e.file.Meta.ThreadID, err))
 				continue
 			}
-			locks = append(locks, lk)
 			active = append(active, e)
 		}
 		if len(active) == 0 {
@@ -835,6 +982,7 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 				break
 			}
 		}
+		written := map[int]bool{}
 		if anyFiles {
 			man.Phase = phaseFilesWriting
 			man.UpdatedAt = m.Now().UTC()
@@ -842,7 +990,7 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 				return err
 			}
 			fileEvents := make([]SessionJournalEntry, 0, len(active))
-			for _, e := range active {
+			for eIdx, e := range active {
 				if !e.fileChanged {
 					continue
 				}
@@ -850,19 +998,20 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 					m.beforeSessionReplace(e.file.Path)
 				}
 				if err := verifyPlanFileUnchanged(e); err != nil {
-					rbErr := m.rollbackRewriteLocked(bstore, man, result)
+					rbErr := m.rollbackRewriteLocked(bstore, man, written)
 					if rbErr != nil {
 						return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 					}
 					return err
 				}
 				if err := replaceFirstLineVerified(e.file.Path, e.newLine, e.originalHash, len(e.originalLine)); err != nil {
-					rbErr := m.rollbackRewriteLocked(bstore, man, result)
+					rbErr := m.rollbackRewriteLocked(bstore, man, written)
 					if rbErr != nil {
 						return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 					}
 					return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_failed", e.file.Path, err))
 				}
+				written[eIdx] = true
 				fileEvents = append(fileEvents, SessionJournalEntry{
 					Event:          "file_written",
 					BackupID:       man.BackupID,
@@ -879,7 +1028,7 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 				})
 			}
 			if err := bstore.appendJournalBatch(fileEvents); err != nil {
-				rbErr := m.rollbackRewriteLocked(bstore, man, result)
+				rbErr := m.rollbackRewriteLocked(bstore, man, written)
 				if rbErr != nil {
 					return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 				}
@@ -888,8 +1037,10 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 		}
 
 		clearIDs := make([]string, 0)
+		seenClearIDs := map[string]bool{}
 		for _, e := range active {
-			if e.sqliteOld != nil && e.sqliteOld.hasValue() {
+			if e.sqliteOld != nil && e.sqliteOld.hasValue() && !seenClearIDs[e.file.Meta.ThreadID] {
+				seenClearIDs[e.file.Meta.ThreadID] = true
 				clearIDs = append(clearIDs, e.file.Meta.ThreadID)
 			}
 		}
@@ -897,14 +1048,14 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 			man.Phase = phaseSQLitePending
 			man.UpdatedAt = m.Now().UTC()
 			if err := bstore.writeManifest(man); err != nil {
-				rbErr := m.rollbackRewriteLocked(bstore, man, result)
+				rbErr := m.rollbackRewriteLocked(bstore, man, written)
 				if rbErr != nil {
 					return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 				}
 				return err
 			}
 			if err := bstore.appendJournalBatch(journalEntriesForPhase(man, "sqlite_pending", phaseSQLitePending, m.Now().UTC())); err != nil {
-				rbErr := m.rollbackRewriteLocked(bstore, man, result)
+				rbErr := m.rollbackRewriteLocked(bstore, man, written)
 				if rbErr != nil {
 					return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 				}
@@ -912,7 +1063,7 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 			}
 			runner := m.sqliteRunner()
 			if runner == nil || !runner.Available() {
-				rbErr := m.rollbackRewriteLocked(bstore, man, result)
+				rbErr := m.rollbackRewriteLocked(bstore, man, written)
 				err := errors.New(i18n.T("codex.error.sqlite_unavailable"))
 				if rbErr != nil {
 					return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
@@ -920,7 +1071,7 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 				return err
 			}
 			if err := clearCreatorRows(runner, m.stateDBPath(), clearIDs); err != nil {
-				rbErr := m.rollbackRewriteLocked(bstore, man, result)
+				rbErr := m.rollbackRewriteLocked(bstore, man, written)
 				if rbErr != nil {
 					return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 				}
@@ -937,13 +1088,15 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 		man.Phase = phaseCommitted
 		man.UpdatedAt = m.Now().UTC()
 		if err := bstore.writeManifest(man); err != nil {
-			rbErr := m.rollbackRewriteLocked(bstore, man, result)
+			rbErr := m.rollbackRewriteLocked(bstore, man, written)
 			if rbErr != nil {
 				return fmt.Errorf("%s", i18n.T("codex.error.session_rewrite_rollback_failed", err, rbErr))
 			}
 			return err
 		}
-		_ = bstore.appendJournalBatch(journalEntriesForPhase(man, "committed", phaseCommitted, m.Now().UTC()))
+		if err := bstore.appendJournalBatch(journalEntriesForPhase(man, "committed", phaseCommitted, m.Now().UTC())); err != nil {
+			result.Warnings = append(result.Warnings, err.Error())
+		}
 
 		result.BackupID = backupID
 		result.Changed = len(active)
@@ -962,12 +1115,14 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 	})
 }
 
-func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *SessionBackupManifest, result *SessionOperationResult) error {
+func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *SessionBackupManifest, written map[int]bool) error {
 	man.Phase = phaseRollingBack
 	man.UpdatedAt = m.Now().UTC()
-	_ = bstore.writeManifest(man)
 	var firstErr error
-	for _, e := range man.Entries {
+	if err := bstore.writeManifest(man); err != nil {
+		firstErr = err
+	}
+	for idx, e := range man.Entries {
 		if !e.FileChanged {
 			continue
 		}
@@ -980,11 +1135,14 @@ func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *Session
 		}
 		_, line, hash, err := inspectSessionFirstLine(e.Path)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if firstErr == nil {
-				firstErr = err
+			if written[idx] {
+				if firstErr == nil {
+					if errors.Is(err, os.ErrNotExist) {
+						firstErr = fmt.Errorf("%s", i18n.T("codex.error.session_rollback_conflict", e.Path))
+					} else {
+						firstErr = err
+					}
+				}
 			}
 			continue
 		}
@@ -992,7 +1150,7 @@ func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *Session
 			continue
 		}
 		if hash != e.ModifiedSHA256 || len(line) != e.ModifiedLength {
-			if firstErr == nil {
+			if written[idx] && firstErr == nil {
 				firstErr = fmt.Errorf("%s", i18n.T("codex.error.session_rollback_conflict", e.Path))
 			}
 			continue
@@ -1004,31 +1162,58 @@ func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *Session
 			firstErr = err
 		}
 	}
-	restoreRecs := make([]CreatorRecord, 0)
+	needSQLiteRollback := false
 	for _, e := range man.Entries {
-		if e.SQLiteOld != nil && e.SQLiteOld.hasValue() {
-			restoreRecs = append(restoreRecs, *e.SQLiteOld)
+		if e.SQLiteCleared {
+			needSQLiteRollback = true
+			break
 		}
 	}
-	if len(restoreRecs) > 0 {
-		if _, exists, err := fileExistsRegular(m.stateDBPath()); err == nil && exists {
-			runner := m.sqliteRunner()
-			if runner == nil || !runner.Available() {
+	if needSQLiteRollback {
+		restoreRecs := make([]CreatorRecord, 0)
+		for _, e := range man.Entries {
+			if e.SQLiteOld != nil && e.SQLiteOld.hasValue() {
+				restoreRecs = append(restoreRecs, *e.SQLiteOld)
+			}
+		}
+		if len(restoreRecs) > 0 {
+			_, exists, err := fileExistsRegular(m.stateDBPath())
+			if err != nil {
 				if firstErr == nil {
-					firstErr = errors.New(i18n.T("codex.error.sqlite_unavailable"))
+					firstErr = fmt.Errorf("%s", i18n.T("codex.error.sqlite_read_failed", err))
 				}
-			} else if err := restoreCreatorRows(runner, m.stateDBPath(), restoreRecs); err != nil && firstErr == nil {
-				firstErr = err
+			} else if !exists {
+				if firstErr == nil {
+					firstErr = errors.New(i18n.T("codex.error.sqlite_state_missing"))
+				}
+			} else {
+				runner := m.sqliteRunner()
+				if runner == nil || !runner.Available() {
+					if firstErr == nil {
+						firstErr = errors.New(i18n.T("codex.error.sqlite_unavailable"))
+					}
+				} else if err := restoreCreatorRows(runner, m.stateDBPath(), restoreRecs); err != nil && firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
-	man.Phase = phaseRolledBack
+	if firstErr == nil {
+		man.Phase = phaseRolledBack
+	} else {
+		man.Phase = phaseRecoveryError
+	}
 	man.UpdatedAt = m.Now().UTC()
 	if err := bstore.writeManifest(man); err != nil && firstErr == nil {
 		firstErr = err
 	}
-	_ = bstore.appendJournalBatch(journalEntriesForPhase(man, "rolled_back", phaseRolledBack, m.Now().UTC()))
-	_ = result
+	if firstErr == nil {
+		if err := bstore.appendJournalBatch(journalEntriesForPhase(man, "rolled_back", phaseRolledBack, m.Now().UTC())); err != nil {
+			return err
+		}
+	} else {
+		_ = bstore.appendJournalBatch(journalEntriesForPhase(man, "recovery_failed", phaseRecoveryError, m.Now().UTC()))
+	}
 	return firstErr
 }
 
@@ -1041,7 +1226,9 @@ func (m *Manager) recoverPendingBackupsLocked(bstore *sessionBackupStore, result
 		return 0, err
 	}
 	result.Warnings = append(result.Warnings, notes...)
-	_ = corrupt // corrupt manifests are surfaced in warnings and left on disk
+	if corrupt > 0 {
+		return 0, fmt.Errorf("%s", i18n.T("codex.error.backup_manifest_failed", corrupt))
+	}
 	handled := 0
 	for idx := range mans {
 		man := &mans[idx]
@@ -1062,13 +1249,46 @@ func (m *Manager) recoverPendingBackupsLocked(bstore *sessionBackupStore, result
 		if err := bstore.writeManifest(man); err != nil {
 			return handled, err
 		}
-		_ = bstore.appendJournalBatch(journalEntriesForPhase(man, "recovered", phaseRolledBack, m.Now().UTC()))
+		if jerr := bstore.appendJournalBatch(journalEntriesForPhase(man, "recovered", phaseRolledBack, m.Now().UTC())); jerr != nil {
+			result.Warnings = append(result.Warnings, jerr.Error())
+		}
 		handled++
 	}
 	return handled, nil
 }
 
 func (m *Manager) recoverOneManifestLocked(man *SessionBackupManifest) error {
+	needSQLite := man.Phase == phaseSQLitePending
+	if man.Phase == phaseRollingBack {
+		for _, e := range man.Entries {
+			if e.SQLiteCleared {
+				needSQLite = true
+				break
+			}
+		}
+	}
+	recs := make([]CreatorRecord, 0)
+	if needSQLite {
+		for _, e := range man.Entries {
+			if e.SQLiteOld != nil && e.SQLiteOld.hasValue() {
+				recs = append(recs, *e.SQLiteOld)
+			}
+		}
+	}
+	var runner SQLiteRunner
+	if len(recs) > 0 {
+		_, exists, err := fileExistsRegular(m.stateDBPath())
+		if err != nil {
+			return fmt.Errorf("%s", i18n.T("codex.error.sqlite_read_failed", err))
+		}
+		if !exists {
+			return errors.New(i18n.T("codex.error.sqlite_state_missing"))
+		}
+		runner = m.sqliteRunner()
+		if runner == nil || !runner.Available() {
+			return errors.New(i18n.T("codex.error.sqlite_unavailable"))
+		}
+	}
 	for _, e := range man.Entries {
 		if !e.FileChanged {
 			continue
@@ -1100,23 +1320,9 @@ func (m *Manager) recoverOneManifestLocked(man *SessionBackupManifest) error {
 			return err
 		}
 	}
-	if man.Phase == phaseSQLitePending || man.Phase == phaseRollingBack {
-		recs := make([]CreatorRecord, 0)
-		for _, e := range man.Entries {
-			if e.SQLiteOld != nil && e.SQLiteOld.hasValue() {
-				recs = append(recs, *e.SQLiteOld)
-			}
-		}
-		if len(recs) > 0 {
-			if _, exists, err := fileExistsRegular(m.stateDBPath()); err == nil && exists {
-				runner := m.sqliteRunner()
-				if runner == nil || !runner.Available() {
-					return errors.New(i18n.T("codex.error.sqlite_unavailable"))
-				}
-				if err := restoreCreatorRows(runner, m.stateDBPath(), recs); err != nil {
-					return err
-				}
-			}
+	if len(recs) > 0 {
+		if err := restoreCreatorRows(runner, m.stateDBPath(), recs); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1136,8 +1342,11 @@ type restoreCandidate struct {
 	curMode      os.FileMode
 	needsFile    bool
 	needsDB      bool
+	markOnly     bool
 	written      bool
 	dbRestored   bool
+	dbOld        *CreatorRecord
+	related      []restoreRef
 }
 
 type restorePlan struct {
@@ -1147,21 +1356,17 @@ type restorePlan struct {
 	manifests  []*SessionBackupManifest
 }
 
-func matchBackupEntry(e *SessionBackupEntry, selector string) bool {
+type restoreRef struct {
+	manifest   *SessionBackupManifest
+	entryIndex int
+}
+
+func matchBackupEntryScore(e *SessionBackupEntry, selector string) int {
 	q := strings.ToLower(strings.TrimSpace(selector))
 	if q == "" {
-		return false
+		return 0
 	}
-	for _, candidate := range []string{e.ThreadID, e.RolloutID, e.SessionID} {
-		if candidate == "" {
-			continue
-		}
-		c := strings.ToLower(candidate)
-		if c == q || strings.HasPrefix(c, q) {
-			return true
-		}
-	}
-	return strings.Contains(strings.ToLower(filepath.Base(e.Path)), q)
+	return matchIDScore(q, []string{e.ThreadID, e.RolloutID, e.SessionID}, e.Path)
 }
 
 func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
@@ -1171,24 +1376,39 @@ func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
 	if bstore == nil {
 		return plan, errors.New(i18n.T("codex.error.store_unavailable"))
 	}
+	selectors := make([]string, 0, len(opts.Sessions))
+	for _, s := range opts.Sessions {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return plan, errors.New(i18n.T("codex.error.session_id_empty"))
+		}
+		selectors = append(selectors, s)
+	}
+	if opts.All && len(selectors) > 0 {
+		return plan, errors.New(i18n.T("codex.error.session_selector_conflict"))
+	}
+	backupID := strings.TrimSpace(opts.BackupID)
+	if opts.BackupID != "" && backupID == "" {
+		return plan, errors.New(i18n.T("codex.error.backup_id_empty"))
+	}
 	if legacyPresent, legacyCount := legacyUnscopeBackupInfo(m.CodexHome); legacyPresent {
 		result.LegacyBackup = true
 		result.Notes = append(result.Notes, i18n.T("codex.note.legacy_backup_detected", legacyCount))
 	}
 	var manifests []*SessionBackupManifest
-	if opts.BackupID != "" {
-		if opts.All || len(opts.Sessions) > 0 {
+	if backupID != "" {
+		if opts.All || len(selectors) > 0 {
 			return plan, errors.New(i18n.T("codex.error.session_selector_conflict"))
 		}
-		if !validBackupID(opts.BackupID) {
-			return plan, errors.New(i18n.T("codex.error.backup_not_found", opts.BackupID))
+		if !validBackupID(backupID) {
+			return plan, errors.New(i18n.T("codex.error.backup_not_found", backupID))
 		}
-		man, err := bstore.readManifest(opts.BackupID)
+		man, err := bstore.readManifest(backupID)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return plan, fmt.Errorf("%s", i18n.T("codex.error.backup_not_found", opts.BackupID))
+				return plan, fmt.Errorf("%s", i18n.T("codex.error.backup_not_found", backupID))
 			}
-			return plan, fmt.Errorf("%s", i18n.T("codex.error.backup_corrupt", opts.BackupID, err))
+			return plan, fmt.Errorf("%s", i18n.T("codex.error.backup_corrupt", backupID, err))
 		}
 		manifests = append(manifests, man)
 	} else {
@@ -1199,29 +1419,19 @@ func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
 		result.Warnings = append(result.Warnings, notes...)
 		if corrupt > 0 {
 			result.Failed += corrupt
+			plan.blocker = i18n.T("codex.error.backup_manifest_failed", corrupt)
+			for idx := range loaded {
+				plan.manifests = append(plan.manifests, &loaded[idx])
+			}
+			return plan, nil
 		}
 		for idx := range loaded {
-			man := loaded[idx]
-			manifests = append(manifests, &man)
+			manifests = append(manifests, &loaded[idx])
 		}
 	}
 	plan.manifests = manifests
-	selectors := make([]string, 0, len(opts.Sessions))
-	for _, s := range opts.Sessions {
-		if s = strings.TrimSpace(s); s != "" {
-			selectors = append(selectors, s)
-		}
-	}
-	all := opts.All || len(selectors) == 0 || opts.BackupID != ""
-	selectorMatched := make([]bool, len(selectors))
-	var cachedScan *SessionScan
-	getScan := func() *SessionScan {
-		if cachedScan == nil {
-			s := ScanSessions(m.CodexHome)
-			cachedScan = &s
-		}
-		return cachedScan
-	}
+
+	var refs []restoreRef
 	for _, man := range manifests {
 		if pendingBackupPhases[man.Phase] {
 			result.PendingRecovery++
@@ -1230,8 +1440,6 @@ func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
 		}
 		if man.Phase == phaseRecoveryError {
 			result.PendingRecovery++
-		}
-		if man.Phase == phaseRecoveryError {
 			result.Warnings = append(result.Warnings, i18n.T("codex.error.backup_recovery_failed", man.BackupID))
 			continue
 		}
@@ -1239,115 +1447,87 @@ func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
 			continue
 		}
 		for idx := range man.Entries {
-			e := &man.Entries[idx]
-			selected := all
-			if !all {
-				for sIdx, sel := range selectors {
-					if matchBackupEntry(e, sel) {
-						selected = true
-						selectorMatched[sIdx] = true
-					}
-				}
-			}
-			if !selected {
-				continue
-			}
-			if e.RestoredAt != nil {
-				addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: "already_restored"}, 1, 0)
-				continue
-			}
-			orig, err := base64.StdEncoding.DecodeString(e.OriginalFirstLine)
-			if err != nil || len(orig) != e.OriginalLength || firstLineHash(orig) != e.OriginalSHA256 || e.OriginalLength != e.ModifiedLength {
-				addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "failed", Reason: "backup_corrupt"}, 0, 1)
-				continue
-			}
-			path := e.Path
-			info, line, hash, err := inspectSessionFirstLine(path)
-			if err != nil {
-				if !errors.Is(err, os.ErrNotExist) {
-					addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: "conflict_path"}, 1, 0)
-					continue
-				}
-				// Path disappeared or moved; find the current rollout by thread ID.
-				scan := getScan()
-				var matches []SessionFile
-				for _, sf := range scan.Sessions {
-					if sf.Err == "" && sf.Meta.ThreadID == e.ThreadID {
-						matches = append(matches, sf)
-					}
-				}
-				if len(matches) != 1 {
-					unsupported := false
-					for _, u := range scan.Unsupported {
-						if u.ThreadID == e.ThreadID {
-							unsupported = true
-							break
-						}
-					}
-					if unsupported {
-						result.Unsupported++
-						addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: "unsupported_session"}, 1, 0)
-					} else {
-						reason := "conflict_missing"
-						if len(matches) > 1 {
-							reason = "conflict_ambiguous"
-						}
-						addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: reason}, 1, 0)
-					}
-					continue
-				}
-				path = matches[0].Path
-				info, line, hash, err = inspectSessionFirstLine(path)
-				if err != nil {
-					addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "conflict_path"}, 1, 0)
-					continue
-				}
-			}
-			needsFile := false
-			if e.FileChanged {
-				if hash == e.ModifiedSHA256 && len(line) == e.ModifiedLength {
-					needsFile = true
-				} else if hash == e.OriginalSHA256 && len(line) == e.OriginalLength {
-					addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "already_restored"}, 1, 0)
-					continue
-				} else {
-					addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "conflict_modified"}, 1, 0)
-					continue
-				}
-			}
-			needsDB := e.SQLiteOld != nil && e.SQLiteOld.hasValue()
-			if !needsFile && !needsDB {
-				addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "already_restored"}, 1, 0)
-				continue
-			}
-			plan.candidates = append(plan.candidates, &restoreCandidate{
-				manifest:     man,
-				entryIndex:   idx,
-				entry:        e,
-				originalLine: orig,
-				path:         path,
-				curInfo:      info,
-				curSize:      info.Size(),
-				curModTime:   info.ModTime(),
-				curMode:      info.Mode(),
-				needsFile:    needsFile,
-				needsDB:      needsDB,
-			})
+			refs = append(refs, restoreRef{manifest: man, entryIndex: idx})
 		}
 	}
-	if !all {
-		for idx, sel := range selectors {
-			if !selectorMatched[idx] {
+	all := opts.All || len(selectors) == 0 || backupID != ""
+	selected := map[restoreRef]bool{}
+	if all {
+		for _, ref := range refs {
+			selected[ref] = true
+		}
+	} else {
+		for _, sel := range selectors {
+			bestScore := 0
+			var matches []restoreRef
+			for _, ref := range refs {
+				score := matchBackupEntryScore(&ref.manifest.Entries[ref.entryIndex], sel)
+				if score > bestScore {
+					bestScore = score
+					matches = []restoreRef{ref}
+				} else if score > 0 && score == bestScore {
+					matches = append(matches, ref)
+				}
+			}
+			if bestScore == 0 {
 				return plan, fmt.Errorf("%s", i18n.T("codex.error.session_backup_not_found", sel))
 			}
+			distinct := map[string]bool{}
+			for _, ref := range matches {
+				distinct[strings.ToLower(ref.manifest.Entries[ref.entryIndex].ThreadID)] = true
+			}
+			if len(distinct) > 1 {
+				return plan, fmt.Errorf("%s", i18n.T("codex.error.session_ambiguous", sel))
+			}
+			for _, ref := range matches {
+				selected[ref] = true
+			}
 		}
 	}
-	if len(plan.candidates) > 0 && planHasDBWork(plan) {
+
+	groups := map[string][]restoreRef{}
+	var groupKeys []string
+	for _, ref := range refs {
+		if !selected[ref] {
+			continue
+		}
+		e := &ref.manifest.Entries[ref.entryIndex]
+		key := e.ThreadID + "\x00" + e.Path
+		if _, ok := groups[key]; !ok {
+			groupKeys = append(groupKeys, key)
+		}
+		groups[key] = append(groups[key], ref)
+	}
+	needsAnyDB := false
+	for _, key := range groupKeys {
+		hasOld := false
+		allRestored := true
+		for _, ref := range groups[key] {
+			e := &ref.manifest.Entries[ref.entryIndex]
+			if e.SQLiteOld != nil && e.SQLiteOld.hasValue() {
+				hasOld = true
+			}
+			if e.RestoredAt == nil {
+				allRestored = false
+			}
+		}
+		if hasOld && !allRestored {
+			needsAnyDB = true
+			break
+		}
+	}
+	var currentCreators map[string]CreatorRecord
+	if needsAnyDB {
 		statePath := m.stateDBPath()
 		_, exists, err := fileExistsRegular(statePath)
-		if err != nil {
+		switch {
+		case err != nil:
+			result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_unreadable", err))
 			plan.blocker = i18n.T("codex.error.sqlite_read_failed", err)
-		} else if exists {
+		case !exists:
+			result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_state_missing"))
+			plan.blocker = i18n.T("codex.error.sqlite_state_missing")
+		default:
 			runner := m.sqliteRunner()
 			if runner == nil || !runner.Available() {
 				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_unavailable"))
@@ -1356,23 +1536,181 @@ func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
 				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_read_failed", err))
 				plan.blocker = i18n.T("codex.error.sqlite_read_failed", err)
 			} else if !schema.hasStateCols {
-				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_no_creator_columns"))
-				plan.blocker = i18n.T("codex.error.sqlite_no_creator_columns")
+				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_schema_unsupported"))
+				plan.blocker = i18n.T("codex.error.sqlite_schema_unsupported")
+			} else {
+				ids := make([]string, 0)
+				seenIDs := map[string]bool{}
+				for ref := range selected {
+					e := &ref.manifest.Entries[ref.entryIndex]
+					if e.SQLiteOld != nil && e.SQLiteOld.hasValue() && !seenIDs[e.ThreadID] {
+						seenIDs[e.ThreadID] = true
+						ids = append(ids, e.ThreadID)
+					}
+				}
+				sort.Strings(ids)
+				records, err := readCreatorRecords(runner, statePath, ids)
+				if err != nil {
+					result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_read_failed", err))
+					plan.blocker = i18n.T("codex.error.sqlite_read_failed", err)
+				} else {
+					currentCreators = records
+				}
 			}
-		} else {
-			result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_state_missing"))
 		}
+	}
+	if plan.blocker != "" {
+		return plan, nil
+	}
+
+	var cachedScan *SessionScan
+	getScan := func() *SessionScan {
+		if cachedScan == nil {
+			s := ScanSessions(m.CodexHome)
+			cachedScan = &s
+		}
+		return cachedScan
+	}
+	sessionsRoot := filepath.Join(m.CodexHome, "sessions")
+	for _, key := range groupKeys {
+		group := groups[key]
+		primaryRef := group[0]
+		man := primaryRef.manifest
+		idx := primaryRef.entryIndex
+		e := &man.Entries[idx]
+		var dbOld *CreatorRecord
+		for _, ref := range group {
+			ce := &ref.manifest.Entries[ref.entryIndex]
+			if ce.SQLiteOld != nil && ce.SQLiteOld.hasValue() {
+				rec := *ce.SQLiteOld
+				dbOld = &rec
+				break
+			}
+		}
+		orig, err := base64.StdEncoding.DecodeString(e.OriginalFirstLine)
+		if err != nil || len(orig) != e.OriginalLength || firstLineHash(orig) != e.OriginalSHA256 || e.OriginalLength != e.ModifiedLength {
+			addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "failed", Reason: "backup_corrupt"}, 0, 1)
+			continue
+		}
+		path := e.Path
+		var info os.FileInfo
+		var line []byte
+		var hash string
+		directOK := false
+		if pathWithinDir(path, sessionsRoot) {
+			info, line, hash, err = inspectSessionFirstLine(path)
+			if err == nil {
+				directOK = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: "conflict_path"}, 1, 0)
+				continue
+			}
+		}
+		if !directOK {
+			// Path disappeared, moved or was outside the managed sessions
+			// directory; resolve the current rollout by thread ID.
+			scan := getScan()
+			var matches []SessionFile
+			for _, sf := range scan.Sessions {
+				if sf.Err == "" && sf.Meta.ThreadID == e.ThreadID {
+					matches = append(matches, sf)
+				}
+			}
+			if len(matches) != 1 {
+				unsupported := false
+				for _, u := range scan.Unsupported {
+					if u.ThreadID == e.ThreadID {
+						unsupported = true
+						break
+					}
+				}
+				if unsupported {
+					result.Unsupported++
+					addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: "unsupported_session"}, 1, 0)
+				} else {
+					reason := "conflict_missing"
+					if len(matches) > 1 {
+						reason = "conflict_ambiguous"
+					}
+					addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: e.Path, Status: "skipped", Reason: reason}, 1, 0)
+				}
+				continue
+			}
+			path = matches[0].Path
+			info, line, hash, err = inspectSessionFirstLine(path)
+			if err != nil {
+				addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "conflict_path"}, 1, 0)
+				continue
+			}
+		}
+		needsFile := false
+		if e.FileChanged {
+			switch {
+			case hash == e.ModifiedSHA256 && len(line) == e.ModifiedLength:
+				needsFile = true
+			case hash == e.OriginalSHA256 && len(line) == e.OriginalLength:
+				// File already restored (for example after a crash before
+				// SQLite was restored); still check DB work below.
+			default:
+				addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "conflict_modified"}, 1, 0)
+				continue
+			}
+		}
+		needsDB := false
+		if dbOld != nil {
+			if cur, ok := currentCreators[e.ThreadID]; ok {
+				if !optionalStringEqual(cur.CreatorUser, dbOld.CreatorUser) || !optionalStringEqual(cur.CreatorAcct, dbOld.CreatorAcct) {
+					needsDB = true
+				}
+			}
+		}
+		if !needsFile && !needsDB {
+			allRestored := true
+			for _, ref := range group {
+				if ref.manifest.Entries[ref.entryIndex].RestoredAt == nil {
+					allRestored = false
+					break
+				}
+			}
+			if !allRestored {
+				// Files and SQLite rows are already in the restored state but
+				// the manifest update was lost (crash/disk error): reconcile the
+				// backup metadata without touching session data again.
+				plan.candidates = append(plan.candidates, &restoreCandidate{
+					manifest:     man,
+					entryIndex:   idx,
+					entry:        e,
+					originalLine: orig,
+					path:         path,
+					curInfo:      info,
+					curSize:      info.Size(),
+					curModTime:   info.ModTime(),
+					curMode:      info.Mode(),
+					markOnly:     true,
+					related:      append([]restoreRef(nil), group...),
+				})
+				continue
+			}
+			addOutcome(result, SessionFileOutcome{ThreadID: e.ThreadID, RolloutID: e.RolloutID, Path: path, Status: "skipped", Reason: "already_restored"}, 1, 0)
+			continue
+		}
+		plan.candidates = append(plan.candidates, &restoreCandidate{
+			manifest:     man,
+			entryIndex:   idx,
+			entry:        e,
+			originalLine: orig,
+			path:         path,
+			curInfo:      info,
+			curSize:      info.Size(),
+			curModTime:   info.ModTime(),
+			curMode:      info.Mode(),
+			needsFile:    needsFile,
+			needsDB:      needsDB,
+			dbOld:        dbOld,
+			related:      append([]restoreRef(nil), group...),
+		})
 	}
 	return plan, nil
-}
-
-func planHasDBWork(plan *restorePlan) bool {
-	for _, c := range plan.candidates {
-		if c.needsDB {
-			return true
-		}
-	}
-	return false
 }
 
 // RestoreSessions writes original first lines and creator columns back from
@@ -1390,18 +1728,36 @@ func (m *Manager) RestoreSessions(ctx context.Context, opts SessionOptions) (Ses
 	if err != nil {
 		return result, err
 	}
+	if strings.TrimSpace(opts.BackupID) != "" {
+		if bs := newSessionBackupStore(m.Store); bs != nil {
+			if sum, _ := bs.summary(); sum.Corrupt > 0 {
+				reason := i18n.T("codex.error.backup_manifest_failed", sum.Corrupt)
+				result.Failed += sum.Corrupt
+				result.Blocked = true
+				result.BlockReason = reason
+				result.Warnings = append(result.Warnings, reason)
+				if opts.DryRun {
+					result.DryRun = true
+					return result, nil
+				}
+				return result, fmt.Errorf("%s", reason)
+			}
+		}
+	}
 	if opts.DryRun {
 		result.DryRun = true
 		result.WouldChange = len(plan.candidates)
 		for _, c := range plan.candidates {
 			reason := "restored"
-			if !c.needsFile {
+			if c.markOnly {
+				reason = "manifest_reconcile"
+			} else if !c.needsFile {
 				reason = "sqlite_creator_restore"
 			}
 			result.Files = append(result.Files, SessionFileOutcome{ThreadID: c.entry.ThreadID, RolloutID: c.entry.RolloutID, Path: c.path, Status: "would_change", Reason: reason})
 		}
 		if opts.BackupID != "" {
-			result.BackupID = opts.BackupID
+			result.BackupID = strings.TrimSpace(opts.BackupID)
 		} else if len(plan.candidates) > 0 {
 			ids := map[string]bool{}
 			for _, c := range plan.candidates {
@@ -1426,13 +1782,16 @@ func (m *Manager) RestoreSessions(ctx context.Context, opts SessionOptions) (Ses
 		return result, fmt.Errorf("%s", plan.blocker)
 	}
 	if len(plan.candidates) == 0 && result.PendingRecovery == 0 {
+		if result.Failed > 0 {
+			return result, fmt.Errorf("%s", i18n.T("codex.error.backup_manifest_failed", result.Failed))
+		}
 		return result, nil
 	}
-	if len(plan.candidates) > 0 && !opts.Yes {
+	if (len(plan.candidates) > 0 || result.PendingRecovery > 0) && !opts.Yes {
 		if m.IsTTY == nil || !m.IsTTY() {
 			return result, errors.New(i18n.T("codex.error.session_yes_required"))
 		}
-		ok, err := m.confirmSessionAction("restore", &sessionPlan{entries: make([]*sessionPlanEntry, len(plan.candidates))})
+		ok, err := m.confirmSessionAction("restore", &sessionPlan{entries: make([]*sessionPlanEntry, len(plan.candidates))}, result.PendingRecovery)
 		if err != nil {
 			return result, err
 		}
@@ -1442,7 +1801,13 @@ func (m *Manager) RestoreSessions(ctx context.Context, opts SessionOptions) (Ses
 		}
 	}
 	err = m.executeRestoreLocked(ctx, opts, &result)
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	if result.Failed > 0 {
+		return result, fmt.Errorf("%s", i18n.T("codex.error.backup_manifest_failed", result.Failed))
+	}
+	return result, nil
 }
 
 func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions, result *SessionOperationResult) error {
@@ -1484,7 +1849,7 @@ func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions,
 		freshResult.Warnings = mergeStrings(freshResult.Warnings, oldWarnings)
 		freshResult.Notes = mergeStrings(freshResult.Notes, oldNotes)
 		if opts.BackupID != "" {
-			freshResult.BackupID = opts.BackupID
+			freshResult.BackupID = strings.TrimSpace(opts.BackupID)
 		}
 		*result = freshResult
 		if fresh.blocker != "" {
@@ -1494,16 +1859,11 @@ func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions,
 			return nil
 		}
 
-		var locks []*threadWriterLock
-		defer func() {
-			for i := len(locks) - 1; i >= 0; i-- {
-				locks[i].release()
-			}
-		}()
+		locks := newThreadLockSet()
+		defer locks.release()
 		active := make([]*restoreCandidate, 0, len(fresh.candidates))
 		for _, c := range fresh.candidates {
-			lk, err := acquireThreadWriterLock(m.CodexHome, c.entry.ThreadID)
-			if err != nil {
+			if err := locks.acquire(m.CodexHome, c.entry.ThreadID); err != nil {
 				if errors.Is(err, lockfile.ErrLocked) {
 					addOutcome(result, SessionFileOutcome{ThreadID: c.entry.ThreadID, RolloutID: c.entry.RolloutID, Path: c.path, Status: "skipped", Reason: "writer_lock_busy"}, 1, 0)
 					continue
@@ -1512,7 +1872,6 @@ func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions,
 				result.Warnings = append(result.Warnings, i18n.T("codex.warning.writer_lock_failed", c.entry.ThreadID, err))
 				continue
 			}
-			locks = append(locks, lk)
 			active = append(active, c)
 		}
 		if len(active) == 0 {
@@ -1549,16 +1908,17 @@ func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions,
 		}
 
 		recs := make([]CreatorRecord, 0)
+		seenRecs := map[string]bool{}
 		for _, c := range restored {
-			if c.entry.SQLiteOld != nil && c.entry.SQLiteOld.hasValue() {
-				recs = append(recs, *c.entry.SQLiteOld)
+			if c.needsDB && c.dbOld != nil && c.dbOld.hasValue() && !seenRecs[c.entry.ThreadID] {
+				seenRecs[c.entry.ThreadID] = true
+				recs = append(recs, *c.dbOld)
 			}
 		}
 		if len(recs) > 0 {
 			if _, exists, err := fileExistsRegular(m.stateDBPath()); err == nil && exists {
 				runner := m.sqliteRunner()
 				if runner == nil || !runner.Available() {
-					// Plan blocked this when state DB existed; be defensive.
 					m.rollbackRestoredFiles(restored)
 					return errors.New(i18n.T("codex.error.sqlite_unavailable"))
 				}
@@ -1567,7 +1927,7 @@ func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions,
 					return err
 				}
 				for _, c := range restored {
-					if c.entry.SQLiteOld != nil && c.entry.SQLiteOld.hasValue() {
+					if c.needsDB {
 						c.dbRestored = true
 					}
 				}
@@ -1576,71 +1936,85 @@ func (m *Manager) executeRestoreLocked(ctx context.Context, opts SessionOptions,
 				m.rollbackRestoredFiles(restored)
 				return err
 			} else {
-				result.Warnings = append(result.Warnings, i18n.T("codex.warning.sqlite_state_missing"))
+				m.rollbackRestoredFiles(restored)
+				return errors.New(i18n.T("codex.error.sqlite_state_missing"))
 			}
 		}
 
 		now := m.Now().UTC()
-		// Group manifest updates and journal events.
-		byManifest := map[string][]*restoreCandidate{}
-		for _, c := range restored {
-			byManifest[c.manifest.BackupID] = append(byManifest[c.manifest.BackupID], c)
-			result.Changed++
-			reason := "restored"
-			if !c.written && c.dbRestored {
-				reason = "sqlite_creator_restore"
+		marksByManifest := map[string]map[int]bool{}
+		markEntry := func(ref restoreRef) {
+			if ref.manifest == nil || ref.entryIndex < 0 || ref.entryIndex >= len(ref.manifest.Entries) {
+				return
 			}
-			result.Files = append(result.Files, SessionFileOutcome{ThreadID: c.entry.ThreadID, RolloutID: c.entry.RolloutID, Path: c.path, Status: "changed", Reason: reason})
+			if marksByManifest[ref.manifest.BackupID] == nil {
+				marksByManifest[ref.manifest.BackupID] = map[int]bool{}
+			}
+			marksByManifest[ref.manifest.BackupID][ref.entryIndex] = true
 		}
-		backupIDs := make([]string, 0, len(byManifest))
+		for _, c := range restored {
+			if !c.written && !c.dbRestored && !c.markOnly {
+				continue
+			}
+			if c.written || c.dbRestored {
+				result.Changed++
+				reason := "restored"
+				if !c.written && c.dbRestored {
+					reason = "sqlite_creator_restore"
+				}
+				result.Files = append(result.Files, SessionFileOutcome{ThreadID: c.entry.ThreadID, RolloutID: c.entry.RolloutID, Path: c.path, Status: "changed", Reason: reason})
+			}
+			markEntry(restoreRef{manifest: c.manifest, entryIndex: c.entryIndex})
+			for _, rel := range c.related {
+				markEntry(rel)
+			}
+		}
+		backupIDs := make([]string, 0, len(marksByManifest))
 		for _, man := range fresh.manifests {
-			cands := byManifest[man.BackupID]
-			if len(cands) == 0 {
+			marks := marksByManifest[man.BackupID]
+			if len(marks) == 0 {
 				continue
 			}
 			backupIDs = append(backupIDs, man.BackupID)
-			events := make([]SessionJournalEntry, 0, len(cands))
-			for _, c := range cands {
-				idx := c.entryIndex
-				if idx >= 0 && idx < len(man.Entries) && man.Entries[idx].ThreadID == c.entry.ThreadID {
-					restoredAt := now
-					man.Entries[idx].RestoredAt = &restoredAt
-				} else {
-					for ei := range man.Entries {
-						if man.Entries[ei].ThreadID == c.entry.ThreadID && man.Entries[ei].Path == c.entry.Path {
-							restoredAt := now
-							man.Entries[ei].RestoredAt = &restoredAt
-							break
-						}
-					}
-				}
+			idxs := make([]int, 0, len(marks))
+			for idx := range marks {
+				idxs = append(idxs, idx)
+			}
+			sort.Ints(idxs)
+			events := make([]SessionJournalEntry, 0, len(idxs))
+			for _, idx := range idxs {
+				restoredAt := now
+				man.Entries[idx].RestoredAt = &restoredAt
+				entry := man.Entries[idx]
 				events = append(events, SessionJournalEntry{
 					Event:          "restored",
 					BackupID:       man.BackupID,
-					ThreadID:       c.entry.ThreadID,
-					RolloutID:      c.entry.RolloutID,
-					Path:           c.path,
+					ThreadID:       entry.ThreadID,
+					RolloutID:      entry.RolloutID,
+					Path:           entry.Path,
 					Phase:          man.Phase,
 					Timestamp:      now,
 					ToolVersion:    man.ToolVersion,
-					OriginalLength: c.entry.OriginalLength,
-					OriginalSHA256: c.entry.OriginalSHA256,
-					ModifiedLength: c.entry.ModifiedLength,
-					ModifiedSHA256: c.entry.ModifiedSHA256,
+					OriginalLength: entry.OriginalLength,
+					OriginalSHA256: entry.OriginalSHA256,
+					ModifiedLength: entry.ModifiedLength,
+					ModifiedSHA256: entry.ModifiedSHA256,
 				})
 			}
 			man.UpdatedAt = now
 			if err := bstore.writeManifest(man); err != nil {
-				result.Warnings = append(result.Warnings, err.Error())
+				return err
 			}
-			_ = bstore.appendJournalBatch(events)
+			if err := bstore.appendJournalBatch(events); err != nil {
+				return err
+			}
 		}
 		sort.Strings(backupIDs)
 		result.BackupIDs = backupIDs
 		if len(backupIDs) == 1 {
 			result.BackupID = backupIDs[0]
 		} else if opts.BackupID != "" {
-			result.BackupID = opts.BackupID
+			result.BackupID = strings.TrimSpace(opts.BackupID)
 		}
 		return nil
 	})
@@ -1695,10 +2069,10 @@ func (m *Manager) SessionsStatus(ctx context.Context) SessionsStatus {
 		}
 	}
 	for _, u := range scan.Unsupported {
-		if strings.HasPrefix(u.Kind, "archived") {
+		switch {
+		case strings.HasPrefix(u.Kind, "archived"):
 			rep.UnsupportedArchived++
-		}
-		if strings.Contains(u.Kind, "zstd") {
+		case u.Kind == "zstd":
 			rep.UnsupportedZstd++
 		}
 	}
@@ -1720,6 +2094,11 @@ func (m *Manager) SessionsStatus(ctx context.Context) SessionsStatus {
 		} else if schema, err := readThreadsSchema(runner, statePath); err != nil {
 			rep.SQLiteCreatorRows = -1
 			rep.Warnings = append(rep.Warnings, i18n.T("codex.warning.sqlite_read_failed", err))
+		} else if !schema.hasTable || !schema.hasID || schema.hasPartialCreator {
+			rep.SQLiteCreatorRows = -1
+			rep.Warnings = append(rep.Warnings, i18n.T("codex.warning.sqlite_schema_unsupported"))
+		} else if !schema.hasCreatorCol {
+			rep.Warnings = append(rep.Warnings, i18n.T("codex.warning.sqlite_legacy_schema"))
 		} else if schema.hasStateCols {
 			if n, err := countCreatorRows(runner, statePath); err != nil {
 				rep.SQLiteCreatorRows = -1
@@ -1754,6 +2133,13 @@ func (m *Manager) SessionsStatus(ctx context.Context) SessionsStatus {
 	rep.Daemon = DaemonUnknown
 	if state, err := m.DaemonState(ctx); err == nil {
 		rep.Daemon = state
+	} else {
+		rep.Warnings = append(rep.Warnings, err.Error())
+	}
+	if daemonProcs, err := m.ManagedDaemonProcesses(); err == nil {
+		if len(daemonProcs) > 0 {
+			rep.Daemon = DaemonRunning
+		}
 	} else {
 		rep.Warnings = append(rep.Warnings, err.Error())
 	}

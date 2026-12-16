@@ -22,6 +22,87 @@ func listRunningCodexProcesses() ([]RunningProcess, error) {
 	return listPgrepCodexProcesses()
 }
 
+func listManagedDaemonProcesses() ([]RunningProcess, error) {
+	if runtime.GOOS == "linux" {
+		if procs, err := listProcManagedDaemonProcesses(); err == nil {
+			return procs, nil
+		}
+	}
+	return listPgrepManagedDaemons()
+}
+
+func listProcManagedDaemonProcesses() ([]RunningProcess, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	self := os.Getpid()
+	var out []RunningProcess
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		parts := strings.Split(string(raw), "\x00")
+		var args []string
+		for _, p := range parts {
+			if p != "" {
+				args = append(args, p)
+			}
+		}
+		if len(args) == 0 {
+			continue
+		}
+		exe, _ := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
+		if !isManagedDaemonProcess(exe, args) {
+			continue
+		}
+		out = append(out, RunningProcess{PID: pid, Command: truncateCommand(strings.Join(args, " "))})
+	}
+	return out, nil
+}
+
+func listPgrepManagedDaemons() ([]RunningProcess, error) {
+	cmd := exec.Command("pgrep", "-f", "--", "--managed-daemon")
+	data, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []RunningProcess
+	self := os.Getpid()
+	for _, line := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(line)
+		if err != nil || pid == self {
+			continue
+		}
+		command := processArgs(pid)
+		if command == "" {
+			continue
+		}
+		args := strings.Fields(command)
+		exe := processComm(pid)
+		if exe == "" && len(args) > 0 {
+			exe = args[0]
+		}
+		if !isManagedDaemonProcess(exe, args) {
+			continue
+		}
+		out = append(out, RunningProcess{PID: pid, Command: truncateCommand(command)})
+	}
+	return out, nil
+}
+
 func listProcCodexProcesses() ([]RunningProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -143,11 +224,18 @@ func processAliveAndCodex(pid int) bool {
 }
 
 func isCodexProcess(exe string, args []string) bool {
-	if len(args) == 0 {
+	if hasManagedDaemonArg(args) {
 		return false
 	}
-	cmdline := strings.Join(args, " ")
-	if strings.Contains(cmdline, "--managed-daemon") {
+	return isCodexExecutable(exe, args)
+}
+
+func isManagedDaemonProcess(exe string, args []string) bool {
+	return hasManagedDaemonArg(args) && isCodexExecutable(exe, args)
+}
+
+func isCodexExecutable(exe string, args []string) bool {
+	if len(args) == 0 {
 		return false
 	}
 	exeBase := strings.ToLower(filepath.Base(exe))

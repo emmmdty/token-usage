@@ -101,3 +101,14 @@ func isDigits(s string) bool {
 	}
 	return s != ""
 }
+
+// SanitizeControl removes terminal control characters (C0 controls and DEL)
+// so untrusted provider/account/local metadata cannot inject ANSI sequences.
+func SanitizeControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+}

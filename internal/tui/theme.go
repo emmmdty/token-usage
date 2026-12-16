@@ -23,6 +23,9 @@ func init() {
 	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		isColorEnabled = false
 	}
+	if !isColorEnabled {
+		lipgloss.SetColorProfile(termenv.Ascii)
+	}
 }
 
 func DisableColor() {
@@ -91,11 +94,5 @@ func NewTheme() Theme {
 		Account:   lipgloss.NewStyle().Foreground(lipgloss.Color("252")),
 		BarFilled: lipgloss.NewStyle().Foreground(lipgloss.Color("62")),
 		BarEmpty:  lipgloss.NewStyle().Foreground(lipgloss.Color("240")),
-	}
-}
-
-func init() {
-	if !isColorEnabled {
-		lipgloss.SetColorProfile(termenv.Ascii)
 	}
 }

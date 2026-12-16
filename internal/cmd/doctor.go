@@ -73,7 +73,7 @@ func checkArkcliSso(cfg *config.Config, checks []doctorCheck) []doctorCheck {
 	for _, name := range names {
 		acc := volc.Accounts[name]
 		st, err := doctorArkcliHomeStatus(acc.ArkcliHome, acc.Profile)
-		if err == nil && (!st.SsoExpired || st.AuthMethod == "aksk") {
+		if err == nil && st.LoggedIn && (!st.SsoExpired || st.AuthMethod == "aksk") {
 			continue
 		}
 		var detail string

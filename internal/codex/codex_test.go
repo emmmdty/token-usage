@@ -246,11 +246,12 @@ func newTestManager(t *testing.T) *Manager {
 	}
 	store := NewStore(filepath.Join(home, ".config", "token-usage", "codex"))
 	m := &Manager{
-		Store:      store,
-		ActivePath: filepath.Join(codexHome, "auth.json"),
-		CodexHome:  codexHome,
-		CodexBin:   "codex",
-		Processes:  func() ([]RunningProcess, error) { return nil, nil },
+		Store:           store,
+		ActivePath:      filepath.Join(codexHome, "auth.json"),
+		CodexHome:       codexHome,
+		CodexBin:        "codex",
+		Processes:       func() ([]RunningProcess, error) { return nil, nil },
+		DaemonProcesses: func() ([]RunningProcess, error) { return nil, nil },
 		DaemonStatus: func(context.Context) (DaemonState, error) {
 			return DaemonStopped, nil
 		},
@@ -739,6 +740,7 @@ func TestSanitizedEnvFiltersSecrets(t *testing.T) {
 	t.Setenv("NPM_TOKEN", "npm-secret")
 	t.Setenv("SSH_PRIVATE_KEY", "ssh-secret")
 	t.Setenv("HTTPS_PROXY", "http://proxy.local")
+	t.Setenv("CODEX_SQLITE_HOME", "/tmp/sqlite-home")
 	env := sanitizedEnv(map[string]string{"CODEX_HOME": "/tmp/staging"})
 	joined := strings.Join(env, "\n")
 	for _, leaked := range []string{"sk-test", "lower", "secret", "master", "GITHUB_TOKEN=gh", "CUSTOM_PASSWORD=pw", "aws-secret", "npm-secret", "ssh-secret"} {
@@ -751,6 +753,9 @@ func TestSanitizedEnvFiltersSecrets(t *testing.T) {
 	}
 	if !strings.Contains(joined, "CODEX_HOME=/tmp/staging") {
 		t.Errorf("CODEX_HOME override missing:\n%s", joined)
+	}
+	if !strings.Contains(joined, "CODEX_SQLITE_HOME=/tmp/sqlite-home") {
+		t.Errorf("CODEX_SQLITE_HOME path override was stripped:\n%s", joined)
 	}
 }
 

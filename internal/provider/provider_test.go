@@ -510,3 +510,20 @@ func TestClaudeProvider_IdleWindowStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexQuotaWindowFallbackAndClamp(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	window := codexQuotaWindow(99.6, 120, nil, now)
+	if window.Percent != 100 || !window.ResetAt.Equal(now.Add(2*time.Minute)) {
+		t.Fatalf("fallback/clamp window = %+v", window)
+	}
+	window = codexQuotaWindow(-5, 0, nil, now)
+	if window.Percent != 0 || !window.ResetAt.IsZero() {
+		t.Fatalf("negative percent window = %+v", window)
+	}
+	resetAt := now.Add(time.Hour).Unix()
+	window = codexQuotaWindow(12.4, 120, &resetAt, now)
+	if window.Percent != 12 || !window.ResetAt.Equal(time.Unix(resetAt, 0)) {
+		t.Fatalf("reset_at preference window = %+v", window)
+	}
+}

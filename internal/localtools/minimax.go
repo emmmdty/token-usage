@@ -118,31 +118,52 @@ func readMcodeState(path string) mcodeAuthState {
 	return state
 }
 
+func mcodeRefParts(ref string) (region, key string, ok bool) {
+	if !strings.HasPrefix(ref, "mcode:") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(ref, "mcode:")
+	idx := strings.IndexByte(rest, ':')
+	if idx <= 0 || idx == len(rest)-1 {
+		return "", "", false
+	}
+	return strings.ToLower(strings.TrimSpace(rest[:idx])), rest[idx+1:], true
+}
+
 func resolveMiniMax(acc config.Account) (string, Kind, error) {
 	home := acc.LocalHome
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
+	wantRegion, refID, ok := mcodeRefParts(acc.LocalRef)
+	if !ok || refID == "" {
+		return "", "", fmt.Errorf("MiniMax Code login reference is invalid; re-import the login")
+	}
+	expired := false
 	for _, dataDir := range mcodeDataDirs(home) {
 		matches, _ := filepath.Glob(filepath.Join(dataDir, "auth", "prod", "*", "mcode-public", "auth.json"))
 		for _, path := range matches {
+			region := strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(path))))
+			if wantRegion != "" && region != wantRegion {
+				continue
+			}
 			auth, err := readMcodeAuth(path)
 			if err != nil {
 				continue
 			}
-			if record, ok := auth.Records[mcodeRefID(acc.LocalRef)]; ok && record.AccessToken != "" {
-				return record.AccessToken, KindOAuth, nil
+			record, exists := auth.Records[refID]
+			if !exists || record.AccessToken == "" {
+				continue
 			}
+			if record.ExpiresAtMs > 0 && record.ExpiresAtMs < time.Now().UnixMilli() {
+				expired = true
+				continue
+			}
+			return record.AccessToken, KindOAuth, nil
 		}
 	}
-	return "", "", fmt.Errorf("MiniMax Code login no longer exists; run `mcode login`")
-}
-
-// mcodeRefID returns the record key encoded in a mcode LocalRef.
-func mcodeRefID(ref string) string {
-	parts := strings.SplitN(strings.TrimPrefix(ref, "mcode:"), ":", 2)
-	if len(parts) == 2 {
-		return parts[1]
+	if expired {
+		return "", "", fmt.Errorf("MiniMax Code login expired; run `mcode login`")
 	}
-	return ""
+	return "", "", fmt.Errorf("MiniMax Code login no longer exists; run `mcode login`")
 }

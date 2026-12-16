@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"errors"
+	"github.com/emmmdty/token-usage/internal/envutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 )
 
@@ -103,7 +104,7 @@ func (p *AntigravityProvider) GetUsage() (*Usage, error) {
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, p.agy, "usage", "--json")
-		cmd.Env = os.Environ()
+		cmd.Env = envutil.SanitizedEnv(nil)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

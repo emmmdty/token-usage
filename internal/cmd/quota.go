@@ -217,16 +217,16 @@ func toTuiResults(results []accountResult) []tui.AccountResult {
 			note = r.Usage.Note
 		}
 		tuiResults[i] = tui.AccountResult{
-			Name:            r.Name,
-			ProviderCode:    r.ProviderCode,
-			ProviderDisplay: r.ProviderDisplay,
-			ProviderShort:   r.ProviderShort,
+			Name:            display.SanitizeControl(r.Name),
+			ProviderCode:    display.SanitizeControl(r.ProviderCode),
+			ProviderDisplay: display.SanitizeControl(r.ProviderDisplay),
+			ProviderShort:   display.SanitizeControl(r.ProviderShort),
 			Mode:            r.Mode,
-			AccountDisplay:  r.AccountDisplay,
-			AccountLabel:    display.MaskAccount(r.Account),
+			AccountDisplay:  display.SanitizeControl(r.AccountDisplay),
+			AccountLabel:    display.SanitizeControl(display.MaskAccount(r.Account)),
 			Usage:           r.Usage,
-			Error:           r.Error,
-			Note:            note,
+			Error:           display.SanitizeControl(r.Error),
+			Note:            display.SanitizeControl(note),
 		}
 	}
 	return tuiResults

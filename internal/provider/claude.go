@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -109,7 +109,7 @@ func (p *ClaudeProvider) loadCredentials() (*claudeCredentials, error) {
 func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 	// 检查缓存（5分钟内有效）
 	p.mu.RLock()
-	if p.cache != nil && time.Now().Before(p.cache.expiresAt) {
+	if p.cache != nil && time.Now().Before(p.cache.expiresAt) && !IsForceRefresh() {
 		cached := p.cache.usage
 		p.mu.RUnlock()
 		return cached, nil
@@ -154,7 +154,7 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 		return nil, errors.New(i18n.T("provider.claude.rate_limited"))
 	}
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readProviderBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.claude.read_response", err))
 	}
@@ -166,7 +166,7 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s", i18n.T("provider.claude.api_error", resp.StatusCode, string(respBody)))
+		return nil, fmt.Errorf("%s", i18n.T("provider.claude.api_error", resp.StatusCode, truncateMsg(strings.TrimSpace(string(respBody)), 200)))
 	}
 
 	var result struct {
@@ -188,12 +188,12 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 		Provider: "claude",
 		PlanType: "subscription",
 		Rolling: QuotaWindow{
-			Percent: int(result.FiveHour.Utilization),
+			Percent: clampPercent(int(math.Round(result.FiveHour.Utilization))),
 			Status:  "ok",
 			ResetAt: parseClaudeTime(result.FiveHour.ResetsAt),
 		},
 		Weekly: QuotaWindow{
-			Percent: int(result.SevenDay.Utilization),
+			Percent: clampPercent(int(math.Round(result.SevenDay.Utilization))),
 			Status:  "ok",
 			ResetAt: parseClaudeTime(result.SevenDay.ResetsAt),
 		},
@@ -233,11 +233,6 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 	p.saveCachedUsage(usage)
 
 	return usage, nil
-}
-
-func (p *ClaudeProvider) GetDefaultPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", ".credentials.json")
 }
 
 func parseUnixTimestamp(s string) time.Time {
@@ -284,7 +279,7 @@ func parseClaudeHeaderWindow(header http.Header, window string) *QuotaWindow {
 		status = "ok"
 	}
 	return &QuotaWindow{
-		Percent: int(percent * 100),
+		Percent: clampPercent(int(math.Round(percent * 100))),
 		Status:  status,
 		ResetAt: resetAt,
 	}

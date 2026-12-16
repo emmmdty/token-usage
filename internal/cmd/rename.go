@@ -35,7 +35,7 @@ recognize. The provider's default account follows the rename.`,
 			return err
 		}
 		newName := strings.TrimSpace(args[1])
-		if newName == "" || strings.ContainsAny(newName, "/\n\x00:") {
+		if !validAccountName(newName) {
 			return fmt.Errorf("%s", i18n.T("error.account.name_invalid"))
 		}
 		accounts, _, err := cfg.FindProvider(providerID)
@@ -73,7 +73,9 @@ recognize. The provider's default account follows the rename.`,
 			return err
 		}
 		if manual {
-			_ = auth.DeleteAPIKey("token-usage", providerID+"/"+accountName)
+			if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
+				return fmt.Errorf("%s", i18n.T("error.account.rename_delete_old_key", err))
+			}
 		}
 		fmt.Printf("%s", i18n.T("output.account.rename.renamed", display.MaskAccount(accountName), display.MaskAccount(newName), providerDisplayName(cfg, providerID)))
 		return nil

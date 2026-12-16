@@ -249,3 +249,13 @@ func TestNilMasterPasswordModeUsesDefault(t *testing.T) {
 		t.Errorf("master password = %q, want the default password", pwd)
 	}
 }
+
+func TestStoreEncryptedRejectsInvalidKeyChars(t *testing.T) {
+	testOverridePath = filepath.Join(t.TempDir(), "secrets.enc")
+	t.Cleanup(func() { testOverridePath = "" })
+	for _, key := range []string{"bad\nkey", "bad\rkey", "bad\x00key"} {
+		if err := storeEncrypted("acct", key); err == nil {
+			t.Errorf("expected key %q to be rejected", key)
+		}
+	}
+}

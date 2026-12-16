@@ -1,0 +1,30 @@
+package envutil
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSanitizedEnvFiltersSecretsAndKeepsOverrides(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-secret")
+	t.Setenv("TOKEN_USAGE_MASTER_PASSWORD", "pw")
+	t.Setenv("GITHUB_TOKEN", "gh-token")
+	t.Setenv("CUSTOM_PASSWORD", "custom-pw")
+	t.Setenv("HTTPS_PROXY", "http://proxy.local")
+	t.Setenv("CODEX_SQLITE_HOME", "/tmp/codex-sqlite")
+	t.Setenv("CODEX_HOME", "/old/codex")
+	t.Setenv("HOME", "/old/home")
+
+	env := SanitizedEnv(map[string]string{"HOME": "/new/home", "CODEX_HOME": "/new/codex"})
+	joined := strings.Join(env, "\n")
+	for _, leaked := range []string{"sk-secret", "pw", "gh-token", "custom-pw", "/old/home", "/old/codex"} {
+		if strings.Contains(joined, leaked) {
+			t.Errorf("sanitized env leaked %q:\n%s", leaked, joined)
+		}
+	}
+	for _, want := range []string{"HTTPS_PROXY=http://proxy.local", "CODEX_SQLITE_HOME=/tmp/codex-sqlite", "HOME=/new/home", "CODEX_HOME=/new/codex"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("sanitized env missing %q:\n%s", want, joined)
+		}
+	}
+}

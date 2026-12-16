@@ -114,6 +114,9 @@ thread ID when a rollout moved. Use --backup ID to target one backup, --dry-run
 to preview, and --yes for non-interactive execution.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("backup") && strings.TrimSpace(codexRestoreBackup) == "" {
+			return fmt.Errorf("%s", i18n.T("codex.error.backup_id_empty"))
+		}
 		mgr, err := prepareCodexSessionManager(cmd)
 		if err != nil {
 			return err
@@ -168,6 +171,19 @@ when non-interactive), and every file is backed up in TU storage first.`,
 	},
 }
 
+func localizedDaemonState(state codex.DaemonState) string {
+	switch state {
+	case codex.DaemonRunning:
+		return i18n.T("output.codex.daemon.running")
+	case codex.DaemonStopped:
+		return i18n.T("output.codex.daemon.stopped")
+	case codex.DaemonUnsupported:
+		return i18n.T("output.codex.daemon.unsupported")
+	default:
+		return i18n.T("output.codex.daemon.unknown")
+	}
+}
+
 func renderCodexSessionsStatus(rep codex.SessionsStatus) string {
 	var out strings.Builder
 	out.WriteString("\n")
@@ -186,7 +202,7 @@ func renderCodexSessionsStatus(rep codex.SessionsStatus) string {
 		i18n.T("output.codex.sessions.status.unsupported_zstd"), rep.UnsupportedZstd,
 		i18n.T("output.codex.sessions.status.unsupported_archived"), rep.UnsupportedArchived)
 	fmt.Fprintf(&out, "  %s: %d\n", i18n.T("output.codex.status.processes"), len(rep.Processes))
-	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.daemon"), rep.Daemon)
+	fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.status.daemon"), localizedDaemonState(rep.Daemon))
 	resumeState := i18n.T("output.codex.sessions.state.disabled")
 	if rep.ResumeAccountCheck {
 		resumeState = i18n.T("output.codex.sessions.state.enabled")
@@ -225,7 +241,7 @@ func renderCodexSessionsStatus(rep codex.SessionsStatus) string {
 	}
 	fmt.Fprintf(&out, "  %s: %d\n", i18n.T("output.codex.sessions.status.pending_recovery"), rep.PendingRecovery)
 	for _, w := range rep.Warnings {
-		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.warning_prefix", w))
+		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.warning_prefix", sanitizeCell(w)))
 	}
 	return out.String()
 }
@@ -263,19 +279,19 @@ func renderCodexSessionResult(res codex.SessionOperationResult) string {
 		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.sessions.result.backup_id"), res.BackupID)
 	}
 	if len(res.BackupIDs) > 0 {
-		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.sessions.result.backup_ids"), strings.Join(res.BackupIDs, ", "))
+		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.sessions.result.backup_ids"), sanitizeCell(strings.Join(res.BackupIDs, ", ")))
 	}
 	if res.Blocked && res.BlockReason != "" {
-		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.sessions.result.blocked"), res.BlockReason)
+		fmt.Fprintf(&out, "  %s: %s\n", i18n.T("output.codex.sessions.result.blocked"), sanitizeCell(res.BlockReason))
 	}
 	if res.PendingRecovery > 0 {
 		fmt.Fprintf(&out, "  %s: %d\n", i18n.T("output.codex.sessions.result.pending_recovery"), res.PendingRecovery)
 	}
 	for _, n := range res.Notes {
-		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.note_prefix", n))
+		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.note_prefix", sanitizeCell(n)))
 	}
 	for _, w := range res.Warnings {
-		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.warning_prefix", w))
+		fmt.Fprintf(&out, "  %s\n", i18n.T("output.codex.warning_prefix", sanitizeCell(w)))
 	}
 	return out.String()
 }

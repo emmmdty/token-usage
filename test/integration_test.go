@@ -217,6 +217,28 @@ func TestCLICodexSessionCommands(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".config", "token-usage", "codex", "session-backups")); !os.IsNotExist(err) {
 		t.Fatalf("unscope dry-run created backups: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "token-usage", "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("read-only codex commands created config.yaml: %v", err)
+	}
+	out, _, code = cliRun(t, binary, home, "import", "--dry-run")
+	if code != 0 {
+		t.Fatalf("import --dry-run exited %d: %s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "provider", "list")
+	if code != 0 {
+		t.Fatalf("provider list exited %d: %s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "ls")
+	if code != 0 {
+		t.Fatalf("account ls exited %d: %s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "export")
+	if code != 0 {
+		t.Fatalf("account export exited %d: %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "token-usage", "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("read-only commands created config.yaml: %v", err)
+	}
 
 	// Create one scoped rollout under the isolated HOME.
 	sessDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "16")

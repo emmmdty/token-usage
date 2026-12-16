@@ -27,3 +27,9 @@ func TestMaskAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeControl(t *testing.T) {
+	if got := SanitizeControl("ok\x1b[31mred\x1b[0m\x7f\t"); got != "ok[31mred[0m" {
+		t.Fatalf("SanitizeControl = %q", got)
+	}
+}

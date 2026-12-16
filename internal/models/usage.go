@@ -27,16 +27,6 @@ type Usage struct {
 	Account string `json:"account,omitempty"`
 }
 
-// Model 表示一个可用模型
-type Model struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Pricing struct {
-		Input  float64 `json:"input"`
-		Output float64 `json:"output"`
-	} `json:"pricing"`
-}
-
 // FromProviderUsage 将 provider.Usage 转换为 models.Usage
 func FromProviderUsage(p *provider.Usage) *Usage {
 	return &Usage{

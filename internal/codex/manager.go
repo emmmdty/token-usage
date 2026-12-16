@@ -19,6 +19,7 @@ import (
 
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
+	"github.com/emmmdty/token-usage/internal/envutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"golang.org/x/term"
 )
@@ -49,14 +50,15 @@ type Manager struct {
 	ExtraDirs  []string
 
 	// Injectable hooks (defaults are wired by NewManager).
-	Processes    func() ([]RunningProcess, error)
-	DaemonStatus func(context.Context) (DaemonState, error)
-	DaemonStop   func(context.Context) error
-	DaemonStart  func(context.Context) error
-	LoginRunner  func(context.Context, string, bool) error
-	Now          func() time.Time
-	IsTTY        func() bool
-	SQLite       SQLiteRunner
+	Processes       func() ([]RunningProcess, error)
+	DaemonProcesses func() ([]RunningProcess, error)
+	DaemonStatus    func(context.Context) (DaemonState, error)
+	DaemonStop      func(context.Context) error
+	DaemonStart     func(context.Context) error
+	LoginRunner     func(context.Context, string, bool) error
+	Now             func() time.Time
+	IsTTY           func() bool
+	SQLite          SQLiteRunner
 
 	Stdin  io.Reader
 	Stdout io.Writer
@@ -93,9 +95,11 @@ func NewManager(cfg *config.Config) (*Manager, error) {
 	// Keep the official CLI's CODEX_HOME aligned with a custom auth_path
 	// when that path is a standard <CODEX_HOME>/auth.json layout.
 	cliHome := home
+	activePath = cleanAbs(activePath)
 	if filepath.Base(activePath) == "auth.json" {
 		cliHome = filepath.Dir(activePath)
 	}
+	cliHome = cleanAbs(cliHome)
 	m := &Manager{
 		Store:      store,
 		ActivePath: activePath,
@@ -139,15 +143,24 @@ func (m *Manager) ensureDefaults() {
 	if m.Processes == nil {
 		m.Processes = listRunningCodexProcesses
 	}
+	if m.DaemonProcesses == nil {
+		m.DaemonProcesses = listManagedDaemonProcesses
+	}
 	if m.CodexHome == "" {
 		if h, err := DefaultCodexHome(); err == nil {
 			m.CodexHome = h
 		}
 	}
+	if m.CodexHome != "" {
+		m.CodexHome = cleanAbs(m.CodexHome)
+	}
 	if m.ActivePath == "" {
 		if p, err := DefaultActiveAuthPath(); err == nil {
 			m.ActivePath = p
 		}
+	}
+	if m.ActivePath != "" {
+		m.ActivePath = cleanAbs(m.ActivePath)
 	}
 	if m.DaemonStatus == nil {
 		m.DaemonStatus = m.defaultDaemonStatus
@@ -282,53 +295,8 @@ func isShellScript(path string) bool {
 	return false
 }
 
-func isSensitiveEnvKey(key string) bool {
-	upper := strings.ToUpper(key)
-	if strings.HasPrefix(upper, "OPENAI_") ||
-		strings.HasPrefix(upper, "CODEX_") ||
-		strings.HasPrefix(upper, "TOKEN_USAGE_") ||
-		upper == "GITHUB_TOKEN" || upper == "GH_TOKEN" {
-		return true
-	}
-	for _, suffix := range []string{
-		"_API_KEY", "_ACCESS_TOKEN", "_REFRESH_TOKEN", "_API_TOKEN",
-		"_TOKEN", "_SECRET", "_SECRET_KEY", "_SECRET_ACCESS_KEY",
-		"_PASSWORD", "_PASSWD", "_PRIVATE_KEY", "_CREDENTIAL", "_CREDENTIALS",
-	} {
-		if strings.HasSuffix(upper, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
 func sanitizedEnv(overrides map[string]string) []string {
-	out := make([]string, 0, len(os.Environ())+len(overrides))
-	for _, kv := range os.Environ() {
-		eq := strings.IndexByte(kv, '=')
-		if eq <= 0 {
-			continue
-		}
-		key := kv[:eq]
-		if isSensitiveEnvKey(key) {
-			continue
-		}
-		skip := false
-		for overrideKey := range overrides {
-			if strings.EqualFold(key, overrideKey) {
-				skip = true
-				break
-			}
-		}
-		if skip {
-			continue
-		}
-		out = append(out, kv)
-	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-	return out
+	return envutil.SanitizedEnv(overrides)
 }
 
 func (m *Manager) cliEnv() []string {
@@ -352,8 +320,16 @@ func (m *Manager) RunningProcesses() ([]RunningProcess, error) {
 	return m.Processes()
 }
 
-// defaultDaemonStatus inspects the daemon's local control files without
-// spawning the official CLI, so `tu codex status` stays strictly read-only.
+// ManagedDaemonProcesses returns live official app-server daemon processes,
+// including daemon processes whose pid/socket control files are missing.
+func (m *Manager) ManagedDaemonProcesses() ([]RunningProcess, error) {
+	m.ensureDefaults()
+	if m.DaemonProcesses == nil {
+		return nil, nil
+	}
+	return m.DaemonProcesses()
+}
+
 // defaultDaemonStatus inspects the daemon's local pid/socket files without
 // spawning the official CLI, so `tu codex status` stays strictly read-only.
 // Stale pid/socket files left by a crashed daemon are treated as stopped.
@@ -1067,6 +1043,13 @@ func (m *Manager) Status(ctx context.Context) StatusReport {
 		rep.Daemon = state
 	} else {
 		rep.Daemon = DaemonUnknown
+		rep.Warnings = append(rep.Warnings, err.Error())
+	}
+	if daemonProcs, err := m.ManagedDaemonProcesses(); err == nil {
+		if len(daemonProcs) > 0 {
+			rep.Daemon = DaemonRunning
+		}
+	} else {
 		rep.Warnings = append(rep.Warnings, err.Error())
 	}
 	if procs, err := m.RunningProcesses(); err == nil {

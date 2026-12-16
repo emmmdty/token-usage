@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"errors"
 	"github.com/emmmdty/token-usage/internal/auth"
@@ -77,7 +78,7 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		}
 		accountName = v
 	}
-	if strings.ContainsAny(accountName, "/\n\x00:") {
+	if !validAccountName(accountName) {
 		return errors.New(i18n.T("error.account.name_invalid"))
 	}
 	if _, exists := custom.Accounts[accountName]; exists {
@@ -113,11 +114,23 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 		}
 		return err
 	}
-	fmt.Printf("%s", i18n.T("output.account.add.added", display.MaskAccount(accountName), providerDisplayName(cfg, providerID)))
+	fmt.Printf("%s", i18n.T("output.account.add.added", display.SanitizeControl(display.MaskAccount(accountName)), providerDisplayName(cfg, providerID)))
 	return nil
 }
 
 // runAccountList loads config and renders the account list.
+func validAccountName(name string) bool {
+	if name == "" || strings.ContainsAny(name, "/\\:") {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func runAccountList(cmd *cobra.Command, args []string) error {
 	providerFilter := acctProvider
 	if len(args) > 0 {
@@ -127,7 +140,7 @@ func runAccountList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -182,7 +195,7 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 	nameWidth := 7
 	for _, id := range order {
 		for _, pa := range groups[id].accounts {
-			w := runewidth.StringWidth(pa.ProviderID + "/" + display.MaskAccount(pa.Account))
+			w := runewidth.StringWidth(display.SanitizeControl(pa.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(pa.Account)))
 			if w+2 > nameWidth {
 				nameWidth = w + 2
 			}
@@ -198,7 +211,7 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			out.WriteString("  " + g.mode.heading() + "\n\n")
 			lastMode = g.mode
 		}
-		fmt.Fprintf(&out, "  %s\n", g.display)
+		fmt.Fprintf(&out, "  %s\n", display.SanitizeControl(g.display))
 		for _, pa := range g.accounts {
 			acc := pa.Data
 			status := i18n.T("output.account.list.unverified")
@@ -217,29 +230,29 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			}
 			keyID := ""
 			if acc.KeyID != "" {
-				keyID = "  " + i18n.T("output.account.list.key") + ": sk-..." + acc.KeyID
+				keyID = "  " + i18n.T("output.account.list.key") + ": sk-..." + display.SanitizeControl(acc.KeyID)
 			}
 			profile := ""
 			if acc.Profile != "" {
-				profile = "  " + i18n.T("output.account.list.profile") + ": " + acc.Profile
+				profile = "  " + i18n.T("output.account.list.profile") + ": " + display.SanitizeControl(acc.Profile)
 			}
 			home := ""
 			if acc.ArkcliHome != "" {
-				home = "  " + i18n.T("output.account.list.arkcli_home") + ": " + acc.ArkcliHome
+				home = "  " + i18n.T("output.account.list.arkcli_home") + ": " + display.SanitizeControl(acc.ArkcliHome)
 			}
 			plan := ""
 			if acc.Plan != "" {
-				plan = "  " + i18n.T("output.account.list.plan") + ": " + acc.Plan
+				plan = "  " + i18n.T("output.account.list.plan") + ": " + display.SanitizeControl(acc.Plan)
 			}
 			authRef := ""
 			if acc.OpencodeAuth != "" {
-				authRef = "  " + i18n.T("output.account.list.opencode_auth") + ": " + acc.OpencodeAuth
+				authRef = "  " + i18n.T("output.account.list.opencode_auth") + ": " + display.SanitizeControl(acc.OpencodeAuth)
 			}
-			padded := pa.ProviderID + "/" + display.MaskAccount(pa.Account)
+			padded := display.SanitizeControl(pa.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(pa.Account))
 			padded += strings.Repeat(" ", nameWidth-runewidth.StringWidth(padded))
 			fmt.Fprintf(&out, "  %s%s  %s: %s%s  %s: %s  %s: %s%s%s%s%s\n",
 				marker, padded,
-				i18n.T("output.account.list.source"), accountSourceLabel(acc),
+				i18n.T("output.account.list.source"), display.SanitizeControl(accountSourceLabel(acc)),
 				keyID,
 				i18n.T("output.account.list.status"), status,
 				i18n.T("output.account.list.last_verified"), lastVerified,
@@ -276,7 +289,7 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 	if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
 		return fmt.Errorf("%s", i18n.T("error.account.key_delete_failed", err))
 	}
-	fmt.Printf("%s", i18n.T("output.account.remove.removed", display.MaskAccount(accountName), providerName))
+	fmt.Printf("%s", i18n.T("output.account.remove.removed", display.SanitizeControl(display.MaskAccount(accountName)), display.SanitizeControl(providerName)))
 	if providerRemoved {
 		fmt.Printf("%s", i18n.T("output.account.remove.provider_removed", providerName))
 	}
@@ -450,7 +463,7 @@ API keys are never written. Use with --output to write to a file.`,
 		if err != nil {
 			return err
 		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		cfg, err := config.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -515,11 +528,18 @@ Examples:
   token-usage import accounts.json`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 && (localImportDryRun || localImportJSON || localImportWindows) {
+			return errors.New(i18n.T("error.account.import_file_flags"))
+		}
 		cfgPath, err := getConfigPath()
 		if err != nil {
 			return err
 		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		loadConfig := config.LoadOrCreateConfig
+		if len(args) == 0 && (localImportDryRun || localImportJSON || localImportWindows) {
+			loadConfig = config.LoadConfig
+		}
+		cfg, err := loadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -531,9 +551,6 @@ Examples:
 				JSON:           localImportJSON,
 				IncludeWindows: localImportWindows,
 			})
-		}
-		if localImportDryRun || localImportJSON || localImportWindows {
-			return errors.New(i18n.T("error.account.import_file_flags"))
 		}
 		return importAccountsFile(cfg, cfgPath, args[0])
 	},
@@ -560,30 +577,30 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 			providerID = "opencode" // legacy exports were opencode keys
 		}
 		if entry.Name == "" || entry.APIKey == "" {
-			fmt.Printf("%s", i18n.T("output.account.import.skipping_invalid", entry.Name)+"\n")
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_invalid", display.SanitizeControl(entry.Name))+"\n")
 			skipped++
 			continue
 		}
-		if strings.ContainsAny(entry.Name, "/\n\x00:") {
-			fmt.Printf("%s", i18n.T("output.account.import.skipping_chars", entry.Name)+"\n")
+		if !validAccountName(entry.Name) {
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_chars", display.SanitizeControl(entry.Name))+"\n")
 			skipped++
 			continue
 		}
 
 		accounts, _, err := cfg.FindProvider(providerID)
 		if err != nil {
-			fmt.Printf("%s", i18n.T("output.account.import.skipping_provider", entry.Name, providerID)+"\n")
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_provider", display.SanitizeControl(entry.Name), display.SanitizeControl(providerID))+"\n")
 			skipped++
 			continue
 		}
 		if _, exists := accounts[entry.Name]; exists {
-			fmt.Printf("%s", i18n.T("output.account.import.skipping_existing", providerID, entry.Name)+"\n")
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_existing", display.SanitizeControl(providerID), display.SanitizeControl(entry.Name))+"\n")
 			skipped++
 			continue
 		}
 
 		if err := auth.StoreAPIKey("token-usage", providerID+"/"+entry.Name, entry.APIKey); err != nil {
-			fmt.Printf("%s", i18n.T("output.account.import.skipping_storage", entry.Name, err)+"\n")
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_storage", display.SanitizeControl(entry.Name), err)+"\n")
 			skipped++
 			continue
 		}
@@ -614,11 +631,11 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 		}
 		if err := config.SaveConfig(cfg, cfgPath); err != nil {
 			_ = auth.DeleteAPIKey("token-usage", providerID+"/"+entry.Name)
-			fmt.Printf("%s", i18n.T("output.account.import.skipping_config", entry.Name, err)+"\n")
+			fmt.Printf("%s", i18n.T("output.account.import.skipping_config", display.SanitizeControl(entry.Name), err)+"\n")
 			skipped++
 			continue
 		}
-		fmt.Printf("%s", i18n.T("output.account.import.imported", providerID, entry.Name)+"\n")
+		fmt.Printf("%s", i18n.T("output.account.import.imported", providerID, display.SanitizeControl(entry.Name))+"\n")
 		imported++
 	}
 	fmt.Printf("%s", i18n.T("output.account.import.complete", imported, skipped))

@@ -74,10 +74,14 @@ func (p *MiniMaxOAuthProvider) GetUsage() (*Usage, error) {
 		return nil, fmt.Errorf("%s", i18n.T("provider.minimax.http_error", resp.StatusCode))
 	}
 
+	body, err := readProviderBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%s", i18n.T("provider.minimax.decode_failed", err))
+	}
 	var out struct {
 		ModelRemains []mmOAuthRemain `json:"model_remains"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.minimax.decode_failed", err))
 	}
 	if len(out.ModelRemains) == 0 {
@@ -109,7 +113,7 @@ func (p *MiniMaxOAuthProvider) GetUsage() (*Usage, error) {
 	return usage, nil
 }
 
-func mmOAuthWindow(usedRaw, totalRaw, remainingRaw json.RawMessage, status *int, end *int64) QuotaWindow {
+func mmOAuthWindow(usedRaw, _ json.RawMessage, remainingRaw json.RawMessage, status *int, end *int64) QuotaWindow {
 	w := QuotaWindow{Status: StatusUnknown}
 	if status != nil {
 		// MiniMax documents 1 = active, 2 = exhausted, 3 = no limit.
@@ -128,10 +132,6 @@ func mmOAuthWindow(usedRaw, totalRaw, remainingRaw json.RawMessage, status *int,
 		} else if remaining, ok := rawToPercent(remainingRaw); ok {
 			w.Percent = clampPercent(100 - remaining)
 			w.Status = "ok"
-		} else if total, ok := rawToPercent(totalRaw); ok && total > 0 {
-			// Some responses only expose a total percentage; without a used
-			// value this is not a usable window.
-			_ = total
 		}
 	}
 	w.ResetAt = minimaxReset(end, nil)

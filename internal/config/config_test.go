@@ -359,3 +359,17 @@ func TestAllAccountsOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigMissingDoesNotCreateFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg == nil || cfg.Version != CurrentVersion {
+		t.Fatalf("default config = %+v", cfg)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("LoadConfig created config file: %v", err)
+	}
+}

@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
 
 	"errors"
+	"github.com/emmmdty/token-usage/internal/envutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 )
 
@@ -278,28 +278,16 @@ func arkcliSsoExpiredErr(err error) bool {
 // first occurrence would win) so arkcli resolves its login state from that
 // account's own HOME — the trick behind multi-account support.
 func arkcliEnv(home string) []string {
-	env := append([]string{}, os.Environ()...)
-	env = append(env,
-		"ARKCLI_NO_UPDATE_NOTIFIER=1",
-		"ARKCLI_CALLER_TYPE=ai_agent",
-		"ARKCLI_CALLER_NAME=token-usage",
-	)
+	overrides := map[string]string{
+		"ARKCLI_NO_UPDATE_NOTIFIER": "1",
+		"ARKCLI_CALLER_TYPE":        "ai_agent",
+		"ARKCLI_CALLER_NAME":        "token-usage",
+	}
 	if home != "" {
-		env = replaceEnvValue(env, "HOME", home)
-		env = replaceEnvValue(env, "USERPROFILE", home)
+		overrides["HOME"] = home
+		overrides["USERPROFILE"] = home
 	}
-	return env
-}
-
-// replaceEnvValue replaces every KEY=... entry's value, keeping position.
-func replaceEnvValue(env []string, key, val string) []string {
-	prefix := key + "="
-	for i, e := range env {
-		if strings.HasPrefix(e, prefix) {
-			env[i] = prefix + val
-		}
-	}
-	return env
+	return envutil.SanitizedEnv(overrides)
 }
 
 type arkcliPeriod struct {

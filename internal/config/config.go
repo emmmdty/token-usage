@@ -123,13 +123,6 @@ func (p *PresetProvider) CredentialPath(providerID, home string) string {
 	return ""
 }
 
-// CredentialPath returns the local credential file for "local" source
-// accounts of a custom provider. Custom providers always use stored keys,
-// so this returns "".
-func (c *CustomProvider) CredentialPath() string {
-	return ""
-}
-
 // ProviderAccount is a flattened (providerID, accountName, account) triple
 // used when iterating accounts across all providers.
 type ProviderAccount struct {
@@ -239,13 +232,16 @@ func getDefaultConfig() *Config {
 	return cfg
 }
 
-func LoadOrCreateConfig(path string) (*Config, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		cfg := getDefaultConfig()
-		if err := saveConfig(cfg, path); err != nil {
-			return nil, err
+// LoadConfig reads an existing config file. If the file does not exist it
+// returns the in-memory default config without writing anything (so read-only
+// commands and dry-runs stay side-effect free). Use LoadOrCreateConfig when
+// the file should be persisted on first run.
+func LoadConfig(path string) (*Config, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return getDefaultConfig(), nil
 		}
-		return cfg, nil
+		return nil, err
 	}
 
 	data, err := os.ReadFile(path)
@@ -307,6 +303,17 @@ func ensureAccountMaps(cfg *Config) {
 			cfg.Custom[id] = c
 		}
 	}
+}
+
+func LoadOrCreateConfig(path string) (*Config, error) {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		cfg := getDefaultConfig()
+		if err := saveConfig(cfg, path); err != nil {
+			return nil, err
+		}
+		return cfg, nil
+	}
+	return LoadConfig(path)
 }
 
 func saveConfig(cfg *Config, path string) error {
