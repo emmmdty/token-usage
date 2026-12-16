@@ -702,7 +702,7 @@ func TestDefaultDaemonStatusReadsControlFilesWithoutExecutingCLI(t *testing.T) {
 		t.Fatalf("stale pid state = %v err=%v", state, err)
 	}
 	if runtime.GOOS != "windows" {
-		shortHome, err := os.MkdirTemp("", "tu-c-")
+		shortHome, err := os.MkdirTemp("/tmp", "tu-c-")
 		if err != nil {
 			t.Fatal(err)
 		}
