@@ -64,7 +64,10 @@ func copyFileForRead(src, dst string) error {
 func (s *sqliteCLI) runQueryJSON(target, sql string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, s.path, "-batch", "-readonly", "-json", "-nofollow", target, sql)
+	// target is always a disposable temporary copy; do not pass -readonly or
+	// -nofollow here: macOS /var is a symlink and some system sqlite3 builds
+	// reject -nofollow paths under it.
+	cmd := exec.CommandContext(ctx, s.path, "-batch", "-json", target, sql)
 	data, err := cmd.Output()
 	if err != nil {
 		msg := ""
@@ -119,7 +122,8 @@ func (s *sqliteCLI) ExecScript(dbPath, script string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, s.path, "-batch", "-bail", "-nofollow", dbPath)
+	// Callers verify dbPath is a regular non-symlink file before writing.
+	cmd := exec.CommandContext(ctx, s.path, "-batch", "-bail", dbPath)
 	cmd.Stdin = strings.NewReader(script)
 	data, err := cmd.CombinedOutput()
 	if err != nil {
