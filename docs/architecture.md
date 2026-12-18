@@ -45,9 +45,15 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 
 ## Safety invariants
 
-- **Read-only commands**: `list`, `status`, `doctor` read paths, and every
-  `--dry-run` must not create config or session files or mutate `~/.codex`,
-  `~/.gemini`, or the credential store.
+- **Read-only commands**: `list`, `status`, `doctor` read paths, bare
+  `provider`, and every `--dry-run` must not create config or session files or
+  mutate `~/.codex`, `~/.gemini`, or the credential store.
+- **Destructive actions + interactive targets**: account/provider removal
+  previews its impact and asks for confirmation; non-interactive runs require
+  `--yes`. Account-targeting commands accept an omitted argument and use the
+  shared interactive picker with masked identities and search, so users do
+  not need to memorize long account names. Interactive pickers never run
+  non-interactively: missing targets return a clear error with candidates.
 - **Atomic writes + locks**: config, secrets, snapshots, active auth/token
   files, and session manifests use temp-file/rename writes with restrictive
   permissions. Cross-process locks guard credential and account stores.

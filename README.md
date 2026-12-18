@@ -17,7 +17,8 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Provider → account hierarchy** — every provider supports multiple accounts
 - **First-run local scan** — scans local Coding Agents (OpenCode, DSH, MiniMax Code, ZCode, Kimi Code, Claude Code, Codex, Antigravity) and offers a multi-select import; re-run with `tu import`
 - **Local account pointers** — stores a tool + ref (for example `opencode` / `cred:...`), never a copy of the secret; every query re-reads the source so rotations, sign-outs and account switches are visible
-- **`tu provider` / `tu add` split** — `provider` creates a provider and scans only that provider's local sources; `add` accepts a manually entered API key and scans only when `--use-local` is explicit (Antigravity is always CLI-only); `provider add` is definition-only
+- **Clear provider/account flow** — `tu provider` lists configured providers (read-only); `provider add` creates or enables a provider and scans only that provider's local/CLI sources; `tu import` scans local tools; `tu add` adds a manually entered API key (with `--use-local` to reuse a local login; Antigravity is always CLI-only)
+- **Interactive account management** — account-targeting commands accept no argument and show a searchable picker with masked identity/status/active markers, so you never have to remember long account names; destructive operations preview their impact and require `--yes` when non-interactive
 - **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins and are not auto-detected
 - **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
@@ -58,7 +59,7 @@ All providers live in one catalog grouped by **Coding Plan / Token Plan / pay-as
 Local agents (OpenCode, Claude Code, Codex, Antigravity, DSH, MiniMax Code,
 ZCode, Kimi Code) and API-key providers (Z.ai, Kimi, MiniMax, DeepSeek,
 Moonshot, OpenRouter, SiliconFlow) are configured through the first-run scan,
-`provider`, or `add`. Local credential paths honor `CLAUDE_CONFIG_DIR`,
+`import`, `add`, or `provider add`. Local credential paths honor `CLAUDE_CONFIG_DIR`,
 `CODEX_HOME`, and `XDG_DATA_HOME`; on macOS the Claude Code Keychain login is
 read as well. Volcano Engine and Alibaba Bailian are explicit Coding Plan
 choices and are never auto-detected.
@@ -85,12 +86,12 @@ can put paid accounts at risk.
 
 Volcano Engine is not a coding agent, so it is excluded from the first-run
 scan and from the default `add` list. Choose it explicitly from the Coding
-Plan section of `tu provider`:
+Plan section of `tu provider add`:
 
 ```bash
 npm i -g @volcengine/ark-cli
 arkcli auth login
-tu provider volcengine
+tu provider add volcengine
 ```
 
 Quota comes from `arkcli usage plan --format json` (arkcli probes the
@@ -108,7 +109,7 @@ it):
 ```bash
 npm i -g bailian-cli
 bl auth login --console
-tu provider bailian
+tu provider add bailian
 ```
 
 `bl usage coding-plan --output json` returns `per5Hour` / `perWeek` /
@@ -177,11 +178,14 @@ tu import
 # Add a manually entered API key only (no local scan)
 tu add
 
-# Create a provider and scan only that provider's local sources
-tu provider
+# Create/enable a provider and scan that provider's local/CLI sources
+tu provider add
 
-# Rename an imported account
+# Rename an account (omit arguments to pick it interactively)
 tu rename opencode/local work
+
+# Remove an account interactively (no need to remember long names)
+tu rm
 ```
 
 ## Usage
@@ -190,9 +194,10 @@ tu rename opencode/local work
 
 When the config file does not exist (or has no accounts), `tu` scans local
 Coding Agents, lists importable logins with supported entries selected, and
-asks for confirmation. Use numbers to toggle, `n` to clear; after import,
-`first_scan_done` stops the automatic scan on later runs. Re-run it with
-`tu import`.
+asks for confirmation. Menus support numbers, `a`/`n`, and keyword filtering
+(`*` clears the filter); after import, `first_scan_done` stops the automatic
+scan on later runs. Re-run it with `tu import`; use `--dry-run` or `--json`
+for non-interactive calls.
 
 Local accounts store a source pointer, not a copy of the secret:
 
@@ -214,16 +219,19 @@ asks once whether to include Windows profiles.
 
 ### Adding accounts / providers
 
-`add` adds an account to an existing provider, or picks a built-in provider
-(Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow) to
-create the provider and its first account in one step. Use `provider add`
-only when you want to define a provider without an account yet; use
-`provider <id>` when you want it to scan that provider's local/CLI login.
-
 Menus group providers by billing model: **Coding Plan**, **Token Plan**
 subscriptions, then **pay-as-you-go** balances. Each group is sorted
 alphabetically and configured providers are marked “configured”. Typing a
 keyword filters the list case-insensitively; an empty line restores it.
+
+- `tu import` scans local Coding Agents and offers a multi-select import.
+- `tu add` adds a manually entered API key to an existing provider, or picks
+  a built-in provider to create it and its first account in one step. Local
+  credentials are reused only with `--use-local` (Antigravity is CLI-only).
+- `tu provider` lists configured providers (read-only).
+- `tu provider add` creates or enables a provider (and scans that provider's
+  local/CLI login). In non-interactive mode it only creates/enables the
+  definition; use `import` / `add` for accounts.
 
 ```bash
 # Interactive: choose an existing provider or a built-in provider
@@ -241,19 +249,24 @@ token-usage add antigravity
 token-usage add deepseek main --key <api-key>
 
 # Volcano Engine / Bailian: enable and scan the official CLI login
-token-usage provider volcengine
-token-usage provider bailian
+token-usage provider add volcengine
+token-usage provider add bailian
 ```
 
 ### List / remove accounts
 
 ```bash
-# List accounts grouped by provider (-> marks the default account)
+# List accounts grouped by provider (-> marks the default config account;
+# * marks an active managed Codex/agy snapshot)
 token-usage ls
 token-usage ls opencode          # filter by provider
 
-# Remove an account (interactive when omitted)
+# Remove an account (interactive picker when omitted; previews impact and asks)
 token-usage rm opencode/work
+token-usage rm --yes opencode/work   # non-interactive confirmation
+
+# Managed Codex/agy snapshots can also be removed/renamed through rm/rename
+# or through their provider-specific commands.
 # Removing the last account of a custom provider removes the provider too
 ```
 
@@ -262,27 +275,27 @@ token-usage rm opencode/work
 ### Provider management (less frequently used)
 
 ```bash
-token-usage provider list
+token-usage provider             # read-only list (same as provider list)
 
-# Interactive: enable a native-login provider or a built-in provider
-# (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow)
+# Interactive: create/enable a provider and scan its local/CLI sources
+# (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow, ...)
 token-usage provider add
 
-# Define a provider non-interactively (no account yet)
+# Create/enable non-interactively (non-TTY mode creates only the definition)
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
-
-# Enable a native-login provider
 token-usage provider add claude
 
+# Enable / disable / remove interactively or by name
 token-usage provider disable claude
 token-usage provider enable claude
-token-usage provider remove my-glm
+token-usage provider remove my-glm   # preview + confirm; add --yes for scripts
+token-usage provider default opencode/local  # set -> default; omit target to pick
 ```
 
-`provider add` only creates the provider definition. Use `token-usage add` to
-attach a manual key, or `token-usage provider <id>` to scan that provider's
-local/CLI login and attach an account.
+`provider remove` deletes a custom provider and its stored keys; a built-in
+preset is only disabled. Removal previews the impact and requires confirmation;
+non-interactive use requires `--yes`.
 
 `export` / `import` still work for backup and migration (no secrets):
 
@@ -291,7 +304,7 @@ token-usage export
 token-usage import accounts.json
 ```
 
-> Daily use is just `add` / `rm` / `ls` plus the default quota view.
+> Daily use is just `import` / `add` / `rm` / `ls` plus the default quota view.
 
 ### Quota
 
@@ -330,14 +343,16 @@ token-usage codex login --name work
 # Read-only view: active auth, TU-managed snapshots, discovered auth JSON
 token-usage codex list
 
-# Copy an existing auth file (any filename/extension) into TU storage
-token-usage codex adopt ~/.codex/accounts/163.json --name 163
+# Copy an existing auth file (any filename/extension); omit the path to pick
+# from discovered auth files. Managed names default to the email local part.
+token-usage codex adopt ~/.codex/accounts/work.json --name work
 
-# Switch the active $CODEX_HOME/auth.json (checks processes, stops/restarts daemon)
+# Switch the active $CODEX_HOME/auth.json (omit name for a picker; checks
+# processes, stops/restarts daemon)
 token-usage codex switch work
 
 token-usage codex status
-token-usage codex remove work
+token-usage codex remove work        # picker when omitted; confirms; --yes for scripts
 ```
 
 - `list`/`status`/`sessions status` and all `--dry-run` commands are read-only and never create config or session files. Discovery recurses
@@ -427,14 +442,16 @@ subcommands manage Antigravity CLI (`agy`) token snapshots:
 # Read-only view: active token, TU-managed snapshots, agy accounts backups
 token-usage agy list
 
-# Copy an existing token file into TU-managed storage
+# Copy an existing token file into TU-managed storage (omit path to pick from
+# discovered token files or the active token)
 token-usage agy adopt ~/.gemini/antigravity-cli/accounts/work.json --name work
 
-# Switch the active agy login (saves the current token; stops/restarts a running agy server)
+# Switch the active agy login (omit name for a picker; saves the current token;
+# stops/restarts a running agy server)
 token-usage agy switch work
 
 token-usage agy status
-token-usage agy remove work
+token-usage agy remove work          # picker when omitted; confirms; --yes for scripts
 ```
 
 - The first version supports file-based WSL/Linux auth only. Native Windows agy
@@ -480,6 +497,7 @@ token-usage alias uninstall
 
 ```bash
 token-usage version
+token-usage update --check    # report only; do not install
 token-usage update
 ```
 

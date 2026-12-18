@@ -17,7 +17,8 @@
 - **服务商 → 账户层级** —— 每个服务商支持多个账户
 - **首次启动全量扫描** —— 扫描本机 Coding Agent（OpenCode、DSH、MiniMax Code、ZCode、Kimi Code、Claude Code、Codex、Antigravity）的本地登录，多选导入；`tu import` 可随时重跑
 - **本地账号引用** —— 只存工具 + 指针（例如 `opencode` / `cred:...`），不复制密钥；每次查询重新读取，key 轮换、登录失效、切换账号都能被发现
-- **`tu provider` / `tu add` 分工** —— `provider` 创建服务商并只扫描该服务商的本地来源；`add` 只手工输入 API key，显式传 `--use-local` 才读本地凭证（Antigravity 只能走 CLI）；`provider add` 只创建定义
+- **清晰的服务商/账户入口** —— `tu provider` 只读列出已配置服务商；`provider add` 创建或启用服务商并扫描该服务商的本地/CLI 登录；`tu import` 扫描本地账号；`tu add` 添加手工 API Key（显式传 `--use-local` 才复用本地登录；Antigravity 只能走 CLI）
+- **交互式账号管理** —— 需要指定账号的命令都支持省略参数进入可搜索选择器，展示掩码身份、状态和活跃标记，不需要记长用户名；删除类操作会预览影响，非交互必须加 `--yes`
 - **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询，不自动探测
 - **内置服务商目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义服务商实时校验** —— 只有配额查询真正可用的自定义服务商才会被保存
@@ -56,7 +57,7 @@ Z.ai GLM、MiniMax、Moonshot、SiliconFlow 都有独立的**国际**和国内�
 所有服务商在同一份目录中，按 **Coding Plan / Token Plan / 按量计费** 分组：本地 Agent
 （OpenCode、Claude Code、Codex、Antigravity、DSH、MiniMax Code、ZCode、
 Kimi Code）和 API Key 型（Z.ai、Kimi、MiniMax、DeepSeek、Moonshot、
-OpenRouter、SiliconFlow）可通过首次扫描 / `provider` / `add` 配置；火山和
+OpenRouter、SiliconFlow）可通过首次扫描 / `import` / `add` / `provider add` 配置；火山和
 阿里云百炼作为显式选择的 Coding Plan 单独处理。
 
 ### Antigravity（Google AI Pro/Ultra）配额
@@ -77,13 +78,13 @@ Antigravity 的服务条款，可能导致付费账号被封禁。
 ### 火山引擎（Coding Plan，显式选择）
 
 火山引擎不是 Coding Agent，不参与首次全量扫描，也不在 `tu add` 的默认列表里。
-它只在 `tu provider` 的 Coding Plan 分类中由用户显式选择。查询走官方
+它只在 `tu provider add` 的 Coding Plan 分类中由用户显式选择。查询走官方
 [ark-cli](https://github.com/volcengine/ark-cli) 的登录态：
 
 ```bash
 npm i -g @volcengine/ark-cli
 arkcli auth login
-tu provider volcengine
+tu provider add volcengine
 ```
 
 `token-usage` 执行 `arkcli usage plan --format json`（由 arkcli 探测账号真实
@@ -100,7 +101,7 @@ arkcli 或未登录时给出安装/登录提示；一个 arkcli HOME 对应一�
 ```bash
 npm i -g bailian-cli
 bl auth login --console
-tu provider bailian
+tu provider add bailian
 ```
 
 `token-usage` 执行 `bl usage coding-plan --output json`，读取
@@ -169,11 +170,14 @@ tu import
 # 只添加 API Key（不扫描本地）
 tu add
 
-# 创建服务商，并只扫描这个服务商的本地来源
-tu provider
+# 创建或启用服务商，并扫描该服务商的本地/CLI 登录
+tu provider add
 
-# 重命名导入的账号
+# 重命名账号（省略参数进入交互选择）
 tu rename opencode/local work
+
+# 交互式删除账号（不需要记长用户名）
+tu rm
 ```
 
 ## 使用方法
@@ -181,8 +185,9 @@ tu rename opencode/local work
 ### 首次启动与本地账号
 
 配置文件不存在（或没有任何账户）时，`tu` 会先全量扫描本机 Coding Agent，
-列出可导入的本地账号，默认全选，按回车确认；输入编号可切换，`n` 全不选。
-扫描完成后写入 `first_scan_done`，以后不再自动打扰。`tu import` 可随时重跑。
+列出可导入的本地账号，默认全选，按回车确认；菜单支持编号、`a`/`n` 和关键字
+筛选（`*` 清除筛选）。扫描完成后写入 `first_scan_done`，以后不再自动打扰。
+`tu import` 可随时重跑，非交互环境请使用 `--dry-run` 或 `--json`。
 
 本地账号只存来源指针，不复制密钥：
 
@@ -202,16 +207,18 @@ Claude Code 放在 Keychain 里的登录也会读取。
 Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次会询问是否
 同时扫描 Windows 侧并记住选择。
 
-### 添加账户 /服务商
-
-`add` 既可以给已有服务商添加账户，也可以直接选择内置服务商
-（Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow），
-一次创建服务商和它的第一个账户。只有“只想定义服务商、暂不加账户”时才需要
-`provider add`；要扫描该服务商的本地/CLI 登录则用 `provider <id>`。
+### 添加账户 / 服务商
 
 菜单按计费模式分组：**Coding Plan**、**Token Plan（订阅套餐）**、**按量计费（余额）**；
 组内按名称首字母排序，已配置的服务商会标注“已配置”。输入关键字可以忽略大小写
 过滤；空行恢复完整列表。
+
+- `tu import` 扫描本地 Coding Agent，并用多选列表导入。
+- `tu add` 给已有服务商添加手工 API Key，或选择内置服务商一次创建服务商及其第一个
+  账户。只有显式传 `--use-local` 才读取本地凭证（Antigravity 只能走 CLI）。
+- `tu provider` 只读列出已配置服务商。
+- `tu provider add` 创建或启用服务商，并扫描该服务商的本地/CLI 登录；非交互模式只
+  创建/启用定义，账号用 `import` / `add` 添加。
 
 ```bash
 # 交互式：选择已有服务商或内置服务商，然后手工输入 API Key
@@ -221,25 +228,28 @@ token-usage add
 token-usage add opencode work
 token-usage add deepseek main --key <api-key>
 
-# 创建服务商并只扫描这个服务商的本地来源（也可同时加手工 Key）
-token-usage provider
-token-usage provider kimi
+# 创建/启用服务商并扫描本地或 CLI 登录（也可同时加手工 Key）
+token-usage provider add
+token-usage provider add kimi
 ```
 
 `add` 默认不扫描本地，只有显式传 `--use-local` 才读本地凭证；需要批量本地账号
-请用首次启动扫描或 `tu import`，需要只扫描当前服务商时用 `tu provider <id>`。
-`tu provider add <id>` 只创建定义。Antigravity 是 CLI-only，用
+请用首次启动扫描或 `tu import`，需要创建/启用服务商并扫描其本地或 CLI 登录用
+`tu provider add <id>`（非交互模式只创建定义）。Antigravity 是 CLI-only，用
 `token-usage add antigravity` 即可。
 
 ### 查看 / 删除账户
 
 ```bash
-# 按服务商分组列出账户（-> 标记默认账户）
+# 按服务商分组列出账户（-> 标记默认配置账户；* 标记当前活跃的托管快照）
 token-usage ls
 token-usage ls opencode          # 只看某个服务商
 
-# 删除账户；省略参数时交互选择
+# 删除账户；省略参数时交互选择，删除前预览影响并确认
 token-usage rm opencode/work
+token-usage rm --yes opencode/work   # 非交互确认
+
+# Codex/agy 托管快照也可通过 rm/rename 或各自的子命令管理
 # 自定义服务商的最后一个账户被删除时，服务商会一并移除
 ```
 
@@ -248,26 +258,26 @@ token-usage rm opencode/work
 ### 服务商管理（较少使用）
 
 ```bash
-token-usage provider list
+token-usage provider             # 只读列出服务商（同 provider list）
 
-# 交互式：启用原生登录型或内置服务商
-# （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow）
+# 交互式：创建/启用服务商并扫描其本地或 CLI 来源
+# （Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 等）
 token-usage provider add
 
-# 非交互式定义服务商（暂不含账户）
+# 非交互式创建/启用（非 TTY 模式只创建定义）
 token-usage provider add my-glm --query-type zai-glm \
   --base-url https://api.z.ai
-
-# 启用原生登录型服务商
 token-usage provider add claude
 
+# 按名称或交互选择启用 / 禁用 / 移除
 token-usage provider disable claude
 token-usage provider enable claude
-token-usage provider remove my-glm
+token-usage provider remove my-glm   # 预览并确认；脚本加 --yes
+token-usage provider default opencode/local  # 设置 -> 默认账户；省略目标可交互选择
 ```
 
-`provider add` 只创建服务商定义；手工 Key 用 `token-usage add` 添加并校验，
-本地/CLI 登录用 `token-usage provider <id>` 扫描并挂载。
+`provider remove` 对自定义服务商会删除服务商及其存储的 Key，对内置预设只做禁用。
+删除前会预览影响并确认；非交互环境必须显式加 `--yes`。
 
 `export` / `import` 仍可用于备份和迁移（不含密钥）：
 
@@ -276,7 +286,7 @@ token-usage export
 token-usage import accounts.json
 ```
 
-> 日常只需要 `add` / `rm` / `ls`，以及默认的配额视图。
+> 日常只需要 `import` / `add` / `rm` / `ls`，以及默认的配额视图。
 
 ### 配额
 
@@ -310,14 +320,15 @@ token-usage codex login --name work
 # 只读查看：当前活跃 auth、TU 托管快照、自动发现的 auth JSON
 token-usage codex list
 
-# 把已有 auth 文件（不限文件名/后缀）复制到 TU 托管存储
-token-usage codex adopt ~/.codex/accounts/163.json --name 163
+# 把已有 auth 文件（不限文件名/后缀）复制到 TU 托管存储；省略路径会列出发现到的
+# auth 文件供选择。托管账号默认用邮箱 @ 前用户名命名
+token-usage codex adopt ~/.codex/accounts/work.json --name work
 
-# 切换当前 $CODEX_HOME/auth.json；会先检查运行进程并停止/恢复 daemon
+# 切换当前 $CODEX_HOME/auth.json（省略名称进入选择器；会先检查运行进程并停止/恢复 daemon）
 token-usage codex switch work
 
 token-usage codex status
-token-usage codex remove work
+token-usage codex remove work        # 省略名称进入选择器；删除前确认，脚本加 --yes
 ```
 
 - `list/status`/`sessions status` 以及所有 `--dry-run` 命令只读，不访问网络，也不会创建 config 或修改 `~/.codex`。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
@@ -364,14 +375,14 @@ Antigravity CLI（`agy`）的 token 快照：
 # 只读查看：当前活跃 token、TU 托管快照、agy accounts 目录中的备份
 token-usage agy list
 
-# 把已有 token 文件复制到 TU 托管存储
+# 把已有 token 文件复制到 TU 托管存储（省略路径可从发现的 token 文件或当前活跃 token 选择）
 token-usage agy adopt ~/.gemini/antigravity-cli/accounts/work.json --name work
 
-# 切换当前 agy 登录（先保存当前活跃 token；运行中的共享 agy server 会停止并重启）
+# 切换当前 agy 登录（省略名称进入选择器；先保存当前活跃 token；运行中的共享 agy server 会停止并重启）
 token-usage agy switch work
 
 token-usage agy status
-token-usage agy remove work
+token-usage agy remove work          # 省略名称进入选择器；删除前确认，脚本加 --yes
 ```
 
 - 仅首期支持 WSL/Linux 文件认证；Windows 原生 agy 的活跃登录保存在 Credential
@@ -410,6 +421,7 @@ token-usage alias uninstall
 
 ```bash
 token-usage version
+token-usage update --check    # 只检查并报告，不安装
 token-usage update
 ```
 
