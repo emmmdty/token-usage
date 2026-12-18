@@ -55,7 +55,10 @@ func isolatedCLIEnv(t *testing.T, home string) []string {
 		env["PATH"] = filepath.Join(sysRoot, "System32") + string(os.PathListSeparator) +
 			filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0")
 	} else {
-		env["PATH"] = t.TempDir()
+		// Keep standard system tools (ps/pgrep for process checks) visible,
+		// but exclude host-local agent binaries such as ~/.local/bin and
+		// /usr/local/bin from leaking into the hermetic test.
+		env["PATH"] = strings.Join([]string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
 	}
 	env["LANG"] = "en_US.UTF-8"
 	env["LC_ALL"] = "en_US.UTF-8"
