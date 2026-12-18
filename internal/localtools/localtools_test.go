@@ -74,6 +74,76 @@ func TestOpenCodeAuthScanAndResolve(t *testing.T) {
 	}
 }
 
+func TestOpenCodeHintUsesRenamedLabelsOnly(t *testing.T) {
+	cases := []struct {
+		id    string
+		label string
+		want  string
+	}{
+		{"opencode-go", "emmmmdty", "emmmmdty"},
+		{"opencode-go", "2318097078", "2318097078"},
+		{"opencode-go", "emmmtjk", "emmmtjk"},
+		{"opencode-go", "API key", ""},
+		{"opencode-go", "OpenCode Go 3", ""},
+		{"opencode-go", "opencode-go", ""},
+		{"opencode-go", "user@example.com", "user@example.com"},
+		{"minimax-cn-coding-plan", "MiniMax Token Plan (minimax.cn)", ""},
+		{"minimax-cn-coding-plan", "team-minimax", "team-minimax"},
+		{"moonshotai-cn", "Moonshot AI (China)", ""},
+	}
+	for _, tc := range cases {
+		got := openCodeHint(openCodeCredential{IntegrationID: tc.id, Label: tc.label})
+		if got != tc.want {
+			t.Errorf("openCodeHint(%q, %q) = %q, want %q", tc.id, tc.label, got, tc.want)
+		}
+	}
+}
+
+func TestOpenCodeV2ExportPrecedesLegacyAuth(t *testing.T) {
+	home := t.TempDir()
+	authPath := filepath.Join(home, ".local", "share", "opencode", "auth.json")
+	dbPath := filepath.Join(home, ".local", "share", "opencode", "opencode.db")
+	authEntries := []openCodeCredential{
+		{ID: "opencode-go", IntegrationID: "opencode-go", Label: "opencode-go", Secret: "stale-auth-key", Type: string(KindAPIKey), Active: true},
+		{ID: "minimax-cn", IntegrationID: "minimax-cn", Label: "minimax-cn", Secret: "auth-only-key", Type: string(KindAPIKey), Active: true},
+	}
+	dbEntries := []openCodeCredential{
+		{ID: "cred_old", IntegrationID: "opencode-go", Label: "emmmmdty", Secret: "old-key", Type: string(KindAPIKey), Active: false},
+		{ID: "cred_new", IntegrationID: "opencode-go", Label: "emmmtjk", Secret: "new-key", Type: string(KindAPIKey), Active: true},
+		{ID: "cred_mm", IntegrationID: "minimax-cn", Label: "API key", Secret: "db-mm-key", Type: string(KindAPIKey), Active: true},
+	}
+
+	seen := map[string]bool{}
+	cands := openCodeCredentialCandidates(home, authPath, dbPath, authEntries, dbEntries, true, seen)
+	if len(cands) != 3 {
+		t.Fatalf("expected 3 candidates from v2 DB, got %d: %+v", len(cands), cands)
+	}
+	for _, c := range cands {
+		if c.LocalRef == "auth:opencode-go" || c.Secret == "stale-auth-key" {
+			t.Fatalf("stale auth.json entry shadowed v2 DB: %+v", c)
+		}
+		if c.SourcePath != dbPath {
+			t.Errorf("source path = %q, want %q", c.SourcePath, dbPath)
+		}
+	}
+	names := map[string]bool{}
+	for _, c := range cands {
+		names[c.AccountName()] = true
+	}
+	for _, want := range []string{"emmmmdty", "emmmtjk", "OpenCode"} {
+		if !names[want] {
+			t.Errorf("missing account name %q in %+v", want, names)
+		}
+	}
+
+	// Without a v2 export, legacy auth.json is still the fallback.
+	seen = map[string]bool{}
+	fallback := openCodeCredentialCandidates(home, authPath, dbPath, authEntries[:1], nil, false, seen)
+	if len(fallback) != 1 || fallback[0].LocalRef != "auth:opencode-go" {
+		t.Fatalf("legacy auth fallback = %+v", fallback)
+	}
+}
+
 func TestDSHScanAndResolve(t *testing.T) {
 	home := testHome(t)
 	dsh := filepath.Join(home, ".dsh")

@@ -42,37 +42,28 @@ func scanOpenCode(homes []string) ([]Candidate, []string) {
 
 			seenInHome := map[string]bool{}
 
-			// Legacy auth.json (OpenCode 1.x).
-			if entries, err := readOpenCodeAuth(authPath); err == nil {
-				for _, e := range entries {
-					if c, ok := openCodeCandidate(home, authPath, "auth:"+e.ID, e); ok {
-						out = append(out, c)
-						seenInHome[c.LocalRef] = true
-					}
-				}
-			}
-
 			// OpenCode 2 stores credentials in opencode.db. The official
 			// CLI is the supported read path; it also exposes multiple
-			// accounts and the active flag.
+			// accounts, user-renamed labels and the active flag.
+			var dbEntries []openCodeCredential
+			dbAvailable := false
 			if bin != "" {
 				if _, err := os.Stat(db); err == nil {
 					entries, err := exportOpenCode(bin, home)
 					if err != nil {
 						diag = append(diag, fmt.Sprintf("%s: %v", filepath.Join(home, "OpenCode"), err))
-					}
-					for _, e := range entries {
-						ref := "cred:" + e.IntegrationID + ":" + e.ID
-						if seenInHome[ref] {
-							continue
-						}
-						if c, ok := openCodeCandidate(home, db, ref, e); ok {
-							out = append(out, c)
-							seenInHome[ref] = true
-						}
+					} else {
+						dbEntries = entries
+						dbAvailable = true
 					}
 				}
 			}
+
+			// Legacy auth.json (OpenCode 1.x). When the v2 export is
+			// available, it wins for every integration it knows; old
+			// auth.json copies are often stale duplicates.
+			authEntries, _ := readOpenCodeAuth(authPath)
+			out = append(out, openCodeCredentialCandidates(home, authPath, db, authEntries, dbEntries, dbAvailable, seenInHome)...)
 
 			// Custom provider keys in opencode.json/opencode.jsonc.
 			for _, cfgPath := range configs {
@@ -94,6 +85,41 @@ func scanOpenCode(homes []string) ([]Candidate, []string) {
 		}
 	}
 	return out, diag
+}
+
+// openCodeCredentialCandidates merges v2 database exports with legacy
+// auth.json entries. When v2 export succeeded, legacy entries for the same
+// integration are discarded so stale auth.json keys cannot shadow the DB.
+func openCodeCredentialCandidates(home, authPath, dbPath string, authEntries, dbEntries []openCodeCredential, dbAvailable bool, seen map[string]bool) []Candidate {
+	var out []Candidate
+	dbIntegrations := make(map[string]bool, len(dbEntries))
+	for _, e := range dbEntries {
+		dbIntegrations[e.IntegrationID] = true
+	}
+	for _, e := range dbEntries {
+		ref := "cred:" + e.IntegrationID + ":" + e.ID
+		if seen[ref] {
+			continue
+		}
+		if c, ok := openCodeCandidate(home, dbPath, ref, e); ok {
+			out = append(out, c)
+			seen[ref] = true
+		}
+	}
+	for _, e := range authEntries {
+		if dbAvailable && dbIntegrations[e.IntegrationID] {
+			continue
+		}
+		ref := "auth:" + e.ID
+		if seen[ref] {
+			continue
+		}
+		if c, ok := openCodeCandidate(home, authPath, ref, e); ok {
+			out = append(out, c)
+			seen[ref] = true
+		}
+	}
+	return out
 }
 
 func openCodeDataDirs(home string) []string {
@@ -320,14 +346,81 @@ func openCodeCandidate(home, sourcePath, ref string, e openCodeCredential) (Cand
 }
 
 func openCodeHint(e openCodeCredential) string {
-	// OpenCode labels are integration/plan names ("OpenCode Go 3",
-	// "MiniMax Token Plan"), not account identities. Use them only when
-	// they actually look like an email; otherwise the importer names the
-	// account after the source tool ("OpenCode").
-	if strings.Contains(e.Label, "@") {
-		return e.Label
+	// OpenCode labels are user-editable. Keep custom names (including
+	// renamed OpenCode Go keys) as account hints, but ignore generic default
+	// labels such as "API key", the integration id, or numbered provider
+	// titles like "OpenCode Go 3".
+	label := strings.TrimSpace(e.Label)
+	if label == "" {
+		return ""
+	}
+	if strings.Contains(label, "@") {
+		return label
+	}
+	if openCodeGenericLabel(e.IntegrationID, label) {
+		return ""
+	}
+	return label
+}
+
+func openCodeGenericLabel(integrationID, label string) bool {
+	lower := strings.ToLower(strings.TrimSpace(label))
+	if lower == "" {
+		return true
+	}
+	switch lower {
+	case "api key", "api-key", "api_key", "apikey":
+		return true
+	}
+	if lower == strings.ToLower(strings.TrimSpace(integrationID)) {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(lower, "api key "); ok && allDigits(strings.TrimSpace(rest)) {
+		return true
+	}
+	title := strings.ToLower(strings.TrimSpace(openCodeIntegrationTitle(integrationID)))
+	if title == "" {
+		return false
+	}
+	if lower == title {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(lower, title+" "); ok {
+		return allDigits(strings.TrimSpace(rest))
+	}
+	return false
+}
+
+func openCodeIntegrationTitle(integrationID string) string {
+	switch strings.ToLower(strings.TrimSpace(integrationID)) {
+	case "opencode-go", "opencode", "opencode-zen":
+		return "OpenCode Go"
+	case "minimax-cn-coding-plan":
+		return "MiniMax Token Plan (minimax.cn)"
+	case "minimax-cn":
+		return "MiniMax (minimax.cn)"
+	case "minimax":
+		return "MiniMax"
+	case "moonshotai-cn":
+		return "Moonshot AI (China)"
+	case "moonshotai":
+		return "Moonshot AI"
+	case "deepseek":
+		return "DeepSeek"
 	}
 	return ""
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // mapOpenCode maps an OpenCode integration id/label to the provider that

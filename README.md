@@ -198,7 +198,8 @@ for non-interactive calls.
 Local accounts store a source pointer, not a copy of the secret:
 
 - OpenCode: v1 `auth.json`, v2 `opencode.db` / `opencode auth export`, and
-  custom providers in `opencode.json`; multiple accounts per provider are listed
+  custom providers in `opencode.json`; multiple accounts per provider are
+  listed and v2 credentials take precedence over legacy `auth.json`
 - DSH: `$DSH_HOME/.credentials.yaml`, including `OPENCODE_GO_API_KEY` and
   DeepSeek platform tokens
 - MiniMax Code: `~/.minimax/auth/prod/{cn,en}/mcode-public/auth.json`
@@ -206,9 +207,12 @@ Local accounts store a source pointer, not a copy of the secret:
 - Kimi Code: `~/.kimi-code/credentials/*.json`
 - Antigravity: official `agy` CLI login (CLI-only)
 
-Imported accounts default to the tool name (for example a MiniMax login found
-in OpenCode is named `OpenCode`); readable identities are preferred when
-available. Rename them with `tu rename`. Paths honor `CLAUDE_CONFIG_DIR`,
+Imported accounts use a custom label renamed in OpenCode when present;
+generic default labels (`API key`, integration ids, auto-numbered provider
+titles) are ignored and fall back to the tool name (for example a MiniMax
+login found in OpenCode is named `OpenCode`, and an unnamed OpenCode Go login
+is `local`). Readable identities are preferred when available. Rename them
+with `tu rename`. Paths honor `CLAUDE_CONFIG_DIR`,
 `CODEX_HOME`, and `XDG_DATA_HOME`; on macOS the Claude Code Keychain login is
 read too. Native Windows scans `%USERPROFILE%`; WSL scans Linux by default and
 asks once whether to include Windows profiles.

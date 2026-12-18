@@ -191,7 +191,8 @@ tu rm
 本地账号只存来源指针，不复制密钥：
 
 - OpenCode：v1 `auth.json`、v2 `opencode.db` / `opencode auth export`、
-  `opencode.json` 自定义 provider；同一 provider 的多个账号都会列出
+  `opencode.json` 自定义 provider；同一 provider 的多个账号都会列出，
+  v2 可用时优先于旧 `auth.json`
 - DSH：`$DSH_HOME/.credentials.yaml`，包括 `OPENCODE_GO_API_KEY`、
   DeepSeek 平台账号令牌等
 - MiniMax Code：`~/.minimax/auth/prod/{cn,en}/mcode-public/auth.json`
@@ -199,8 +200,10 @@ tu rm
 - Kimi Code：`~/.kimi-code/credentials/*.json`
 - Antigravity：官方 `agy` CLI 登录（仅 CLI）
 
-从哪个工具读到账号，默认就用工具名命名（例如 OpenCode 里的 MiniMax 账号叫
-`OpenCode`）；能读到邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。
+OpenCode 中重命名过的凭据标签优先作为账号名；通用默认标签（`API key`、
+集成 id、自动编号的厂商名）会被忽略，回退到工具名（例如 OpenCode 里的
+MiniMax 账号叫 `OpenCode`，未命名的 OpenCode Go 账号叫 `local`）；能读到
+邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。
 路径会尊重 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 和 `XDG_DATA_HOME`；macOS 上
 Claude Code 放在 Keychain 里的登录也会读取。
 Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次会询问是否

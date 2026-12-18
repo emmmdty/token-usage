@@ -526,18 +526,9 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	case useLocal && localDesc != "":
 		accountName = opts.name
 		acc = config.Account{Source: config.SourceLocal, CreatedAt: timeNow()}
-		pinned := false
 		if providerType == "opencode" {
-			// Pin the auth.json entry and keep the key tail for display.
-			if key, keyErr := opencodeAuthKey("opencode-go"); keyErr == nil {
-				acc.OpencodeAuth = "opencode-go"
-				acc.KeyID = auth.ExtractKeyID(key)
-				pinned = true
-			}
-		}
-		if !pinned && providerType == "opencode" {
-			// OpenCode 2 stores credentials in its database; keep the
-			// tool/ref pointer instead of falling back to auth.json.
+			// Prefer the v2 database (active renamed account) and fall back
+			// to auth.json through the same scanner used by import.
 			c, ok := detectOpenCodeCandidate()
 			if !ok {
 				return fmt.Errorf("%s", i18n.T("provider.local.opencode_missing"))
@@ -650,11 +641,8 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 	home, _ := os.UserHomeDir()
 	switch providerType {
 	case "opencode":
-		if key, err := opencodeAuthKey("opencode-go"); err == nil && key != "" {
-			return i18n.T("provider.local.opencode", opencodeAuthPath())
-		}
-		// OpenCode 2 keeps credentials in opencode.db; the localtools
-		// scanner knows how to export them through the official CLI.
+		// Prefer the v2 database via the official CLI; fall back to legacy
+		// auth.json when no database/export is available.
 		if c, ok := detectOpenCodeCandidate(); ok {
 			return i18n.T("provider.local.opencode", c.SourcePath)
 		}
@@ -688,12 +676,20 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 // OpenCode storage version (legacy auth.json or the v2 database).
 func detectOpenCodeCandidate() (localtools.Candidate, bool) {
 	cands, _ := localtools.ScanTools([]string{"opencode"}, localtools.ScanOptions{})
+	var fallback localtools.Candidate
+	found := false
 	for _, c := range cands {
-		if c.Supported && c.Target.Preset && c.Target.ProviderID == "opencode" {
+		if !c.Supported || !c.Target.Preset || c.Target.ProviderID != "opencode" {
+			continue
+		}
+		if c.Active {
 			return c, true
 		}
+		if !found {
+			fallback, found = c, true
+		}
 	}
-	return localtools.Candidate{}, false
+	return fallback, found
 }
 
 func ensureProviderEnabled(cfg *config.Config, providerType string, enabled bool) {
