@@ -1,0 +1,110 @@
+# Architecture and design rationale
+
+This document explains internal constraints that are not obvious from the CLI
+help or package names. User-facing usage lives in [`README.md`](../README.md)
+and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
+[`AGENTS.md`](../AGENTS.md).
+
+## Package responsibilities
+
+| Path | Responsibility |
+| --- | --- |
+| `cmd/token-usage/` | Process entrypoint only. |
+| `internal/cmd/` | Cobra commands, interactive flows, output, update/alias logic. |
+| `internal/config/` | Versioned YAML config, defaults, path/env resolution. |
+| `internal/auth/` | Keyring storage with AES-256-GCM encrypted fallback, locks. |
+| `internal/localtools/` | Read-only discovery and live re-resolution of local agent logins. |
+| `internal/provider/` | Quota query implementations, caches, shared provider endpoints. |
+| `internal/codex/` | Codex auth snapshots, login/switch/daemon checks, session metadata repair. |
+| `internal/agy/` | Antigravity token snapshots, isolated query homes, safe switching. |
+| `internal/display/` | Account masking and terminal-control sanitization. |
+| `internal/i18n/` | Embedded `en.json` / `zh.json` message catalogs. |
+| `internal/models/`, `internal/tui/` | Shared usage shapes and terminal rendering. |
+| `internal/fsutil/`, `internal/envutil/`, `internal/lockfile/` | Shared safety primitives. |
+
+## Credential and data flow
+
+- **Manual API keys** go to the system keyring; if unavailable, an
+  AES-256-GCM encrypted file (`~/.config/token-usage/secrets.enc`) is used.
+  `config.yaml` only stores the last six characters of a key (`ExtractKeyID`);
+  keys of six or fewer characters are not stored at all.
+- **Local tool accounts** persist only a tool + pointer (`source: local`,
+  `local_tool`, `local_ref`, optional `local_home`). Every query re-reads the
+  source tool's credential so rotation/sign-out is visible. Discovery never
+  writes another tool's files.
+- **Official CLI providers** (Antigravity `agy`, Volcano `arkcli`, Bailian
+  `bl`, Codex) use the CLI's own login state or isolated `HOME` /
+  `$CODEX_HOME`. TU never calls private quota APIs or OAuth refresh endpoints
+  and never rewrites token JSON fields.
+- **Managed snapshots** (Codex and agy) store raw file bytes with mode 0600
+  under `~/.config/token-usage/{codex,agy}/accounts/`; names in metadata are
+  user-facing labels, paths use opaque hashed IDs.
+- **Caches** live under `~/.config/token-usage/` (provider CLI caches, Codex
+  per-account quota cache, Claude cache/debug log when enabled). They are
+  short-lived best-effort artifacts and never contain full secrets in names.
+
+## Safety invariants
+
+- **Read-only commands**: `list`, `status`, `doctor` read paths, and every
+  `--dry-run` must not create config or session files or mutate `~/.codex`,
+  `~/.gemini`, or the credential store.
+- **Atomic writes + locks**: config, secrets, snapshots, active auth/token
+  files, and session manifests use temp-file/rename writes with restrictive
+  permissions. Cross-process locks guard credential and account stores.
+- **Symlink policy**: reads may follow links to regular files; replacing a
+  target rejects symlinks and non-regular files (including Codex/agy active
+  auth/token files). Discovery skips symlinks.
+- **Process/daemon checks**: switching auth requires no live Codex/agy
+  process owned by the current user, and stops/restarts the official daemon
+  or shared server when running. Do not weaken these checks for tests; make
+  integration tests isolate or skip host-process-dependent cases instead.
+- **Codex session sharing**: `unscope`/`restore`/`repair` preserve the exact
+  first-line byte length (padding with trailing spaces), edit only metadata,
+  back up original header bytes and SQLite creator values, validate manifests,
+  lock rollout/thread writers, and never touch `thread_history_1.sqlite`.
+  SQLite access uses the external `sqlite3` CLI on disposable temp copies for
+  reads and resolved non-symlink targets for writes; missing `sqlite3` must
+  fail closed before any file is modified.
+- **Child environments**: every external CLI inherits
+  `envutil.SanitizedEnv(...)`, stripping `TOKEN_USAGE_*`, `OPENAI_*`,
+  `CODEX_*`, cloud/provider secrets while preserving explicit overrides such as
+  isolated `HOME`/`CODEX_HOME`.
+- **Display safety**: untrusted names/errors/notes pass through
+  `display.SanitizeControl` (C0/C1 controls and bidi controls removed) and
+  account labels through `display.MaskAccount` where rendered as identities.
+- **i18n**: every user-facing command/flag help, error, and label is keyed in
+  both `en.json` and `zh.json`; tests enforce key parity.
+
+## External contracts and intentional constants
+
+- Provider base URLs are centralized in `internal/provider/endpoints.go` and
+  used by catalog templates, local discovery, and default query clients.
+- Config defaults (concurrency 5, color thresholds 50/80, cache TTLs,
+  request cooldowns) live near their consumers. Provider-version pins such as
+  `codexClientUA = "codex-cli/0.177.4"`, Codex session schema assumptions
+  (`account_scoped`, `creator_*`, `state_5.sqlite`), and the Antigravity CLI
+  1.5.22+ requirement are deliberate compatibility contracts: update them
+  only with matching tests and README notes.
+- Storage paths under `~/.config/token-usage/`, `~/.codex/`, and
+  `~/.gemini/antigravity-cli/` mirror the upstream tools' layouts.
+
+## Documentation ownership
+
+- `AGENTS.md`: short operational rules for agents; no duplicated README prose.
+- `README.md` / `README.zh-CN.md`: user-facing install, commands, config, env,
+  security notes; keep both languages behaviorally aligned.
+- `CONTRIBUTING.md`: human workflow and review expectations.
+- `SECURITY.md`: vulnerability disclosure and scope.
+- `docs/architecture.md`: this file — design/security trade-offs and invariants.
+- `internal/i18n/*.json`: exact user-visible CLI strings.
+
+## Validation notes
+
+- Unit tests isolate `HOME`/`USERPROFILE`, disable the real keyring, and use
+  fakes/httptest rather than live APIs.
+- `test/integration_test.go` builds the real binary; its Codex write-path
+  check skips when a Codex process owned by the current user is already
+  running on the host (the product correctly refuses to modify auth while
+  Codex is active). CI is expected to exercise the full path.
+- `scripts/ci-check.sh` mirrors CI locally (gofmt, vet, golangci-lint, race
+  tests, cross-compilation, optional Windows tests under WSL).

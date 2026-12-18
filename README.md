@@ -13,12 +13,12 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 ## Features
 
 - **Multi-provider support** — OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine / Alibaba Bailian Coding Plans, plus API-key providers (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, SiliconFlow, openai-compatible)
-- **Grouped by billing model** — Token Plan subscriptions first, then pay-as-you-go balances; alphabetical inside each group, with full vendor names (Kimi, MiniMax, ...)
+- **Grouped by billing model** — Coding Plan, Token Plan subscriptions, then pay-as-you-go balances; alphabetical inside each group, with full vendor names (Kimi, MiniMax, ...)
 - **Provider → account hierarchy** — every provider supports multiple accounts
 - **First-run local scan** — scans local Coding Agents (OpenCode, DSH, MiniMax Code, ZCode, Kimi Code, Claude Code, Codex, Antigravity) and offers a multi-select import; re-run with `tu import`
 - **Local account pointers** — stores a tool + ref (for example `opencode` / `cred:...`), never a copy of the secret; every query re-reads the source so rotations, sign-outs and account switches are visible
 - **`tu provider` / `tu add` split** — `provider` creates a provider and scans only that provider's local sources; `add` accepts a manually entered API key and scans only when `--use-local` is explicit (Antigravity is always CLI-only); `provider add` is definition-only
-- **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins; Volcano is no longer auto-detected
+- **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins and are not auto-detected
 - **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
 - **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
@@ -117,13 +117,11 @@ tu provider bailian
 ### Other domestic Coding Plans
 
 - **Tencent Cloud Token Plan**: official `DescribeTokenPlan` control-plane API,
-  but requires AK/SK and a TeamId; planned for a later batch.
+  but requires AK/SK and a TeamId; not integrated yet.
 - **Tencent Cloud Coding Plan**: no official public quota API found; community
   HUDs use non-public endpoints, so it is not a stable dependency.
 - **Baidu Qianfan / JD Cloud Coding Plan**: console-only, no official public
   quota API; not integrated through private endpoints.
-- **Z.ai GLM / Kimi / MiniMax / OpenCode Go**: already supported through their
-  existing direct APIs.
 
 ## Installation
 
@@ -135,7 +133,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.8.1`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.13.1`).
 
 ### Go install
 
@@ -188,6 +186,32 @@ tu rename opencode/local work
 
 ## Usage
 
+### First-run scan and local accounts
+
+When the config file does not exist (or has no accounts), `tu` scans local
+Coding Agents, lists importable logins with supported entries selected, and
+asks for confirmation. Use numbers to toggle, `n` to clear; after import,
+`first_scan_done` stops the automatic scan on later runs. Re-run it with
+`tu import`.
+
+Local accounts store a source pointer, not a copy of the secret:
+
+- OpenCode: v1 `auth.json`, v2 `opencode.db` / `opencode auth export`, and
+  custom providers in `opencode.json`; multiple accounts per provider are listed
+- DSH: `$DSH_HOME/.credentials.yaml`, including `OPENCODE_GO_API_KEY` and
+  DeepSeek platform tokens
+- MiniMax Code: `~/.minimax/auth/prod/{cn,en}/mcode-public/auth.json`
+- ZCode: `~/.zcode/v2/provider_config.json` or legacy `~/.zcode/cli/config.json`
+- Kimi Code: `~/.kimi-code/credentials/*.json`
+- Antigravity: official `agy` CLI login (CLI-only)
+
+Imported accounts default to the tool name (for example a MiniMax login found
+in OpenCode is named `OpenCode`); readable identities are preferred when
+available. Rename them with `tu rename`. Paths honor `CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, and `XDG_DATA_HOME`; on macOS the Claude Code Keychain login is
+read too. Native Windows scans `%USERPROFILE%`; WSL scans Linux by default and
+asks once whether to include Windows profiles.
+
 ### Adding accounts / providers
 
 `add` adds an account to an existing provider, or picks a built-in provider
@@ -196,10 +220,10 @@ create the provider and its first account in one step. Use `provider add`
 only when you want to define a provider without an account yet; use
 `provider <id>` when you want it to scan that provider's local/CLI login.
 
-Menus group providers by billing model: **Token Plan** subscriptions first,
-then **pay-as-you-go** balances. Each group is sorted alphabetically and
-configured providers are marked “configured”. Typing a keyword filters the
-list case-insensitively; an empty line restores it.
+Menus group providers by billing model: **Coding Plan**, **Token Plan**
+subscriptions, then **pay-as-you-go** balances. Each group is sorted
+alphabetically and configured providers are marked “configured”. Typing a
+keyword filters the list case-insensitively; an empty line restores it.
 
 ```bash
 # Interactive: choose an existing provider or a built-in provider
@@ -284,16 +308,15 @@ token-usage -n opencode/work
 token-usage --json
 ```
 
-The human-readable table groups rows by **Token Plan / pay-as-you-go** and
-sorts providers by name inside each group. Vendor names are shown in full
-(Kimi, MiniMax, ...), never as abbreviation codes. Token Plan rows show
+The human-readable table groups rows by **Coding Plan / Token Plan /
+pay-as-you-go** and sorts providers by name inside each group. Vendor names
+are shown in full (Kimi, MiniMax, ...). Coding Plan and Token Plan rows show
 5h / weekly / monthly remaining; pay-as-you-go rows show **provider /
-account / balance** directly instead of three n/a columns. Account names are
-masked with the first and last characters visible and the middle hidden
-(generic labels such as main, local, and coding-plan stay intact; email
-domains from `@` onward are never shown). Pay-as-you-go
-accounts are counted separately, not as “unknown”. A full bar means plenty of
-quota left; an empty red bar means exhausted.
+account / balance** directly. Account names are masked with the first and
+last characters visible and the middle hidden (generic labels such as main,
+local, and coding-plan stay intact; email domains from `@` onward are never
+shown). Pay-as-you-go accounts are counted separately. A full bar means plenty
+of quota left; an empty red bar means exhausted.
 
 ### Codex multi-account
 
@@ -594,10 +617,18 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | Enable/disable provider |
 | `providers.*.endpoint` | - | Custom API endpoint |
+| `providers.*.creds_path` | - | Claude credentials file override |
+| `providers.*.auth_path` | - | Codex active auth file override |
 | `providers.codex.auth_dirs` | - | Extra Codex auth discovery directories (scanned recursively) |
 | `providers.*.default_account` | - | Default account marker shown with `->` in listings |
-| `providers.*.accounts.*.source` | manual | `manual` (credential store) or `local` (tool login) |
+| `providers.*.accounts.*.source` | manual | `manual` (credential store), `local` (tool login), `arkcli` (official ark CLI profile), or `cli` (official CLI login) |
 | `providers.*.accounts.*.opencode_auth` | - | opencode auth.json entry for a local account (`opencode-go`, `minimax-cn`, ...) |
+| `providers.*.accounts.*.plan` | - | Volcano plan (`coding` or `agent`) |
+| `providers.*.accounts.*.profile` | - | Volcano `arkcli` profile |
+| `providers.*.accounts.*.arkcli_home` | - | Alternate HOME for a separate `arkcli` login |
+| `providers.*.accounts.*.local_tool` | - | Local tool id for an imported pointer (`opencode`, `dsh`, `mcode`, `zcode`, `kimi-code`, `claude`, `codex`) |
+| `providers.*.accounts.*.local_ref` | - | Tool-specific pointer within `local_tool` |
+| `providers.*.accounts.*.local_home` | - | HOME used to resolve a cross-platform local source |
 | `custom.*.query_type` | required | Built-in query implementation |
 | `color_thresholds.warning` | 50 | Consumed percentage at which the remaining bar turns yellow |
 | `color_thresholds.danger` | 80 | Consumed percentage at which the remaining bar turns red |
@@ -617,12 +648,17 @@ use_master_password: false
 | `TOKEN_USAGE_REFRESH` | Any non-empty value bypasses short-lived quota caches |
 | `TOKEN_USAGE_CODEX_BIN` | Override the Codex CLI binary path |
 | `TOKEN_USAGE_CODEX_CACHE_DIR` | Override the Codex quota cache directory |
+| `TOKEN_USAGE_AGY_BIN` | Override the Antigravity CLI (`agy`) binary path |
 | `TOKEN_USAGE_DEBUG` | Non-empty value writes Claude raw API responses to `~/.config/token-usage/claude_debug.log` (sensitive; delete after debugging) |
+
+Local-tool discovery also honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+`XDG_DATA_HOME`, `DSH_HOME`, `KIMI_CODE_HOME`, `KIMI_SHARE_DIR`,
+`MINIMAX_DATA_DIR`, `ZCODE_DATA_BASE_DIR`, and `OPENCODE_CONFIG`.
 
 ## Security
 
 - API keys are stored in the system keyring (Linux: Secret Service, macOS: Keychain, Windows: Credential Manager)
-- Config file only stores the last 6 characters of each key ID (`sk-...XXXXXX`)
+- Config file only stores the last 6 characters of a key ID (`sk-...XXXXXX`); keys of 6 or fewer characters are not stored in config
 - Falls back to an AES-256-GCM encrypted secrets file (`~/.config/token-usage/secrets.enc`) if the keyring is unavailable
 - With `use_master_password` off/unset, the encrypted-file fallback uses a fixed documented password and is only obfuscation against casual inspection; set `use_master_password: true` (or `TOKEN_USAGE_MASTER_PASSWORD`) for real protection
 - Child CLIs (`agy`, `bl`, `arkcli`, `opencode`) inherit a sanitized environment without TU/provider secrets

@@ -13,12 +13,12 @@
 ## 功能特性
 
 - **多服务商支持** —— OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎 / 阿里云百炼（Coding Plan），以及 API Key 型服务商（Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow、openai 兼容）
-- **按计费模式分组** —— Token Plan（订阅套餐）在前，按量计费（余额）在后；组内按名称首字母排序，Kimi、MiniMax 等厂商名完整显示
+- **按计费模式分组** —— Coding Plan、Token Plan（订阅套餐）在前，按量计费（余额）在后；组内按名称首字母排序，Kimi、MiniMax 等厂商名完整显示
 - **服务商 → 账户层级** —— 每个服务商支持多个账户
 - **首次启动全量扫描** —— 扫描本机 Coding Agent（OpenCode、DSH、MiniMax Code、ZCode、Kimi Code、Claude Code、Codex、Antigravity）的本地登录，多选导入；`tu import` 可随时重跑
 - **本地账号引用** —— 只存工具 + 指针（例如 `opencode` / `cred:...`），不复制密钥；每次查询重新读取，key 轮换、登录失效、切换账号都能被发现
 - **`tu provider` / `tu add` 分工** —— `provider` 创建服务商并只扫描该服务商的本地来源；`add` 只手工输入 API key，显式传 `--use-local` 才读本地凭证（Antigravity 只能走 CLI）；`provider add` 只创建定义
-- **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询；不再自动探测火山
+- **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询，不自动探测
 - **内置服务商目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义服务商实时校验** —— 只有配额查询真正可用的自定义服务商才会被保存
 - **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
@@ -90,8 +90,7 @@ tu provider volcengine
 订阅，团队席位也能查到），把 `session` / `weekly` / `monthly` 映射到
 5 小时 / 周 / 月三列。Coding Plan
 只返回百分比，不返回 `used/total`，所以只显示已用百分比和重置时间。没有
-arkcli 或未登录时给出安装/登录提示，不再用 API Key 探测假装能查配额。
-旧版的多 account / opencode.json 自动绑定逻辑已降级；一个 arkcli HOME 对应一个登录。
+arkcli 或未登录时给出安装/登录提示；一个 arkcli HOME 对应一个登录。
 
 ### 阿里云百炼（Coding Plan，显式选择）
 
@@ -111,13 +110,11 @@ tu provider bailian
 ### 其他国内 Coding Plan
 
 - **腾讯云 Token Plan**：有官方 `DescribeTokenPlan` 控制面 API，但需要
-  腾讯云 AK/SK 和 TeamId，计划放在第二批。
+  腾讯云 AK/SK 和 TeamId，暂未内置。
 - **腾讯云 Coding Plan**：未找到官方公开配额 API；社区 HUD 走非公开接口，
   不纳入稳定支持。
 - **百度千帆 / 京东云 Coding Plan**：官方没有公开配额查询 API，只在
   控制台查看；`token-usage` 不接非公开接口。
-- **智谱 GLM / Kimi / MiniMax**：已通过现有直连 API 支持。
-- **OpenCode Go**：已通过现有 API 支持。
 
 ## 安装
 
@@ -128,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.8.1` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.13.1` 固定版本）。
 
 ### Go install
 
@@ -196,6 +193,7 @@ tu rename opencode/local work
 - MiniMax Code：`~/.minimax/auth/prod/{cn,en}/mcode-public/auth.json`
 - ZCode：`~/.zcode/v2/provider_config.json` 或旧 `~/.zcode/cli/config.json`
 - Kimi Code：`~/.kimi-code/credentials/*.json`
+- Antigravity：官方 `agy` CLI 登录（仅 CLI）
 
 从哪个工具读到账号，默认就用工具名命名（例如 OpenCode 里的 MiniMax 账号叫
 `OpenCode`）；能读到邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。
@@ -211,7 +209,7 @@ Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次�
 一次创建服务商和它的第一个账户。只有“只想定义服务商、暂不加账户”时才需要
 `provider add`；要扫描该服务商的本地/CLI 登录则用 `provider <id>`。
 
-菜单按计费模式分组：**Token Plan（订阅套餐）**在前，**按量计费（余额）**在后；
+菜单按计费模式分组：**Coding Plan**、**Token Plan（订阅套餐）**、**按量计费（余额）**；
 组内按名称首字母排序，已配置的服务商会标注“已配置”。输入关键字可以忽略大小写
 过滤；空行恢复完整列表。
 
@@ -296,10 +294,10 @@ token-usage --json
 ```
 
 人类可读表格按 **Coding Plan / Token Plan / 按量计费** 分组，组内按服务商名称排序；厂商列显示
-完整名称（Kimi、MiniMax 等），不再使用缩写代码。Token Plan 显示 5H / 周 / 月剩余；
-按量计费直接显示 **服务商 / 账户 / 余额**，不再用 n/a 占三列。账户名会做掩码：
-首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），邮箱地址不显示 `@` 及之后域名，按量计费账户单独
-计数，不再计入“未知”。进度条越满表示剩余越多，红色空条表示已用尽。
+完整名称（Kimi、MiniMax 等）。Coding Plan / Token Plan 显示 5H / 周 / 月剩余；
+按量计费直接显示 **服务商 / 账户 / 余额**。账户名会做掩码：
+首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），邮箱地址不显示 `@` 及之后域名；按量计费账户单独
+计数。进度条越满表示剩余越多，红色空条表示已用尽。
 
 ### Codex 多账号
 
@@ -548,10 +546,18 @@ use_master_password: false
 |--------|---------|-------------|
 | `providers.*.enabled` | true | 启用/停用服务商 |
 | `providers.*.endpoint` | - | 自定义 API 端点 |
+| `providers.*.creds_path` | - | Claude 凭据文件覆盖路径 |
+| `providers.*.auth_path` | - | Codex 活跃授权文件覆盖路径 |
 | `providers.codex.auth_dirs` | - | Codex 额外只读发现目录（递归扫描其中的 auth JSON） |
 | `providers.*.default_account` | - | 列表中用 `->` 标记的默认账户 |
-| `providers.*.accounts.*.source` | manual | `manual`（凭据存储）或 `local`（工具自身登录） |
+| `providers.*.accounts.*.source` | manual | `manual`（凭据存储）、`local`（工具自身登录）、`arkcli`（官方 ark CLI profile）或 `cli`（官方 CLI 登录） |
 | `providers.*.accounts.*.opencode_auth` | - | local 账户读取的 opencode auth.json 条目（`opencode-go`、`minimax-cn` 等） |
+| `providers.*.accounts.*.plan` | - | 火山套餐（`coding` 或 `agent`） |
+| `providers.*.accounts.*.profile` | - | 火山 `arkcli` profile |
+| `providers.*.accounts.*.arkcli_home` | - | 独立 `arkcli` 登录使用的 HOME |
+| `providers.*.accounts.*.local_tool` | - | 导入账号指针的本地工具 id（`opencode`、`dsh`、`mcode`、`zcode`、`kimi-code`、`claude`、`codex`） |
+| `providers.*.accounts.*.local_ref` | - | `local_tool` 内的工具专属指针 |
+| `providers.*.accounts.*.local_home` | - | 跨平台解析本地来源时使用的 HOME |
 | `custom.*.query_type` | 必填 | 内置查询实现 |
 | `color_thresholds.warning` | 50 | 已用百分比达到该值时，剩余进度条变黄 |
 | `color_thresholds.danger` | 80 | 已用百分比达到该值时，剩余进度条变红 |
@@ -571,12 +577,17 @@ use_master_password: false
 | `TOKEN_USAGE_REFRESH` | 任意非空值绕过短时配额缓存 |
 | `TOKEN_USAGE_CODEX_BIN` | 覆盖 Codex CLI 二进制路径 |
 | `TOKEN_USAGE_CODEX_CACHE_DIR` | 覆盖 Codex 配额缓存目录 |
+| `TOKEN_USAGE_AGY_BIN` | 覆盖 Antigravity CLI（`agy`）二进制路径 |
 | `TOKEN_USAGE_DEBUG` | 非空时把 Claude 原始 API 响应写入 `~/.config/token-usage/claude_debug.log`（含敏感信息，排查后请删除） |
+
+本地工具发现还尊重 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`XDG_DATA_HOME`、
+`DSH_HOME`、`KIMI_CODE_HOME`、`KIMI_SHARE_DIR`、`MINIMAX_DATA_DIR`、
+`ZCODE_DATA_BASE_DIR` 和 `OPENCODE_CONFIG`。
 
 ## 安全
 
 - API 密钥存储在系统 keyring（Linux: Secret Service，macOS: Keychain，Windows: Credential Manager）
-- 配置文件只保存密钥 ID 的最后 6 位（`sk-...XXXXXX`）
+- 配置文件只保存密钥 ID 的最后 6 位（`sk-...XXXXXX`）；6 位及以下的短密钥不会写入配置
 - keyring 不可用时回退到 AES-256-GCM 加密的 secrets 文件（`~/.config/token-usage/secrets.enc`）
 - 未开启 `use_master_password` 时，加密文件回退使用固定公开密码，只相当于防止随意查看的混淆；如需真正保护请开启 `use_master_password: true` 或设置 `TOKEN_USAGE_MASTER_PASSWORD`
 - 第三方 CLI（`agy`、`bl`、`arkcli`、`opencode`）只会继承清洗后的环境变量，不传递 TU/服务商密钥

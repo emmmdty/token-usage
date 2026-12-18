@@ -14,7 +14,9 @@ go build ./cmd/token-usage
 go test ./...
 ```
 
-Go 1.26+ is required (see `go.mod`).
+Go 1.26.6+ is required (see `go.mod`). Coding agents should start with
+[`AGENTS.md`](AGENTS.md); internal design rationale lives in
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Before You Push
 
@@ -74,13 +76,16 @@ test suite through the Windows Go toolchain (`TU_SKIP_WINDOWS=1` opts out;
 2. Keep the diff focused; one logical change per PR.
 3. Fill in the PR template. CI must be green before review.
 4. For behavior changes, update both READMEs (`README.md`,
-   `README.zh-CN.md`).
+   `README.zh-CN.md`). Keep agent rules in `AGENTS.md`, design rationale in
+   `docs/architecture.md`, and user instructions in the READMEs; link instead
+   of duplicating long sections.
 
 ---
 
 # 贡献指南（中文）
 
-- 环境要求：Go 1.26+；`go build ./cmd/token-usage && go test ./...` 应直接通过
+- 环境要求：Go 1.26.6+；`go build ./cmd/token-usage && go test ./...` 应直接通过
+- AI 代理先读 [`AGENTS.md`](AGENTS.md)；内部设计取舍见 [`docs/architecture.md`](docs/architecture.md)
 - 提交前：`gofmt -w . && go vet ./... && golangci-lint run ./... && go test -race ./...`
 - 一键本地 CI：`./scripts/ci-check.sh`；`pre-push` 钩子会自动执行
 - WSL 下脚本会额外把源码复制到 Windows 临时目录，用 Windows Go 跑测试（`TU_SKIP_WINDOWS=1` 可跳过，`TU_WINDOWS_GOPROXY` 可换代理）
@@ -91,3 +96,4 @@ test suite through the Windows Go toolchain (`TU_SKIP_WINDOWS=1` opts out;
 - 保持依赖克制；新增直接依赖需要充分理由
 - 严禁提交真实凭证或含账号信息的真实输出；测试一律使用 fake/fixture
 - PR 保持单一逻辑变更，行为变化需同步更新两份 README
+- 文档分层：`AGENTS.md` 放代理操作规则，`docs/architecture.md` 放内部设计取舍，README 放用户说明；避免跨文件重复长段落
