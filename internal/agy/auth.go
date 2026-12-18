@@ -154,11 +154,13 @@ func (d *AuthDoc) UnifiedBytes() ([]byte, error) {
 	if d.Unified {
 		return append([]byte(nil), d.Raw...), nil
 	}
-	var obj map[string]interface{}
-	if err := json.Unmarshal(d.Raw, &obj); err != nil {
+	// Preserve every other field as raw JSON so unknown numeric values (for
+	// example large timestamps) are not rounded through float64.
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(d.Raw, &obj); err != nil || obj == nil {
 		return nil, fmt.Errorf("%s", i18n.T("agy.error.invalid_json"))
 	}
-	obj["unified"] = true
+	obj["unified"] = json.RawMessage("true")
 	data, err := json.Marshal(obj)
 	if err != nil {
 		return nil, err

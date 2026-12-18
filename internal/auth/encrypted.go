@@ -322,13 +322,13 @@ func getEncrypted(account string) (string, error) {
 		return "", err
 	}
 	if secrets == nil {
-		return "", fmt.Errorf("API key not found for account: %s", account)
+		return "", fmt.Errorf("%w for account: %s", ErrKeyNotFound, account)
 	}
 
 	if key, ok := secrets[account]; ok {
 		return key, nil
 	}
-	return "", fmt.Errorf("API key not found for account: %s", account)
+	return "", fmt.Errorf("%w for account: %s", ErrKeyNotFound, account)
 }
 
 func deleteEncrypted(account string) error {

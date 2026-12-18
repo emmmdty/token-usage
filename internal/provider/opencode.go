@@ -17,7 +17,7 @@ type OpenCodeProvider struct {
 func NewOpenCodeProvider(apiKey string) *OpenCodeProvider {
 	return &OpenCodeProvider{
 		apiKey:   apiKey,
-		endpoint: "https://opencode.ai/zen/go/v1",
+		endpoint: EndpointOpenCode,
 	}
 }
 

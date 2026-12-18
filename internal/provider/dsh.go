@@ -22,7 +22,7 @@ type DSHDeepSeekProvider struct {
 }
 
 func NewDSHDeepSeekProvider(token string) *DSHDeepSeekProvider {
-	return &DSHDeepSeekProvider{token: token, base: "https://platform.deepseek.com"}
+	return &DSHDeepSeekProvider{token: token, base: EndpointDeepSeekPlatform}
 }
 
 func (p *DSHDeepSeekProvider) Name() string { return "deepseek-dsh" }

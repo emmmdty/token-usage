@@ -106,7 +106,7 @@ func opencodeKeyQuery(apiKey, baseURL string) (*Usage, error) {
 func zaiGLMQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.z.ai"
+		base = EndpointZaiGlobal
 	}
 	endpoint := base + "/api/monitor/usage/quota/limit"
 
@@ -211,7 +211,7 @@ func rawFloat(raw json.RawMessage) (float64, bool) {
 func kimiQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.kimi.com"
+		base = EndpointKimi
 	}
 
 	type kimiWindow struct {
@@ -389,7 +389,7 @@ type miniMaxResp struct {
 func minimaxQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.minimax.io"
+		base = EndpointMiniMaxGlobal
 	}
 
 	var out miniMaxResp
@@ -599,7 +599,7 @@ func minimaxReset(end, remains *int64) time.Time {
 func deepseekQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.deepseek.com"
+		base = EndpointDeepSeek
 	}
 
 	type dsResp struct {
@@ -642,7 +642,7 @@ func deepseekQuery(apiKey, baseURL string) (*Usage, error) {
 func minimaxBalanceQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://www.minimaxi.com"
+		base = EndpointMiniMaxBalance
 	}
 
 	var out struct {
@@ -691,7 +691,7 @@ func minimaxBalanceQuery(apiKey, baseURL string) (*Usage, error) {
 func moonshotQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.moonshot.cn"
+		base = EndpointMoonshotChina
 	}
 
 	var out struct {
@@ -729,7 +729,7 @@ func moonshotQuery(apiKey, baseURL string) (*Usage, error) {
 func siliconflowQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.siliconflow.cn"
+		base = EndpointSiliconFlowChina
 	}
 
 	var out struct {
@@ -772,7 +772,7 @@ func siliconflowQuery(apiKey, baseURL string) (*Usage, error) {
 func openRouterQuery(apiKey, baseURL string) (*Usage, error) {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://openrouter.ai/api/v1"
+		base = EndpointOpenRouter
 	}
 
 	var credits struct {

@@ -230,8 +230,8 @@ func providerSortKey(cfg *config.Config, id string) string {
 	return id
 }
 
-// providerGroup is one section of providers, always ordered Token Plan then
-// pay-as-you-go then other.
+// providerGroup is one section of providers, always ordered Coding Plan,
+// Token Plan, pay-as-you-go, then other.
 type providerGroup struct {
 	Mode providerMode
 	IDs  []string

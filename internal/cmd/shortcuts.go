@@ -21,8 +21,8 @@ var addCmd = &cobra.Command{
 	Short:   "Add an account to an existing provider",
 	Long: `Add an account to a provider.
 
-Run without arguments to choose a provider. Token Plan subscriptions are
-listed first, then pay-as-you-go balances. Configured providers add another
+Run without arguments to choose a provider. Coding Plan and Token Plan
+subscriptions are listed first, then pay-as-you-go balances. Configured providers add another
 account directly; a new template creates the provider and its first account
 in one step.
 
@@ -62,7 +62,7 @@ var lsCmd = &cobra.Command{
 	Short:   "List accounts grouped by provider",
 	Long: `List accounts grouped by provider.
 
-Providers are grouped by billing model (Token Plan first, then
+Providers are grouped by billing model (Coding Plan, Token Plan, then
 pay-as-you-go) and sorted alphabetically. Each line shows provider/account,
 credential source, masked key id (manual accounts only), verification status,
 and the last verified time. The arrow (->) marks the provider's default
@@ -118,7 +118,7 @@ type addTarget struct {
 }
 
 // pickAddTarget lists configured providers plus built-in templates whose
-// suggested id is still free, grouped Token Plan first and then pay-as-you-go.
+// suggested id is still free, grouped Coding Plan, Token Plan, then pay-as-you-go.
 func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) {
 	type choice struct {
 		target   addTarget

@@ -153,7 +153,14 @@ func (p *AntigravityProvider) GetUsage() (*Usage, error) {
 			if err := p.profile.Prepare(); err != nil {
 				return nil, err
 			}
-			defer func() { _ = p.profile.SyncBack() }()
+			usage, err := p.runUsageCLI()
+			if err != nil {
+				return nil, err
+			}
+			if err := p.profile.SyncBack(); err != nil {
+				return nil, err
+			}
+			return usage, nil
 		}
 		return p.runUsageCLI()
 	})

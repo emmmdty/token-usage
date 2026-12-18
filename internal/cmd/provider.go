@@ -25,8 +25,8 @@ var providerCmd = &cobra.Command{
 	Short:   "Manage providers",
 	Long: `Manage provider definitions and account lists.
 
-All providers share one catalog, grouped by billing model: Token Plan
-subscriptions first, then pay-as-you-go balances. Native-login providers
+All providers share one catalog, grouped by billing model: Coding Plan,
+Token Plan subscriptions, then pay-as-you-go balances. Native-login providers
 (opencode, Claude Code, Codex, Antigravity CLI) read local credentials;
 API-key providers (Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot,
 OpenRouter, SiliconFlow) are created from catalog templates.
@@ -47,7 +47,7 @@ var providerListCmd = &cobra.Command{
 	Short:   "List configured providers",
 	Long: `List configured providers with account counts and status.
 
-Providers are grouped by billing model (Token Plan first, then
+Providers are grouped by billing model (Coding Plan, Token Plan, then
 pay-as-you-go) and sorted alphabetically inside each group. Each row shows
 the display name, enabled state, account count and default account; account
 details add credential source, masked key id and plan.`,
@@ -72,8 +72,8 @@ var providerAddCmd = &cobra.Command{
 	Short: "Add or enable a provider",
 	Long: `Add or enable a provider definition (no account).
 
-Without flags you pick from the catalog, grouped Token Plan first and then
-pay-as-you-go. Already-enabled native providers are hidden. The catalog
+Without flags you pick from the catalog, grouped Coding Plan, Token Plan,
+then pay-as-you-go. Already-enabled native providers are hidden. The catalog
 fills in the query implementation and base URL.
 
 To create a provider and add its first account in one step, use

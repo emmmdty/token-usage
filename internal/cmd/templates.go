@@ -63,18 +63,18 @@ func (t providerTemplate) SortKey() string {
 // Common token-plan and pay-as-you-go providers, domestic and international.
 // Token-plan templates intentionally come first; menus group by Mode.
 var customProviderTemplates = []providerTemplate{
-	{ID: "glm-global", Vendor: "Z.ai GLM", Mode: providerModeTokenPlan, Region: providerRegionGlobal, QueryType: "zai-glm", BaseURL: "https://api.z.ai", KeyHintKey: "provider.key_hint.zai_glm"},
-	{ID: "glm-cn", Vendor: "Z.ai GLM", Mode: providerModeTokenPlan, Region: providerRegionChina, QueryType: "zai-glm", BaseURL: "https://open.bigmodel.cn", KeyHintKey: "provider.key_hint.zai_glm"},
-	{ID: "kimi", Vendor: "Kimi", Mode: providerModeTokenPlan, QueryType: "kimi", BaseURL: "https://api.kimi.com", KeyHintKey: "provider.key_hint.kimi_token_plan"},
-	{ID: "minimax-global", Vendor: "MiniMax", Mode: providerModeTokenPlan, Region: providerRegionGlobal, QueryType: "minimax", BaseURL: "https://api.minimax.io", KeyHintKey: "provider.key_hint.minimax_token_plan"},
-	{ID: "minimax-cn", Vendor: "MiniMax", Mode: providerModeTokenPlan, Region: providerRegionChina, QueryType: "minimax", BaseURL: "https://api.minimaxi.com", KeyHintKey: "provider.key_hint.minimax_token_plan"},
-	{ID: "minimax-api", Vendor: "MiniMax", Mode: providerModePayG, Region: providerRegionChina, QueryType: "minimax-balance", BaseURL: "https://www.minimaxi.com", KeyHintKey: "provider.key_hint.minimax_payg"},
-	{ID: "deepseek", Vendor: "DeepSeek", Mode: providerModePayG, QueryType: "deepseek", BaseURL: "https://api.deepseek.com", KeyHintKey: "provider.key_hint.deepseek"},
-	{ID: "moonshot-cn", Vendor: "Moonshot", Mode: providerModePayG, Region: providerRegionChina, QueryType: "moonshot", BaseURL: "https://api.moonshot.cn", KeyHintKey: "provider.key_hint.moonshot"},
-	{ID: "moonshot-global", Vendor: "Moonshot", Mode: providerModePayG, Region: providerRegionGlobal, QueryType: "moonshot", BaseURL: "https://api.moonshot.ai", KeyHintKey: "provider.key_hint.moonshot"},
-	{ID: "openrouter", Vendor: "OpenRouter", Mode: providerModePayG, QueryType: "openrouter", BaseURL: "https://openrouter.ai/api/v1", KeyHintKey: "provider.key_hint.openrouter"},
-	{ID: "siliconflow-cn", Vendor: "SiliconFlow", Mode: providerModePayG, Region: providerRegionChina, QueryType: "siliconflow", BaseURL: "https://api.siliconflow.cn", KeyHintKey: "provider.key_hint.siliconflow"},
-	{ID: "siliconflow-global", Vendor: "SiliconFlow", Mode: providerModePayG, Region: providerRegionGlobal, QueryType: "siliconflow", BaseURL: "https://api.siliconflow.com", KeyHintKey: "provider.key_hint.siliconflow"},
+	{ID: "glm-global", Vendor: "Z.ai GLM", Mode: providerModeTokenPlan, Region: providerRegionGlobal, QueryType: "zai-glm", BaseURL: provider.EndpointZaiGlobal, KeyHintKey: "provider.key_hint.zai_glm"},
+	{ID: "glm-cn", Vendor: "Z.ai GLM", Mode: providerModeTokenPlan, Region: providerRegionChina, QueryType: "zai-glm", BaseURL: provider.EndpointZaiChina, KeyHintKey: "provider.key_hint.zai_glm"},
+	{ID: "kimi", Vendor: "Kimi", Mode: providerModeTokenPlan, QueryType: "kimi", BaseURL: provider.EndpointKimi, KeyHintKey: "provider.key_hint.kimi_token_plan"},
+	{ID: "minimax-global", Vendor: "MiniMax", Mode: providerModeTokenPlan, Region: providerRegionGlobal, QueryType: "minimax", BaseURL: provider.EndpointMiniMaxGlobal, KeyHintKey: "provider.key_hint.minimax_token_plan"},
+	{ID: "minimax-cn", Vendor: "MiniMax", Mode: providerModeTokenPlan, Region: providerRegionChina, QueryType: "minimax", BaseURL: provider.EndpointMiniMaxChina, KeyHintKey: "provider.key_hint.minimax_token_plan"},
+	{ID: "minimax-api", Vendor: "MiniMax", Mode: providerModePayG, Region: providerRegionChina, QueryType: "minimax-balance", BaseURL: provider.EndpointMiniMaxBalance, KeyHintKey: "provider.key_hint.minimax_payg"},
+	{ID: "deepseek", Vendor: "DeepSeek", Mode: providerModePayG, QueryType: "deepseek", BaseURL: provider.EndpointDeepSeek, KeyHintKey: "provider.key_hint.deepseek"},
+	{ID: "moonshot-cn", Vendor: "Moonshot", Mode: providerModePayG, Region: providerRegionChina, QueryType: "moonshot", BaseURL: provider.EndpointMoonshotChina, KeyHintKey: "provider.key_hint.moonshot"},
+	{ID: "moonshot-global", Vendor: "Moonshot", Mode: providerModePayG, Region: providerRegionGlobal, QueryType: "moonshot", BaseURL: provider.EndpointMoonshotGlobal, KeyHintKey: "provider.key_hint.moonshot"},
+	{ID: "openrouter", Vendor: "OpenRouter", Mode: providerModePayG, QueryType: "openrouter", BaseURL: provider.EndpointOpenRouter, KeyHintKey: "provider.key_hint.openrouter"},
+	{ID: "siliconflow-cn", Vendor: "SiliconFlow", Mode: providerModePayG, Region: providerRegionChina, QueryType: "siliconflow", BaseURL: provider.EndpointSiliconFlowChina, KeyHintKey: "provider.key_hint.siliconflow"},
+	{ID: "siliconflow-global", Vendor: "SiliconFlow", Mode: providerModePayG, Region: providerRegionGlobal, QueryType: "siliconflow", BaseURL: provider.EndpointSiliconFlowGlobal, KeyHintKey: "provider.key_hint.siliconflow"},
 }
 
 // legacyTemplateDisplayNames maps the names written by older releases to the
@@ -284,7 +284,7 @@ func findEquivalentProvider(cfg *config.Config, t providerTemplate) (string, boo
 }
 
 // availableTemplatesForAdd returns templates that are not configured yet,
-// sorted by mode (Token Plan first), then by vendor name.
+// sorted by mode (Coding Plan, Token Plan, pay-as-you-go, other), then by vendor name.
 func availableTemplatesForAdd(cfg *config.Config) []providerTemplate {
 	var out []providerTemplate
 	for _, t := range customProviderTemplates {

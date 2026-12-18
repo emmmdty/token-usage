@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/provider"
 )
 
 type kimiToken struct {
@@ -40,7 +41,7 @@ func scanKimiCode(homes []string) ([]Candidate, []string) {
 				out = append(out, Candidate{
 					Tool:        "kimi-code",
 					ToolLabel:   "Kimi Code",
-					Target:      customTarget("kimi", "kimi", "https://api.kimi.com", "token-plan", ""),
+					Target:      customTarget("kimi", "kimi", provider.EndpointKimi, "token-plan", ""),
 					SourcePath:  path,
 					LocalRef:    "kimi:" + name,
 					LocalHome:   home,

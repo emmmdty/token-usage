@@ -239,8 +239,29 @@ func writeFileIfChanged(path string, data []byte, mode os.FileMode) error {
 	return fsutil.WriteFileAtomic(path, data, mode)
 }
 
+func validateRegularOrMissing(path string) (exists bool, err error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return true, ErrSymlink
+	}
+	if !info.Mode().IsRegular() {
+		return true, fmt.Errorf("%s", i18n.T("agy.error.not_regular_file", path))
+	}
+	return true, nil
+}
+
 func writeMarker(path string) error {
-	if _, err := os.Stat(path); err == nil {
+	exists, err := validateRegularOrMissing(path)
+	if err != nil {
+		return err
+	}
+	if exists {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -898,7 +919,22 @@ func restoreActiveFiles(snaps []activeFileSnapshot) error {
 	return firstErr
 }
 
+func validateActiveTokenPaths(paths []string) error {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if _, err := validateRegularOrMissing(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func writeActiveToken(paths []string, unified []byte) error {
+	if err := validateActiveTokenPaths(paths); err != nil {
+		return err
+	}
 	for _, p := range paths {
 		if p == "" {
 			continue
@@ -992,6 +1028,16 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		if activeExists && !activeDoc.HasRefreshToken() {
 			return errors.New(i18n.T("agy.error.active_missing_refresh"))
 		}
+		// Validate write targets before stopping the shared server or saving
+		// snapshots; writeActiveToken validates again right before writing.
+		if err := validateActiveTokenPaths([]string{m.ActivePath, m.LegacyPath}); err != nil {
+			return err
+		}
+		if m.SessionPath != "" {
+			if _, err := validateRegularOrMissing(m.SessionPath); err != nil {
+				return err
+			}
+		}
 
 		state, turns, statusErr := m.ServerStatus(ctx)
 		if statusErr != nil {
@@ -1057,6 +1103,16 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			return err
 		}
 		activePaths := []string{m.ActivePath, m.LegacyPath}
+		if err := validateActiveTokenPaths(activePaths); err != nil {
+			restartServer()
+			return err
+		}
+		if m.SessionPath != "" {
+			if _, err := validateRegularOrMissing(m.SessionPath); err != nil {
+				restartServer()
+				return err
+			}
+		}
 		backup := snapshotActiveFiles(append(activePaths, m.SessionPath)...)
 		if err := writeActiveToken(activePaths, unifiedBytes); err != nil {
 			_ = restoreActiveFiles(backup)

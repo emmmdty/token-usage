@@ -32,7 +32,7 @@ const codexClientUA = "codex-cli/0.177.4"
 func NewCodexProvider(authPath string) *CodexProvider {
 	return &CodexProvider{
 		authPath: authPath,
-		endpoint: "https://chatgpt.com",
+		endpoint: EndpointCodex,
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/provider"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -67,7 +68,7 @@ func scanDSH(homes []string) ([]Candidate, []string) {
 				out = append(out, Candidate{
 					Tool:       "dsh",
 					ToolLabel:  "DSH",
-					Target:     customTarget("deepseek-dsh", "deepseek-dsh", "https://platform.deepseek.com", "payg", "china"),
+					Target:     customTarget("deepseek-dsh", "deepseek-dsh", provider.EndpointDeepSeekPlatform, "payg", "china"),
 					SourcePath: path,
 					LocalRef:   "record:" + key,
 					LocalHome:  home,
@@ -109,28 +110,28 @@ func mapDSHRef(name string) (Target, bool, string) {
 	case upper == "OPENCODE_GO_API_KEY":
 		return Target{Preset: true, ProviderID: "opencode"}, true, ""
 	case strings.Contains(upper, "DEEPSEEK") && strings.HasSuffix(upper, "_API_KEY"):
-		return customTarget("deepseek", "deepseek", "https://api.deepseek.com", "payg", ""), true, ""
+		return customTarget("deepseek", "deepseek", provider.EndpointDeepSeek, "payg", ""), true, ""
 	case strings.Contains(upper, "MINIMAX"):
 		if strings.Contains(upper, "CN") || strings.Contains(upper, "CHINA") {
-			return customTarget("minimax-cn", "minimax", "https://api.minimaxi.com", "token-plan", "china"), true, ""
+			return customTarget("minimax-cn", "minimax", provider.EndpointMiniMaxChina, "token-plan", "china"), true, ""
 		}
-		return customTarget("minimax-global", "minimax", "https://api.minimax.io", "token-plan", "global"), true, ""
+		return customTarget("minimax-global", "minimax", provider.EndpointMiniMaxGlobal, "token-plan", "global"), true, ""
 	case strings.Contains(upper, "KIMI") && (strings.Contains(upper, "CODING") || strings.Contains(upper, "CODE")):
-		return customTarget("kimi", "kimi", "https://api.kimi.com", "token-plan", ""), true, ""
+		return customTarget("kimi", "kimi", provider.EndpointKimi, "token-plan", ""), true, ""
 	case strings.Contains(upper, "MOONSHOT"):
 		if strings.Contains(upper, "GLOBAL") || strings.Contains(upper, "AI") {
-			return customTarget("moonshot-global", "moonshot", "https://api.moonshot.ai", "payg", "global"), true, ""
+			return customTarget("moonshot-global", "moonshot", provider.EndpointMoonshotGlobal, "payg", "global"), true, ""
 		}
-		return customTarget("moonshot-cn", "moonshot", "https://api.moonshot.cn", "payg", "china"), true, ""
+		return customTarget("moonshot-cn", "moonshot", provider.EndpointMoonshotChina, "payg", "china"), true, ""
 	case strings.Contains(upper, "ZAI") || strings.Contains(upper, "ZHIPU") || strings.Contains(upper, "BIGMODEL"):
 		if strings.Contains(upper, "GLOBAL") {
-			return customTarget("glm-global", "zai-glm", "https://api.z.ai", "token-plan", "global"), true, ""
+			return customTarget("glm-global", "zai-glm", provider.EndpointZaiGlobal, "token-plan", "global"), true, ""
 		}
-		return customTarget("glm-cn", "zai-glm", "https://open.bigmodel.cn", "token-plan", "china"), true, ""
+		return customTarget("glm-cn", "zai-glm", provider.EndpointZaiChina, "token-plan", "china"), true, ""
 	case strings.Contains(upper, "OPENROUTER"):
-		return customTarget("openrouter", "openrouter", "https://openrouter.ai/api/v1", "payg", ""), true, ""
+		return customTarget("openrouter", "openrouter", provider.EndpointOpenRouter, "payg", ""), true, ""
 	case strings.Contains(upper, "SILICONFLOW"):
-		return customTarget("siliconflow-cn", "siliconflow", "https://api.siliconflow.cn", "payg", "china"), true, ""
+		return customTarget("siliconflow-cn", "siliconflow", provider.EndpointSiliconFlowChina, "payg", "china"), true, ""
 	case strings.Contains(upper, "ANTHROPIC"):
 		return Target{}, false, "Anthropic API keys cannot query Claude subscription quota; use the Claude Code local login"
 	case strings.Contains(upper, "OPENAI"):

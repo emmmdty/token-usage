@@ -12,7 +12,7 @@ type KimiOAuthProvider struct {
 func NewKimiOAuthProvider(token, baseURL string) *KimiOAuthProvider {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.kimi.com"
+		base = EndpointKimi
 	}
 	return &KimiOAuthProvider{token: token, baseURL: base}
 }

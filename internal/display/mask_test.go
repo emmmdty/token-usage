@@ -32,4 +32,9 @@ func TestSanitizeControl(t *testing.T) {
 	if got := SanitizeControl("ok\x1b[31mred\x1b[0m\x7f\t"); got != "ok[31mred[0m" {
 		t.Fatalf("SanitizeControl = %q", got)
 	}
+	// C1 controls (0x9b starts a CSI sequence) and bidi overrides must also
+	// be removed, not just C0/DEL.
+	if got := SanitizeControl("a\u009b31mb\u202ec\u2066d"); got != "a31mbcd" {
+		t.Fatalf("SanitizeControl C1/bidi = %q", got)
+	}
 }

@@ -19,7 +19,8 @@ func IsSensitiveKey(key string) bool {
 	if strings.HasPrefix(upper, "OPENAI_") ||
 		strings.HasPrefix(upper, "CODEX_") ||
 		strings.HasPrefix(upper, "TOKEN_USAGE_") ||
-		upper == "GITHUB_TOKEN" || upper == "GH_TOKEN" {
+		upper == "GITHUB_TOKEN" || upper == "GH_TOKEN" ||
+		upper == "AWS_ACCESS_KEY_ID" || upper == "AWS_ACCESS_KEY" {
 		return true
 	}
 	for _, suffix := range []string{

@@ -25,7 +25,7 @@ type MiniMaxOAuthProvider struct {
 func NewMiniMaxOAuthProvider(token, baseURL string) *MiniMaxOAuthProvider {
 	base := strings.TrimSuffix(baseURL, "/")
 	if base == "" {
-		base = "https://api.minimaxi.com"
+		base = EndpointMiniMaxChina
 	}
 	return &MiniMaxOAuthProvider{token: token, baseURL: base}
 }

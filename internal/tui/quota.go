@@ -253,8 +253,8 @@ type resultGroup struct {
 	items []AccountResult
 }
 
-// groupResultsByMode splits rows into Token Plan / pay-as-you-go / other
-// sections. When callers do not supply mode metadata (unit tests, old JSON),
+// groupResultsByMode splits rows into Coding Plan / Token Plan / pay-as-you-go
+// / other sections. When callers do not supply mode metadata (unit tests, old JSON),
 // the original flat table is kept.
 func groupResultsByMode(results []AccountResult) ([]resultGroup, bool) {
 	hasMode := false

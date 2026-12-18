@@ -37,7 +37,7 @@ func countProviders(cfg *config.Config) int {
 // stub the network.
 var doctorNetworkProbe = func() error {
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("https://opencode.ai/zen/go/v1/usage")
+	resp, err := client.Get(provider.EndpointOpenCode + "/usage")
 	if err != nil {
 		return err
 	}

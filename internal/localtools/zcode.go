@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/provider"
 )
 
 type zcodeProviderKey struct {
@@ -150,12 +151,12 @@ func mapZCodeProvider(p zcodeProviderKey) (Target, bool) {
 	joined := strings.ToLower(p.ID + " " + p.Name + " " + p.BaseURL)
 	switch {
 	case strings.Contains(joined, "api.z.ai"):
-		return customTarget("glm-global", "zai-glm", "https://api.z.ai", "token-plan", "global"), true
+		return customTarget("glm-global", "zai-glm", provider.EndpointZaiGlobal, "token-plan", "global"), true
 	case strings.Contains(joined, "bigmodel.cn") || strings.Contains(joined, "open.bigmodel.cn"):
-		return customTarget("glm-cn", "zai-glm", "https://open.bigmodel.cn", "token-plan", "china"), true
+		return customTarget("glm-cn", "zai-glm", provider.EndpointZaiChina, "token-plan", "china"), true
 
 	case strings.Contains(joined, "bigmodel"), strings.Contains(joined, "zhipu"), strings.Contains(joined, "zai"), strings.Contains(joined, "glm"):
-		return customTarget("glm-cn", "zai-glm", "https://open.bigmodel.cn", "token-plan", "china"), true
+		return customTarget("glm-cn", "zai-glm", provider.EndpointZaiChina, "token-plan", "china"), true
 	}
 	if p.BaseURL != "" {
 		return customTarget("zcode-"+sanitizeID(p.ID), "openai-compatible", strings.TrimSuffix(p.BaseURL, "/"), "payg", ""), true

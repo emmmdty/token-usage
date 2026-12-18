@@ -108,14 +108,7 @@ func GetAPIKey(service, account string) (string, error) {
 		}
 		return string(item.Data), nil
 	}
-	key, err := getEncrypted(account)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return "", fmt.Errorf("%w for account: %s", ErrKeyNotFound, account)
-		}
-		return "", err
-	}
-	return key, nil
+	return getEncrypted(account)
 }
 
 func DeleteAPIKey(service, account string) error {
@@ -161,11 +154,12 @@ func ListAccountKeys() []string {
 }
 
 // ExtractKeyID returns the last 6 characters (rune-safe) of the key for
-// display and matching; keys of 6 or fewer characters are returned as-is.
+// display and matching. Keys of 6 or fewer characters return "" so a short
+// key can never be persisted in full in config.yaml.
 func ExtractKeyID(apiKey string) string {
 	runes := []rune(apiKey)
-	if len(runes) > 6 {
-		return string(runes[len(runes)-6:])
+	if len(runes) <= 6 {
+		return ""
 	}
-	return apiKey
+	return string(runes[len(runes)-6:])
 }

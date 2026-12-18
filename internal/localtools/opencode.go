@@ -14,6 +14,7 @@ import (
 
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/envutil"
+	"github.com/emmmdty/token-usage/internal/provider"
 )
 
 type openCodeCredential struct {
@@ -346,21 +347,21 @@ func mapOpenCode(id, label, secret, kind, baseURL string) (Target, bool, string)
 	case key == "openai" && isOAuth:
 		return Target{}, false, "OpenAI OAuth is not supported by the Codex quota reader; keep using the Codex CLI login"
 	case strings.Contains(joined, "deepseek"):
-		return customTarget("deepseek", "deepseek", "https://api.deepseek.com", "payg", ""), true, ""
+		return customTarget("deepseek", "deepseek", provider.EndpointDeepSeek, "payg", ""), true, ""
 	case strings.Contains(joined, "kimi") || strings.Contains(joined, "moonshot"):
 		if strings.Contains(joined, "coding") || strings.Contains(joined, "for-coding") || strings.Contains(joined, "kimi-code") {
-			return customTarget("kimi", "kimi", "https://api.kimi.com", "token-plan", ""), true, ""
+			return customTarget("kimi", "kimi", provider.EndpointKimi, "token-plan", ""), true, ""
 		}
 		if strings.Contains(joined, "global") || strings.Contains(joined, "moonshotai") && !strings.Contains(joined, "cn") {
-			return customTarget("moonshot-global", "moonshot", "https://api.moonshot.ai", "payg", "global"), true, ""
+			return customTarget("moonshot-global", "moonshot", provider.EndpointMoonshotGlobal, "payg", "global"), true, ""
 		}
-		return customTarget("moonshot-cn", "moonshot", "https://api.moonshot.cn", "payg", "china"), true, ""
+		return customTarget("moonshot-cn", "moonshot", provider.EndpointMoonshotChina, "payg", "china"), true, ""
 	case strings.Contains(joined, "minimax"):
 		cn := strings.Contains(joined, "cn") || strings.Contains(joined, "minimaxi") || strings.Contains(joined, "china")
-		base := "https://api.minimax.io"
+		base := provider.EndpointMiniMaxGlobal
 		region := "global"
 		if cn {
-			base = "https://api.minimaxi.com"
+			base = provider.EndpointMiniMaxChina
 			region = "china"
 		}
 		if strings.Contains(joined, "coding") || strings.Contains(joined, "token plan") || strings.HasPrefix(secret, "sk-cp-") {
@@ -371,16 +372,16 @@ func mapOpenCode(id, label, secret, kind, baseURL string) (Target, bool, string)
 			return customTarget(id, "minimax", base, "token-plan", region), true, ""
 		}
 		id := "minimax-api"
-		return customTarget(id, "minimax-balance", "https://www.minimaxi.com", "payg", "china"), true, ""
+		return customTarget(id, "minimax-balance", provider.EndpointMiniMaxBalance, "payg", "china"), true, ""
 	case strings.Contains(joined, "zai") || strings.Contains(joined, "zhipu") || strings.Contains(joined, "bigmodel") || strings.Contains(joined, "glm"):
 		if strings.Contains(joined, "global") || strings.Contains(joined, "z.ai") {
-			return customTarget("glm-global", "zai-glm", "https://api.z.ai", "token-plan", "global"), true, ""
+			return customTarget("glm-global", "zai-glm", provider.EndpointZaiGlobal, "token-plan", "global"), true, ""
 		}
-		return customTarget("glm-cn", "zai-glm", "https://open.bigmodel.cn", "token-plan", "china"), true, ""
+		return customTarget("glm-cn", "zai-glm", provider.EndpointZaiChina, "token-plan", "china"), true, ""
 	case strings.Contains(joined, "openrouter"):
-		return customTarget("openrouter", "openrouter", "https://openrouter.ai/api/v1", "payg", ""), true, ""
+		return customTarget("openrouter", "openrouter", provider.EndpointOpenRouter, "payg", ""), true, ""
 	case strings.Contains(joined, "siliconflow"):
-		return customTarget("siliconflow-cn", "siliconflow", "https://api.siliconflow.cn", "payg", "china"), true, ""
+		return customTarget("siliconflow-cn", "siliconflow", provider.EndpointSiliconFlowChina, "payg", "china"), true, ""
 	}
 	// Unknown OpenCode integrations stay usable when they point at an
 	// explicit compatible endpoint; without a base URL there is no generic

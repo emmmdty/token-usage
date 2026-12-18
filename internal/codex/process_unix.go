@@ -60,6 +60,9 @@ func listProcManagedDaemonProcesses() ([]RunningProcess, error) {
 		if len(args) == 0 {
 			continue
 		}
+		if !procOwnedByCurrentUser(filepath.Join("/proc", entry.Name())) {
+			continue
+		}
 		exe, _ := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
 		if !isManagedDaemonProcess(exe, args) {
 			continue
@@ -83,7 +86,7 @@ func listPgrepManagedDaemons() ([]RunningProcess, error) {
 	self := os.Getpid()
 	for _, line := range strings.Fields(string(data)) {
 		pid, err := strconv.Atoi(line)
-		if err != nil || pid == self {
+		if err != nil || pid == self || !processOwnedByCurrentUser(pid) {
 			continue
 		}
 		command := processArgs(pid)
@@ -132,6 +135,9 @@ func listProcCodexProcesses() ([]RunningProcess, error) {
 		if len(args) == 0 {
 			continue
 		}
+		if !procOwnedByCurrentUser(filepath.Join("/proc", entry.Name())) {
+			continue
+		}
 		exe, _ := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
 		if !isCodexProcess(exe, args) {
 			continue
@@ -160,7 +166,7 @@ func listPgrepCodexProcesses() ([]RunningProcess, error) {
 		}
 		for _, line := range strings.Fields(string(data)) {
 			pid, err := strconv.Atoi(line)
-			if err != nil || pid == os.Getpid() || seen[pid] {
+			if err != nil || pid == os.Getpid() || seen[pid] || !processOwnedByCurrentUser(pid) {
 				continue
 			}
 			exe := processComm(pid)
@@ -180,6 +186,43 @@ func listPgrepCodexProcesses() ([]RunningProcess, error) {
 		}
 	}
 	return out, nil
+}
+
+// procOwnedByCurrentUser reports whether /proc/<pid> belongs to the current
+// UID. Another user's Codex process cannot touch this user's auth files, so it
+// must not block switching. Unreadable status (process exited) yields false.
+func procOwnedByCurrentUser(procDir string) bool {
+	status, err := os.ReadFile(filepath.Join(procDir, "status"))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if !strings.HasPrefix(line, "Uid:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return false
+		}
+		uid, err := strconv.Atoi(fields[1])
+		return err == nil && uid == os.Getuid()
+	}
+	return false
+}
+
+// processOwnedByCurrentUser is the portable fallback for macOS and systems
+// without readable /proc. If ownership cannot be determined, keep the process
+// (conservative, so a switch is never allowed by an unreadable ps output).
+func processOwnedByCurrentUser(pid int) bool {
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "uid=").Output()
+	if err != nil {
+		return true
+	}
+	uid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return true
+	}
+	return uid == os.Getuid()
 }
 
 func processArgs(pid int) string {

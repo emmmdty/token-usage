@@ -16,7 +16,7 @@ import (
 )
 
 // Volcengine coding/agent plan endpoints (base of the ark API).
-const volcengineAPIBase = "https://ark.cn-beijing.volces.com"
+const volcengineAPIBase = EndpointArk
 
 // VolcengineProvider queries Volcano Engine subscription quota.
 //

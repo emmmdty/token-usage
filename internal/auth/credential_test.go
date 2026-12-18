@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -46,6 +47,8 @@ func TestKeyringOperations(t *testing.T) {
 	_, err = GetAPIKey(serviceName, accountName)
 	if err == nil {
 		t.Error("expected error after deletion")
+	} else if !errors.Is(err, ErrKeyNotFound) {
+		t.Errorf("expected ErrKeyNotFound after deletion, got %v", err)
 	}
 }
 
@@ -73,7 +76,8 @@ func TestExtractKeyID(t *testing.T) {
 	}{
 		{"sk-ant-1234567890abcdef", "abcdef"},
 		{"sk-test-abcdef123456", "123456"},
-		{"short", "short"},
+		{"short", ""},
+		{"123456", ""},
 		// Multi-byte keys must be cut on rune boundaries, not raw bytes.
 		{"密钥ab密钥cd", "ab密钥cd"},
 	}

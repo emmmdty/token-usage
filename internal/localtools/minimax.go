@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/provider"
 )
 
 type mcodeAuthRecord struct {
@@ -57,9 +58,9 @@ func scanMiniMax(homes []string) ([]Candidate, []string) {
 						diag = append(diag, fmt.Sprintf("MiniMax Code (%s): token expired; run `mcode login`", region))
 						continue
 					}
-					target := customTarget("minimax-global", "minimax", "https://api.minimax.io", "token-plan", "global")
+					target := customTarget("minimax-global", "minimax", provider.EndpointMiniMaxGlobal, "token-plan", "global")
 					if region == "cn" || region == "china" {
-						target = customTarget("minimax-cn", "minimax", "https://api.minimaxi.com", "token-plan", "china")
+						target = customTarget("minimax-cn", "minimax", provider.EndpointMiniMaxChina, "token-plan", "china")
 					}
 					out = append(out, Candidate{
 						Tool:        "mcode",

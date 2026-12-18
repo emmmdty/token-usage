@@ -76,6 +76,25 @@ func TestParseAuthAndUnifiedBytes(t *testing.T) {
 	}
 }
 
+func TestUnifiedBytesPreservesUnknownFields(t *testing.T) {
+	raw := []byte(`{"auth_method":"consumer","id_token_email":"a@example.com","extra":{"big":9007199254740993},"token":{"access_token":"a","refresh_token":"r"}}`)
+	doc, err := ParseAuth(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := doc.UnifiedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"big":9007199254740993`) {
+		t.Fatalf("large numeric field was altered: %s", data)
+	}
+	parsed, err := ParseAuth(data)
+	if err != nil || !parsed.Unified {
+		t.Fatalf("unified bytes did not parse: %s err=%v", data, err)
+	}
+}
+
 func TestStoreSaveListUpdateRemove(t *testing.T) {
 	store := NewStore(t.TempDir())
 	rawA := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
@@ -244,6 +263,38 @@ func TestManagerSwitchSavesActiveAndRestartsServer(t *testing.T) {
 		t.Fatal("expected refusal with running agy process")
 	}
 	m.Processes = func() ([]RunningProcess, error) { return nil, nil }
+}
+
+func TestSwitchRejectsSymlinkedActiveToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file-based agy switching is WSL/Linux only")
+	}
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	rawA := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
+	rawB := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	realActive := filepath.Join(root, "real-active.json")
+	if err := os.WriteFile(realActive, rawA, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realActive, m.ActivePath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := m.Store.SaveAccount(rawB, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Switch(context.Background(), "bob"); err == nil || !strings.Contains(err.Error(), "symbolic") {
+		t.Fatalf("switch symlink err = %v", err)
+	}
+	if got, _ := os.ReadFile(realActive); string(got) != string(rawA) {
+		t.Fatalf("symlink target changed after rejected switch: %s", got)
+	}
+	if info, err := os.Lstat(m.ActivePath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("active symlink was replaced: info=%v err=%v", info, err)
+	}
 }
 
 func TestProfilePrepareAndSyncBack(t *testing.T) {

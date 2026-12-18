@@ -37,7 +37,7 @@ type claudeCache struct {
 func NewClaudeProvider(credsPath string) *ClaudeProvider {
 	return &ClaudeProvider{
 		credsPath: credsPath,
-		endpoint:  "https://api.anthropic.com",
+		endpoint:  EndpointClaude,
 	}
 }
 
@@ -54,7 +54,7 @@ func NewClaudeProviderWithEndpoint(credsPath, endpoint string) *ClaudeProvider {
 func NewClaudeProviderWithToken(accessToken, endpoint string) *ClaudeProvider {
 	return &ClaudeProvider{
 		accessToken: accessToken,
-		endpoint:    defaultIfEmpty(endpoint, "https://api.anthropic.com"),
+		endpoint:    defaultIfEmpty(endpoint, EndpointClaude),
 	}
 }
 

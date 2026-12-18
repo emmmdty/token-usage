@@ -273,6 +273,24 @@ func TestCLICodexSessionCommands(t *testing.T) {
 		t.Fatalf("read-only commands created config.yaml: %v", err)
 	}
 
+	// The write path intentionally refuses while any Codex process owned by
+	// this user is alive. On developer machines that run Codex alongside the
+	// tests, skip the write portion instead of treating the safety refusal as
+	// a product failure; CI has no host Codex process and exercises it fully.
+	out, _, code = cliRun(t, binary, home, "codex", "status", "--json")
+	if code != 0 {
+		t.Fatalf("codex status exited %d: %s", code, out)
+	}
+	var hostStatus struct {
+		Processes []json.RawMessage `json:"processes"`
+	}
+	if err := json.Unmarshal([]byte(out), &hostStatus); err != nil {
+		t.Fatalf("codex status invalid JSON: %v\n%s", err, out)
+	}
+	if len(hostStatus.Processes) > 0 {
+		t.Skipf("host has %d running Codex process(es); write-path integration needs a quiet host", len(hostStatus.Processes))
+	}
+
 	// Create one scoped rollout under the isolated HOME.
 	sessDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "16")
 	if err := os.MkdirAll(sessDir, 0700); err != nil {

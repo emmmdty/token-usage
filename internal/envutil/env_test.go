@@ -10,6 +10,7 @@ func TestSanitizedEnvFiltersSecretsAndKeepsOverrides(t *testing.T) {
 	t.Setenv("TOKEN_USAGE_MASTER_PASSWORD", "pw")
 	t.Setenv("GITHUB_TOKEN", "gh-token")
 	t.Setenv("CUSTOM_PASSWORD", "custom-pw")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAFIXTURE")
 	t.Setenv("HTTPS_PROXY", "http://proxy.local")
 	t.Setenv("CODEX_SQLITE_HOME", "/tmp/codex-sqlite")
 	t.Setenv("CODEX_HOME", "/old/codex")
@@ -17,7 +18,7 @@ func TestSanitizedEnvFiltersSecretsAndKeepsOverrides(t *testing.T) {
 
 	env := SanitizedEnv(map[string]string{"HOME": "/new/home", "CODEX_HOME": "/new/codex"})
 	joined := strings.Join(env, "\n")
-	for _, leaked := range []string{"sk-secret", "pw", "gh-token", "custom-pw", "/old/home", "/old/codex"} {
+	for _, leaked := range []string{"sk-secret", "pw", "gh-token", "custom-pw", "AKIAFIXTURE", "/old/home", "/old/codex"} {
 		if strings.Contains(joined, leaked) {
 			t.Errorf("sanitized env leaked %q:\n%s", leaked, joined)
 		}

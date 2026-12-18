@@ -44,9 +44,10 @@ var rootCmd = &cobra.Command{
 	Short:   "Multi-provider AI coding tool usage monitor",
 	Long: `Token Usage — monitor quota usage across AI coding providers.
 
-Providers are grouped by billing model: Token Plan subscriptions first,
-then pay-as-you-go balances. Vendor names stay complete (Kimi, MiniMax,
-Moonshot, DeepSeek, ...), and each section is sorted alphabetically.`,
+Providers are grouped by billing model: Coding Plan, Token Plan
+subscriptions, then pay-as-you-go balances. Vendor names stay complete
+(Kimi, MiniMax, Moonshot, DeepSeek, ...), and each section is sorted
+alphabetically.`,
 	Version: version.Version,
 	Args:    cobra.MaximumNArgs(1),
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -493,5 +494,5 @@ var getConfigPath = func() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return homeDir + "/.config/token-usage/config.yaml", nil
+	return filepath.Join(homeDir, ".config", "token-usage", "config.yaml"), nil
 }
