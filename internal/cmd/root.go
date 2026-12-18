@@ -30,12 +30,13 @@ import (
 )
 
 var (
-	jsonOutput   bool
-	account      string
-	outputFile   string
-	noColor      bool
-	langFlag     string
-	refreshCache bool
+	jsonOutput      bool
+	account         string
+	outputFile      string
+	noColor         bool
+	langFlag        string
+	refreshCache    bool
+	updateCheckOnly bool
 )
 
 var rootCmd = &cobra.Command{
@@ -169,6 +170,9 @@ GITHUB_TOKEN, or wait for the limit to reset.`,
 		}
 
 		fmt.Printf("%s", i18n.T("output.update.available", latestVersion, currentVersion)+"\n")
+		if updateCheckOnly {
+			return nil
+		}
 
 		binaryURL, err := getBinaryURL(release)
 		if err != nil {
@@ -481,6 +485,8 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&noColor, "no-color", false, "disable color output")
 	rootCmd.PersistentFlags().BoolVar(&refreshCache, "refresh", false, "bypass short-lived quota caches")
 	rootCmd.PersistentFlags().StringVar(&langFlag, "lang", "", "set display language (en|zh) for this run")
+	rootCmd.ValidArgsFunction = completeUnifiedAccountArgs(false)
+	updateCmd.Flags().BoolVar(&updateCheckOnly, "check", false, i18n.T("flag.check"))
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(updateCmd)
 }

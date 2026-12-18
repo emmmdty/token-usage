@@ -318,57 +318,98 @@ func promptMultiSelect(reader *bufio.Reader, title string, options []string, sel
 			selected[i] = true
 		}
 	}
+	filter := ""
 	for {
+		visible := make([]int, 0, len(options))
+		for i, option := range options {
+			if filter != "" && !strings.Contains(strings.ToLower(option), filter) {
+				continue
+			}
+			visible = append(visible, i)
+		}
+
 		fmt.Println()
 		fmt.Println("  " + title)
 		fmt.Println()
-		for i, option := range options {
+		for pos, i := range visible {
 			mark := "[ ]"
 			if selected[i] {
 				mark = "[x]"
 			}
-			fmt.Printf("  %s %d) %s\n", mark, i+1, option)
+			fmt.Printf("  %s %d) %s\n", mark, pos+1, options[i])
 		}
 		fmt.Println()
+		if filter != "" {
+			fmt.Println("  " + i18n.T("prompt.filter_active", filter))
+		}
 		input, err := promptLine(reader, i18n.T("prompt.multi_select_hint"))
 		if err != nil {
 			return nil, err
 		}
-		switch strings.ToLower(strings.TrimSpace(input)) {
+		trimmed := strings.TrimSpace(input)
+		lower := strings.ToLower(trimmed)
+		switch lower {
 		case "":
 			return selected, nil
+		case "*":
+			filter = ""
+			continue
 		case "a", "all":
 			for i := range selected {
 				selected[i] = true
 			}
+			continue
 		case "n", "none":
 			for i := range selected {
 				selected[i] = false
 			}
-		default:
-			fields := strings.FieldsFunc(input, func(r rune) bool {
-				return r == ',' || r == '，' || r == ' ' || r == '\t'
-			})
-			// Validate the whole line before toggling anything, so "1,99"
-			// never leaves item 1 flipped after being rejected.
-			indices := make([]int, 0, len(fields))
-			invalid := ""
-			for _, field := range fields {
-				field = strings.TrimSpace(field)
-				n, err := strconv.Atoi(field)
-				if err != nil || n < 1 || n > len(selected) {
-					invalid = field
-					break
-				}
-				indices = append(indices, n-1)
+			continue
+		}
+		fields := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == '，' || r == ' ' || r == '\t'
+		})
+		allNumbers := len(fields) > 0
+		for _, field := range fields {
+			if _, err := strconv.Atoi(strings.TrimSpace(field)); err != nil {
+				allNumbers = false
+				break
 			}
-			if invalid != "" {
-				fmt.Println("  " + i18n.T("prompt.invalid_selection", invalid))
+		}
+		if !allNumbers {
+			next := lower
+			matched := 0
+			for _, option := range options {
+				if strings.Contains(strings.ToLower(option), next) {
+					matched++
+				}
+			}
+			if matched == 0 {
+				fmt.Println("  " + i18n.T("prompt.no_matches", trimmed))
+				filter = ""
 				continue
 			}
-			for _, idx := range indices {
-				selected[idx] = !selected[idx]
+			filter = next
+			continue
+		}
+		// Validate the whole line before toggling anything, so "1,99"
+		// never leaves item 1 flipped after being rejected.
+		indices := make([]int, 0, len(fields))
+		invalid := ""
+		for _, field := range fields {
+			field = strings.TrimSpace(field)
+			n, err := strconv.Atoi(field)
+			if err != nil || n < 1 || n > len(visible) {
+				invalid = field
+				break
 			}
+			indices = append(indices, visible[n-1])
+		}
+		if invalid != "" {
+			fmt.Println("  " + i18n.T("prompt.invalid_selection", invalid))
+			continue
+		}
+		for _, idx := range indices {
+			selected[idx] = !selected[idx]
 		}
 	}
 }

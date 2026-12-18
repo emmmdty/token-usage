@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ var (
 	codexLoginName   string
 	codexLoginDevice bool
 	codexAdoptName   string
+	codexRemoveYes   bool
 )
 
 // newCodexManager is a test seam for command wiring.
@@ -153,18 +155,28 @@ read-only and does not contact any network service.`,
 }
 
 var codexAdoptCmd = &cobra.Command{
-	Use:   "adopt <path>",
+	Use:   "adopt [path]",
 	Short: "Copy an existing auth file into TU-managed storage",
 	Long: `Validate an existing Codex auth file and copy its raw bytes into the
 TU-managed account store so it can be queried and switched to later. The
-source file is only read, never modified or removed.`,
-	Args: cobra.ExactArgs(1),
+source file is only read, never modified or removed. Run with no path to
+pick from discovered auth files interactively.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := loadCodexManager()
 		if err != nil {
 			return err
 		}
-		acct, err := mgr.Adopt(args[0], codexAdoptName)
+		path := ""
+		if len(args) == 1 {
+			path = args[0]
+		} else {
+			path, err = pickCodexAdoptPath(mgr)
+			if err != nil {
+				return err
+			}
+		}
+		acct, err := mgr.Adopt(path, codexAdoptName)
 		if err != nil {
 			return err
 		}
@@ -181,18 +193,41 @@ source file is only read, never modified or removed.`,
 }
 
 var codexRemoveCmd = &cobra.Command{
-	Use:     "remove <name>",
+	Use:     "remove [name]",
 	Aliases: []string{"rm"},
 	Short:   "Remove a TU-managed Codex account snapshot",
 	Long: `Remove a managed Codex account snapshot from TU storage. The active
-$CODEX_HOME/auth.json and any discovered source files are never modified.`,
-	Args: cobra.ExactArgs(1),
+$CODEX_HOME/auth.json and any discovered source files are never modified.
+Run with no name to choose interactively; non-interactive removal requires
+--yes after the impact preview.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := loadCodexManager()
 		if err != nil {
 			return err
 		}
-		removed, err := mgr.Remove(args[0])
+		name := ""
+		if len(args) == 1 {
+			name = args[0]
+		} else {
+			ref, err := pickManagedCodexRef(mgr, i18n.T("prompt.codex.select_remove"))
+			if err != nil {
+				return err
+			}
+			name = ref.Account
+		}
+		if _, err := mgr.Store.FindAccount(name); err != nil {
+			return err
+		}
+		ok, err := confirmDestructive(newStdinReader(), i18n.T("prompt.confirm.remove_managed", display.MaskAccount(name)), codexRemoveYes)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			printCanceled()
+			return nil
+		}
+		removed, err := mgr.Remove(name)
 		if err != nil {
 			return err
 		}
@@ -207,21 +242,32 @@ $CODEX_HOME/auth.json and any discovered source files are never modified.`,
 }
 
 var codexSwitchCmd = &cobra.Command{
-	Use:   "switch <name>",
+	Use:   "switch [name]",
 	Short: "Switch the active Codex login to a managed account",
 	Long: `Atomically replace the active Codex auth file with a TU-managed account.
+Run with no name to pick a managed account interactively.
 
 Before writing, TU saves the current active auth bytes into managed storage,
 refuses to continue when a Codex process is running, and stops the local
 app-server daemon when it is active (restarting it afterwards if it was
 running before). OAuth tokens are copied as raw bytes and never refreshed.`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := loadCodexManager()
 		if err != nil {
 			return err
 		}
-		res, err := mgr.Switch(commandContext(cmd), args[0])
+		name := ""
+		if len(args) == 1 {
+			name = args[0]
+		} else {
+			ref, err := pickManagedCodexRef(mgr, i18n.T("prompt.codex.select_switch"))
+			if err != nil {
+				return err
+			}
+			name = ref.Account
+		}
+		res, err := mgr.Switch(commandContext(cmd), name)
 		if err != nil {
 			return err
 		}
@@ -349,10 +395,104 @@ func renderCodexStatus(rep codex.StatusReport) string {
 	return out.String()
 }
 
+func managedCodexRefs(mgr *codex.Manager) []accountRef {
+	report, err := mgr.List()
+	if err != nil {
+		return nil
+	}
+	var refs []accountRef
+	for _, e := range report.Accounts {
+		if e.Kind != "managed" {
+			continue
+		}
+		refs = append(refs, accountRef{
+			ProviderID:      "codex",
+			Account:         e.Name,
+			Identity:        display.MaskAccount(e.DisplayID),
+			Source:          i18n.T("output.account.list.source_managed"),
+			Status:          tokenStatusLabel(e.Status),
+			Active:          e.Active,
+			Managed:         true,
+			ManagedProvider: "codex",
+			Path:            e.Path,
+		})
+	}
+	return refs
+}
+
+func pickManagedCodexRef(mgr *codex.Manager, title string) (accountRef, error) {
+	refs := managedCodexRefs(mgr)
+	if len(refs) == 0 {
+		return accountRef{}, errors.New(i18n.T("error.codex.no_managed_accounts"))
+	}
+	labels := make([]string, len(refs))
+	for i, r := range refs {
+		labels[i] = codexRefLabel(r)
+	}
+	if !stdinIsTerminal() {
+		return accountRef{}, nonInteractiveTargetError(labels)
+	}
+	idx, err := promptSelect(newStdinReader(), title, labels)
+	if err != nil {
+		return accountRef{}, err
+	}
+	return refs[idx], nil
+}
+
+func codexRefLabel(r accountRef) string {
+	label := display.SanitizeControl(r.Account)
+	if r.Identity != "" && !strings.EqualFold(r.Identity, display.MaskAccount(r.Account)) {
+		label += " · " + display.SanitizeControl(r.Identity)
+	}
+	var meta []string
+	if r.Status != "" {
+		meta = append(meta, display.SanitizeControl(r.Status))
+	}
+	if r.Active {
+		meta = append(meta, i18n.T("output.account.list.active"))
+	}
+	if len(meta) > 0 {
+		label += " [" + strings.Join(meta, ", ") + "]"
+	}
+	return label
+}
+
+func pickCodexAdoptPath(mgr *codex.Manager) (string, error) {
+	disc := codex.Discover(mgr.ActivePath, mgr.ExtraDirs)
+	if len(disc.Accounts) == 0 {
+		return "", errors.New(i18n.T("error.codex.no_adopt_candidates"))
+	}
+	labels := make([]string, len(disc.Accounts))
+	for i, da := range disc.Accounts {
+		label := display.SanitizeControl(da.Path)
+		if id := display.MaskAccount(da.Doc.DisplayIdentity()); id != "" {
+			label += " · " + display.SanitizeControl(id)
+		}
+		if da.Active {
+			label += " [" + i18n.T("output.import.active") + "]"
+		}
+		if da.Conflict {
+			label += " [" + i18n.T("output.account.list.conflict") + "]"
+		}
+		labels[i] = label
+	}
+	if !stdinIsTerminal() {
+		return "", nonInteractiveTargetError(labels)
+	}
+	idx, err := promptSelect(newStdinReader(), i18n.T("prompt.codex.select_adopt"), labels)
+	if err != nil {
+		return "", err
+	}
+	return disc.Accounts[idx].Path, nil
+}
+
 func init() {
 	codexLoginCmd.Flags().StringVar(&codexLoginName, "name", "", i18n.T("flag.name"))
 	codexLoginCmd.Flags().BoolVar(&codexLoginDevice, "device-auth", false, i18n.T("flag.device_auth"))
 	codexAdoptCmd.Flags().StringVar(&codexAdoptName, "name", "", i18n.T("flag.name"))
+	codexRemoveCmd.Flags().BoolVar(&codexRemoveYes, "yes", false, i18n.T("flag.yes"))
+	codexSwitchCmd.ValidArgsFunction = completeManagedAccountNames("codex")
+	codexRemoveCmd.ValidArgsFunction = completeManagedAccountNames("codex")
 
 	codexCmd.AddCommand(codexLoginCmd)
 	codexCmd.AddCommand(codexListCmd)

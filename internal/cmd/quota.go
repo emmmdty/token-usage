@@ -130,7 +130,7 @@ func runQuotaOverview(accountFilter string, jsonOut bool, outPath string) error 
 	// First-run discovery: scan local Coding Agents once, then let the user
 	// import all/some/none. JSON, piped stdin and --output runs never block
 	// on a prompt.
-	if !cfg.FirstScanDone && !jsonOut && outPath == "" && term.IsTerminal(int(os.Stdin.Fd())) &&
+	if !cfg.FirstScanDone && !jsonOut && outPath == "" && stdinIsTerminal() &&
 		(firstRun || cfg.FirstScanPending || len(cfg.AllAccounts()) == 0) {
 		if err := runLocalImport(cfg, configPath, bufio.NewReader(os.Stdin), localImportOpts{FirstRun: true}); err != nil {
 			return err

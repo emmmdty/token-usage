@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -12,14 +13,16 @@ import (
 )
 
 var renameCmd = &cobra.Command{
-	Use:   "rename <provider>/<account> <new-name>",
+	Use:   "rename [<provider>/<account>] [<new-name>]",
 	Short: "Rename an account",
 	Long: `Rename an account without touching its credential.
 
 Imported local accounts are named after the source tool (for example
 OpenCode) or a readable identity. Use this command to give them a name you
-recognize. The provider's default account follows the rename.`,
-	Args: cobra.ExactArgs(2),
+recognize. Managed Codex/agy snapshots can also be renamed. Run without
+arguments to pick the account interactively; the provider's default account
+follows a config-account rename.`,
+	Args: cobra.RangeArgs(0, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfgPath, err := getConfigPath()
 		if err != nil {
@@ -30,14 +33,53 @@ recognize. The provider's default account follows the rename.`,
 			return err
 		}
 		configureAuthFromConfig(cfg)
-		providerID, accountName, err := resolveProviderAccount(cfg, []string{args[0]})
+
+		reader := newStdinReader()
+		var ref accountRef
+		if len(args) == 0 {
+			refs := unifiedAccountRefs(cfg, "")
+			if len(refs) == 0 {
+				return errors.New(i18n.T("error.account.none_configured"))
+			}
+			if !stdinIsTerminal() {
+				return nonInteractiveTargetError(accountOptionLabels(cfg, refs))
+			}
+			ref, err = pickAccountRef(reader, cfg, i18n.T("prompt.account.select_rename"), refs)
+		} else {
+			ref, err = resolveUnifiedAccount(cfg, []string{args[0]})
+		}
 		if err != nil {
 			return err
 		}
-		newName := strings.TrimSpace(args[1])
+
+		newName := ""
+		if len(args) == 2 {
+			newName = args[1]
+		}
+		newName = strings.TrimSpace(newName)
+		if newName == "" {
+			if !stdinIsTerminal() {
+				return fmt.Errorf("%s", i18n.T("error.prompt.target_required", i18n.T("prompt.new_account_name")))
+			}
+			newName, err = promptInput(reader, i18n.T("prompt.new_account_name"))
+			if err != nil {
+				return err
+			}
+			newName = strings.TrimSpace(newName)
+		}
 		if !validAccountName(newName) {
 			return fmt.Errorf("%s", i18n.T("error.account.name_invalid"))
 		}
+
+		if ref.Managed {
+			if err := renameManagedAccount(cfg, ref, newName); err != nil {
+				return err
+			}
+			fmt.Printf("%s", i18n.T("output.account.rename.renamed", display.SanitizeControl(display.MaskAccount(ref.Account)), display.SanitizeControl(display.MaskAccount(newName)), display.SanitizeControl(providerDisplayName(cfg, ref.ProviderID))))
+			return nil
+		}
+
+		providerID, accountName := ref.ProviderID, ref.Account
 		accounts, _, err := cfg.FindProvider(providerID)
 		if err != nil {
 			return err
@@ -114,5 +156,6 @@ func renameAccount(cfg *config.Config, providerID, oldName, newName string) erro
 }
 
 func init() {
+	renameCmd.ValidArgsFunction = completeUnifiedAccountArgs(false)
 	rootCmd.AddCommand(renameCmd)
 }

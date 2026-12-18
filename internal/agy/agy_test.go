@@ -95,6 +95,35 @@ func TestUnifiedBytesPreservesUnknownFields(t *testing.T) {
 	}
 }
 
+func TestStoreRenameAccount(t *testing.T) {
+	store := NewStore(t.TempDir())
+	exp := time.Now().Add(time.Hour)
+	rawA := testToken(t, "a@example.com", "r-a", exp, true)
+	rawB := testToken(t, "b@example.com", "r-b", exp, true)
+	if _, err := store.SaveAccount(rawA, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveAccount(rawB, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := store.RenameAccount("alice", "alice-new")
+	if err != nil {
+		t.Fatalf("RenameAccount: %v", err)
+	}
+	if renamed.Name != "alice-new" || string(renamed.Raw) != string(rawA) {
+		t.Fatalf("renamed = %+v", renamed)
+	}
+	if _, err := store.FindAccount("alice-new"); err != nil {
+		t.Fatalf("new name not resolvable: %v", err)
+	}
+	if _, err := store.FindAccount("alice"); err == nil {
+		t.Fatal("old name still resolves")
+	}
+	if _, err := store.RenameAccount("bob", "alice-new"); err == nil {
+		t.Fatal("expected name conflict")
+	}
+}
+
 func TestStoreSaveListUpdateRemove(t *testing.T) {
 	store := NewStore(t.TempDir())
 	rawA := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)

@@ -65,13 +65,11 @@ Restart your terminal or re-source the rc file afterwards.`,
 				return fmt.Errorf("%s", i18n.T("error.alias.foreign_exists", rcFile))
 			}
 			fmt.Printf("%s", i18n.T("output.alias.already_exists", rcFile)+"\n")
-			fmt.Print(i18n.T("output.alias.overwrite") + " (y/N): ")
-
-			reader := bufio.NewReader(os.Stdin)
-			response, _ := reader.ReadString('\n')
-			response = strings.TrimSpace(response)
-
-			if response != "y" && response != "Y" {
+			ok, err := promptYesNo(bufio.NewReader(os.Stdin), i18n.T("output.alias.overwrite"), false)
+			if err != nil {
+				return err
+			}
+			if !ok {
 				fmt.Println(i18n.T("output.alias.cancelled"))
 				return nil
 			}

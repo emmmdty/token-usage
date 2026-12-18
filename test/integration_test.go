@@ -117,6 +117,50 @@ func TestCLIProviderListFreshHome(t *testing.T) {
 	}
 }
 
+func TestCLIProviderBareIsReadOnlyList(t *testing.T) {
+	binary := buildCLIBinary(t)
+	home := t.TempDir()
+
+	out, _, code := cliRun(t, binary, home, "provider")
+	if code != 0 {
+		t.Fatalf("provider exited %d, output:\n%s", code, out)
+	}
+	if !strings.Contains(out, "OpenCode") {
+		t.Errorf("expected bare provider to list configured providers, got:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "token-usage", "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("bare provider list created config.yaml: %v", err)
+	}
+}
+
+func TestCLIProviderRemoveRequiresYes(t *testing.T) {
+	binary := buildCLIBinary(t)
+	home := t.TempDir()
+
+	if _, _, code := cliRun(t, binary, home, "lang", "en"); code != 0 {
+		t.Fatalf("failed to initialize isolated config")
+	}
+	_, stderr, code := cliRun(t, binary, home, "provider", "remove", "opencode")
+	if code == 0 || !strings.Contains(stderr, "--yes") {
+		t.Fatalf("provider remove without --yes: code=%d stderr=%q", code, stderr)
+	}
+	out, _, code := cliRun(t, binary, home, "provider", "remove", "opencode", "--yes")
+	if code != 0 || !strings.Contains(strings.ToLower(out), "disabled") {
+		t.Fatalf("provider remove --yes: code=%d out=%q", code, out)
+	}
+}
+
+func TestCLIHelpUnknownExitsNonZero(t *testing.T) {
+	binary := buildCLIBinary(t)
+	out, stderr, code := cliRun(t, binary, t.TempDir(), "help", "no-such-topic")
+	if code != 1 {
+		t.Fatalf("help unknown exited %d, stdout=%q stderr=%q", code, out, stderr)
+	}
+	if !strings.Contains(stderr, "Unknown help topic") {
+		t.Fatalf("expected localized error on stderr, got %q", stderr)
+	}
+}
+
 // tu lang persists the language choice into the config file.
 func TestCLILangSwitchPersists(t *testing.T) {
 	binary := buildCLIBinary(t)

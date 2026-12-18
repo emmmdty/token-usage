@@ -33,12 +33,29 @@ OpenRouter, SiliconFlow) are created from catalog templates.
 Cloud Coding Plans (Volcano Engine, Alibaba Bailian) are opt-in and read
 their official CLI login instead of a key.
 
-Run 'provider' with no subcommand to add a provider, scan only that
-provider's local sources, and optionally add a manual key.`,
+Run ` + "`provider`" + ` without arguments to list configured providers
+(read-only). Use ` + "`provider add`" + ` to create or enable a provider, or
+` + "`token-usage import`" + `/` + "`token-usage add`" + ` to add accounts.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runProviderAdd(cmd, args, true)
+		if len(args) > 0 {
+			return fmt.Errorf("%s", i18n.T("error.provider.use_provider_add", args[0], args[0]))
+		}
+		return runProviderList()
 	},
+}
+
+func runProviderList() error {
+	cfgPath, err := getConfigPath()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	configureAuthFromConfig(cfg)
+	return writeOutput(renderProviderList(cfg))
 }
 
 var providerListCmd = &cobra.Command{
@@ -53,17 +70,7 @@ the display name, enabled state, account count and default account; account
 details add credential source, masked key id and plan.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfgPath, err := getConfigPath()
-		if err != nil {
-			return err
-		}
-		cfg, err := config.LoadConfig(cfgPath)
-		if err != nil {
-			return err
-		}
-		configureAuthFromConfig(cfg)
-
-		return writeOutput(renderProviderList(cfg))
+		return runProviderList()
 	},
 }
 
@@ -86,7 +93,7 @@ Examples:
       --base-url https://api.z.ai`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runProviderAdd(cmd, args, false)
+		return runProviderAdd(cmd, args, true)
 	},
 }
 
@@ -239,6 +246,10 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 				}
 				return nil
 			}
+			if !stdinIsTerminal() {
+				fmt.Printf(i18n.T("output.provider.add_non_interactive")+"\n", providerDisplayName(cfg, id))
+				return nil
+			}
 			if id == "volcengine" || id == "bailian" {
 				fmt.Printf(i18n.T("output.provider.add_preset_coding")+"\n", providerDisplayName(cfg, id))
 			} else {
@@ -256,6 +267,10 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 			}
 			if !scanAccounts {
 				fmt.Printf(i18n.T("output.provider.add_custom")+"\n", providerDisplayName(cfg, id), display.SanitizeControl(id))
+				return nil
+			}
+			if !stdinIsTerminal() {
+				fmt.Printf(i18n.T("output.provider.add_non_interactive")+"\n", providerDisplayName(cfg, id))
 				return nil
 			}
 			return bootstrapProviderAccounts(cfg, cfgPath, reader, id)
@@ -302,6 +317,10 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 	if !scanAccounts {
 		return nil
 	}
+	if !stdinIsTerminal() {
+		fmt.Printf(i18n.T("output.provider.add_non_interactive")+"\n", providerDisplayName(cfg, name))
+		return nil
+	}
 	return bootstrapProviderAccounts(cfg, cfgPath, reader, name)
 }
 
@@ -320,7 +339,7 @@ func renderProviderList(cfg *config.Config) string {
 			var r row
 			r.id = id
 			if p, ok := cfg.Providers[id]; ok {
-				r.accounts = p.Accounts
+				r.accounts = visibleProviderAccounts(cfg, id, p.Accounts)
 				r.defAcc = p.DefaultAccount
 				if p.Enabled {
 					r.state = i18n.T("output.provider.list.enabled")
@@ -329,7 +348,7 @@ func renderProviderList(cfg *config.Config) string {
 				}
 			} else {
 				c := cfg.Custom[id]
-				r.accounts = c.Accounts
+				r.accounts = visibleProviderAccounts(cfg, id, c.Accounts)
 				r.defAcc = c.DefaultAccount
 				if c.Enabled {
 					r.state = i18n.T("output.provider.list.enabled")
@@ -396,6 +415,17 @@ func renderProviderList(cfg *config.Config) string {
 	}
 	b.WriteString("\n  " + i18n.T("output.provider.list.footer") + "\n\n")
 	return b.String()
+}
+
+func visibleProviderAccounts(cfg *config.Config, providerID string, accounts map[string]config.Account) map[string]config.Account {
+	out := make(map[string]config.Account, len(accounts))
+	for name, acc := range accounts {
+		if implicitInertAccount(cfg, config.ProviderAccount{ProviderID: providerID, Account: name, Data: acc}) {
+			continue
+		}
+		out[name] = acc
+	}
+	return out
 }
 
 func accountCountLabel(n int) string {
@@ -668,17 +698,18 @@ func fileExists(path string) bool {
 }
 
 var providerRemoveCmd = &cobra.Command{
-	Use:     "remove <provider>",
+	Use:     "remove [provider]",
 	Aliases: []string{"rm"},
 	Short:   "Remove a custom provider or disable a preset",
 	Long: `Remove a provider.
 
 For custom providers this deletes the provider, all of its accounts, and
 their stored API keys. Built-in presets are only disabled (their accounts
-are kept); re-enable with 'token-usage provider enable <provider>'.`,
-	Args: cobra.ExactArgs(1),
+are kept); re-enable with 'token-usage provider enable <provider>'. Run with
+no provider to pick interactively; non-interactive removal requires --yes
+after the impact preview.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id := args[0]
 		cfgPath, err := getConfigPath()
 		if err != nil {
 			return err
@@ -688,6 +719,44 @@ are kept); re-enable with 'token-usage provider enable <provider>'.`,
 			return err
 		}
 		configureAuthFromConfig(cfg)
+
+		id := ""
+		if len(args) > 0 {
+			id = args[0]
+			if _, custom := cfg.Custom[id]; !custom {
+				if _, preset := cfg.Providers[id]; !preset {
+					return fmt.Errorf("%s", i18n.T("error.provider.not_found", id))
+				}
+			}
+		} else {
+			ids, labels := providerPickerOptions(cfg)
+			if len(ids) == 0 {
+				return errors.New(i18n.T("error.provider.none_configured"))
+			}
+			if !stdinIsTerminal() {
+				return nonInteractiveTargetError(labels)
+			}
+			idx, err := promptSelect(newStdinReader(), i18n.T("prompt.provider.select_remove"), labels)
+			if err != nil {
+				return err
+			}
+			id = ids[idx]
+		}
+
+		var prompt string
+		if c, ok := cfg.Custom[id]; ok {
+			prompt = i18n.T("prompt.confirm.remove_provider_custom", providerDisplayName(cfg, id), len(c.Accounts))
+		} else {
+			prompt = i18n.T("prompt.confirm.remove_provider_preset", providerDisplayName(cfg, id), len(cfg.Providers[id].Accounts))
+		}
+		confirmed, err := confirmDestructive(newStdinReader(), prompt, providerRemoveYes)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			printCanceled()
+			return nil
+		}
 
 		if c, ok := cfg.Custom[id]; ok {
 			display := providerDisplayName(cfg, id)
@@ -724,27 +793,142 @@ are kept); re-enable with 'token-usage provider enable <provider>'.`,
 	},
 }
 
+var providerDefaultCmd = &cobra.Command{
+	Use:   "default [<provider>/<account>]",
+	Short: "Set a provider's default account",
+	Long: `Set the default account marker (->) for a provider.
+
+Accepted argument forms are the same as rm: provider/account, provider account,
+or a unique bare account name. Run without arguments to pick a configured
+account interactively.`,
+	Args: cobra.MaximumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfgPath, err := getConfigPath()
+		if err != nil {
+			return err
+		}
+		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		if err != nil {
+			return err
+		}
+		configureAuthFromConfig(cfg)
+
+		var ref accountRef
+		if len(args) > 0 {
+			ref, err = resolveUnifiedAccount(cfg, args)
+		} else {
+			refs := configuredAccountRefs(cfg, "")
+			if len(refs) == 0 {
+				return errors.New(i18n.T("error.account.none_configured"))
+			}
+			ref, err = pickAccountRef(newStdinReader(), cfg, i18n.T("prompt.provider.select_default"), refs)
+		}
+		if err != nil {
+			return err
+		}
+		if ref.Managed {
+			return errors.New(i18n.T("error.provider.default_managed_unsupported"))
+		}
+		if p, ok := cfg.Providers[ref.ProviderID]; ok {
+			if _, exists := p.Accounts[ref.Account]; !exists {
+				return fmt.Errorf("%s", i18n.T("error.account.not_found", display.MaskAccount(ref.Account), ref.ProviderID))
+			}
+			p.DefaultAccount = ref.Account
+			cfg.Providers[ref.ProviderID] = p
+		} else if c, ok := cfg.Custom[ref.ProviderID]; ok {
+			if _, exists := c.Accounts[ref.Account]; !exists {
+				return fmt.Errorf("%s", i18n.T("error.account.not_found", display.MaskAccount(ref.Account), ref.ProviderID))
+			}
+			c.DefaultAccount = ref.Account
+			cfg.Custom[ref.ProviderID] = c
+		} else {
+			return fmt.Errorf("%s", i18n.T("error.provider.not_found", ref.ProviderID))
+		}
+		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+			return err
+		}
+		fmt.Printf("%s", i18n.T("output.provider.default_set", providerDisplayName(cfg, ref.ProviderID), display.SanitizeControl(display.MaskAccount(ref.Account))))
+		return nil
+	},
+}
+
 var providerEnableCmd = &cobra.Command{
-	Use:   "enable <provider>",
+	Use:   "enable [provider]",
 	Short: "Enable a provider",
 	Long: `Enable a provider (preset or custom). Disabled providers are skipped by
 the default usage view and provider list, and 'token-usage add' can also
-enable a preset.`,
-	Args: cobra.ExactArgs(1),
+enable a preset. Run with no provider to pick interactively.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return setProviderEnabled(args[0], true)
+		return runProviderEnable(cmd, args, true)
 	},
 }
 
 var providerDisableCmd = &cobra.Command{
-	Use:   "disable <provider>",
+	Use:   "disable [provider]",
 	Short: "Disable a provider",
 	Long: `Disable a provider (preset or custom) without deleting its accounts.
-Queries skip disabled providers until re-enabled.`,
-	Args: cobra.ExactArgs(1),
+Queries skip disabled providers until re-enabled. Run with no provider to
+pick interactively.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return setProviderEnabled(args[0], false)
+		return runProviderEnable(cmd, args, false)
 	},
+}
+
+func runProviderEnable(cmd *cobra.Command, args []string, enabled bool) error {
+	if len(args) > 0 {
+		return setProviderEnabled(args[0], enabled)
+	}
+	cfgPath, err := getConfigPath()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	ids, labels := providerPickerOptions(cfg)
+	if len(ids) == 0 {
+		return errors.New(i18n.T("error.provider.none_configured"))
+	}
+	if !stdinIsTerminal() {
+		return nonInteractiveTargetError(labels)
+	}
+	title := i18n.T("prompt.provider.select_disable")
+	if enabled {
+		title = i18n.T("prompt.provider.select_enable")
+	}
+	idx, err := promptSelect(newStdinReader(), title, labels)
+	if err != nil {
+		return err
+	}
+	return setProviderEnabled(ids[idx], enabled)
+}
+
+func providerPickerOptions(cfg *config.Config) ([]string, []string) {
+	var ids []string
+	for _, group := range groupProviderIDs(cfg, configuredProviderIDs(cfg)) {
+		ids = append(ids, group.IDs...)
+	}
+	labels := make([]string, len(ids))
+	for i, id := range ids {
+		enabled := false
+		accounts := 0
+		if p, ok := cfg.Providers[id]; ok {
+			enabled = p.Enabled
+			accounts = len(p.Accounts)
+		} else if c, ok := cfg.Custom[id]; ok {
+			enabled = c.Enabled
+			accounts = len(c.Accounts)
+		}
+		state := i18n.T("output.provider.list.disabled")
+		if enabled {
+			state = i18n.T("output.provider.list.enabled")
+		}
+		labels[i] = providerDisplayName(cfg, id) + " [" + id + "] · " + state + " · " + accountCountLabel(accounts)
+	}
+	return ids, labels
 }
 
 func setProviderEnabled(id string, enabled bool) error {
@@ -776,13 +960,21 @@ func setProviderEnabled(id string, enabled bool) error {
 	return nil
 }
 
+var providerRemoveYes bool
+
 func init() {
 	providerAddCmd.Flags().StringVar(&addQueryType, "query-type", "", "custom query implementation (zai-glm|kimi|minimax|deepseek|openai-compatible)")
 	providerAddCmd.Flags().StringVar(&addBaseURL, "base-url", "", "custom provider base URL")
+	providerRemoveCmd.Flags().BoolVar(&providerRemoveYes, "yes", false, i18n.T("flag.yes"))
+	providerRemoveCmd.ValidArgsFunction = completeProviderIDs
+	providerEnableCmd.ValidArgsFunction = completeProviderIDs
+	providerDisableCmd.ValidArgsFunction = completeProviderIDs
+	providerDefaultCmd.ValidArgsFunction = completeUnifiedAccountArgs(true)
 
 	providerCmd.AddCommand(providerListCmd)
 	providerCmd.AddCommand(providerAddCmd)
 	providerCmd.AddCommand(providerRemoveCmd)
+	providerCmd.AddCommand(providerDefaultCmd)
 	providerCmd.AddCommand(providerEnableCmd)
 	providerCmd.AddCommand(providerDisableCmd)
 	rootCmd.AddCommand(providerCmd)

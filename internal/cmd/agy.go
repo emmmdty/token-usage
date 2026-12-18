@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,7 +14,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var agyAdoptName string
+var (
+	agyAdoptName string
+	agyRemoveYes bool
+)
 
 var newAgyManager = func(cfg *config.Config) (*agy.Manager, error) {
 	return agy.NewManager(cfg)
@@ -90,16 +94,25 @@ var agyStatusCmd = &cobra.Command{
 }
 
 var agyAdoptCmd = &cobra.Command{
-	Use:   "adopt <path>",
+	Use:   "adopt [path]",
 	Short: i18n.T("cmd.agy.adopt.short"),
 	Long:  i18n.T("cmd.agy.adopt.long"),
-	Args:  cobra.ExactArgs(1),
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := loadAgyManager()
 		if err != nil {
 			return err
 		}
-		acct, err := mgr.Adopt(args[0], agyAdoptName)
+		path := ""
+		if len(args) == 1 {
+			path = args[0]
+		} else {
+			path, err = pickAgyAdoptPath(mgr)
+			if err != nil {
+				return err
+			}
+		}
+		acct, err := mgr.Adopt(path, agyAdoptName)
 		if err != nil {
 			return err
 		}
@@ -115,16 +128,26 @@ var agyAdoptCmd = &cobra.Command{
 }
 
 var agySwitchCmd = &cobra.Command{
-	Use:   "switch <name>",
+	Use:   "switch [name]",
 	Short: i18n.T("cmd.agy.switch.short"),
 	Long:  i18n.T("cmd.agy.switch.long"),
-	Args:  cobra.ExactArgs(1),
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := loadAgyManager()
 		if err != nil {
 			return err
 		}
-		res, err := mgr.Switch(commandContext(cmd), args[0])
+		name := ""
+		if len(args) == 1 {
+			name = args[0]
+		} else {
+			ref, err := pickManagedAgyRef(mgr, i18n.T("prompt.agy.select_switch"))
+			if err != nil {
+				return err
+			}
+			name = ref.Account
+		}
+		res, err := mgr.Switch(commandContext(cmd), name)
 		if err != nil {
 			return err
 		}
@@ -159,17 +182,38 @@ var agySwitchCmd = &cobra.Command{
 }
 
 var agyRemoveCmd = &cobra.Command{
-	Use:     "remove <name>",
+	Use:     "remove [name]",
 	Aliases: []string{"rm"},
 	Short:   i18n.T("cmd.agy.remove.short"),
 	Long:    i18n.T("cmd.agy.remove.long"),
-	Args:    cobra.ExactArgs(1),
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := loadAgyManager()
 		if err != nil {
 			return err
 		}
-		removed, err := mgr.Remove(args[0])
+		name := ""
+		if len(args) == 1 {
+			name = args[0]
+		} else {
+			ref, err := pickManagedAgyRef(mgr, i18n.T("prompt.agy.select_remove"))
+			if err != nil {
+				return err
+			}
+			name = ref.Account
+		}
+		if _, err := mgr.Store.FindAccount(name); err != nil {
+			return err
+		}
+		ok, err := confirmDestructive(newStdinReader(), i18n.T("prompt.confirm.remove_managed", display.MaskAccount(name)), agyRemoveYes)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			printCanceled()
+			return nil
+		}
+		removed, err := mgr.Remove(name)
 		if err != nil {
 			return err
 		}
@@ -281,8 +325,125 @@ func renderAgyStatus(rep agy.StatusReport) string {
 	return out.String()
 }
 
+func managedAgyRefs(mgr *agy.Manager) []accountRef {
+	report, err := mgr.List()
+	if err != nil {
+		return nil
+	}
+	var refs []accountRef
+	for _, e := range report.Accounts {
+		if e.Kind != "managed" {
+			continue
+		}
+		refs = append(refs, accountRef{
+			ProviderID:      "antigravity",
+			Account:         e.Name,
+			Identity:        display.MaskAccount(e.DisplayID),
+			Source:          i18n.T("output.account.list.source_managed"),
+			Status:          tokenStatusLabel(e.Status),
+			Active:          e.Active,
+			Managed:         true,
+			ManagedProvider: "agy",
+			Path:            e.Path,
+		})
+	}
+	return refs
+}
+
+func pickManagedAgyRef(mgr *agy.Manager, title string) (accountRef, error) {
+	refs := managedAgyRefs(mgr)
+	if len(refs) == 0 {
+		return accountRef{}, errors.New(i18n.T("error.agy.no_managed_accounts"))
+	}
+	labels := make([]string, len(refs))
+	for i, r := range refs {
+		labels[i] = agyRefLabel(r)
+	}
+	if !stdinIsTerminal() {
+		return accountRef{}, nonInteractiveTargetError(labels)
+	}
+	idx, err := promptSelect(newStdinReader(), title, labels)
+	if err != nil {
+		return accountRef{}, err
+	}
+	return refs[idx], nil
+}
+
+func agyRefLabel(r accountRef) string {
+	label := display.SanitizeControl(r.Account)
+	if r.Identity != "" && !strings.EqualFold(r.Identity, display.MaskAccount(r.Account)) {
+		label += " · " + display.SanitizeControl(r.Identity)
+	}
+	var meta []string
+	if r.Status != "" {
+		meta = append(meta, display.SanitizeControl(r.Status))
+	}
+	if r.Active {
+		meta = append(meta, i18n.T("output.account.list.active"))
+	}
+	if len(meta) > 0 {
+		label += " [" + strings.Join(meta, ", ") + "]"
+	}
+	return label
+}
+
+func pickAgyAdoptPath(mgr *agy.Manager) (string, error) {
+	type candidate struct {
+		path     string
+		identity string
+		active   bool
+		conflict bool
+	}
+	discovered, _ := mgr.DiscoverAccounts()
+	cands := make([]candidate, 0, len(discovered)+1)
+	seen := map[string]bool{}
+	for _, da := range discovered {
+		cands = append(cands, candidate{
+			path:     da.Path,
+			identity: display.MaskAccount(da.Doc.DisplayIdentity()),
+			conflict: da.Conflict,
+		})
+		seen[da.Path] = true
+	}
+	if _, doc, path, err := mgr.ReadActive(); err == nil && path != "" && !seen[path] {
+		cands = append(cands, candidate{
+			path:     path,
+			identity: display.MaskAccount(doc.DisplayIdentity()),
+			active:   true,
+		})
+	}
+	if len(cands) == 0 {
+		return "", errors.New(i18n.T("error.agy.no_adopt_candidates"))
+	}
+	labels := make([]string, len(cands))
+	for i, c := range cands {
+		label := display.SanitizeControl(c.path)
+		if c.identity != "" {
+			label += " · " + display.SanitizeControl(c.identity)
+		}
+		if c.active {
+			label += " [" + i18n.T("output.import.active") + "]"
+		}
+		if c.conflict {
+			label += " [" + i18n.T("output.account.list.conflict") + "]"
+		}
+		labels[i] = label
+	}
+	if !stdinIsTerminal() {
+		return "", nonInteractiveTargetError(labels)
+	}
+	idx, err := promptSelect(newStdinReader(), i18n.T("prompt.agy.select_adopt"), labels)
+	if err != nil {
+		return "", err
+	}
+	return cands[idx].path, nil
+}
+
 func init() {
 	agyAdoptCmd.Flags().StringVar(&agyAdoptName, "name", "", i18n.T("flag.name"))
+	agyRemoveCmd.Flags().BoolVar(&agyRemoveYes, "yes", false, i18n.T("flag.yes"))
+	agySwitchCmd.ValidArgsFunction = completeManagedAccountNames("antigravity")
+	agyRemoveCmd.ValidArgsFunction = completeManagedAccountNames("antigravity")
 	agyCmd.AddCommand(agyListCmd)
 	agyCmd.AddCommand(agyStatusCmd)
 	agyCmd.AddCommand(agyAdoptCmd)

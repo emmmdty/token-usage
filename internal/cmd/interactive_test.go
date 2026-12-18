@@ -105,6 +105,17 @@ func TestPromptMultiSelectRejectsWholeInvalidLine(t *testing.T) {
 	}
 }
 
+func TestPromptMultiSelectKeywordFilter(t *testing.T) {
+	reader := bufio.NewReader(strings.NewReader("beta\n1\n*\n\n"))
+	got, err := promptMultiSelect(reader, "pick", []string{"alpha", "beta"}, []bool{true, true})
+	if err != nil {
+		t.Fatalf("promptMultiSelect: %v", err)
+	}
+	if !got[0] || got[1] {
+		t.Fatalf("filtered toggle selected wrong item: %v", got)
+	}
+}
+
 func TestPromptInputDefault(t *testing.T) {
 	for _, c := range []struct {
 		input string

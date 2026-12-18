@@ -15,6 +15,11 @@ import (
 // selected provider's local sources, offer the discovered accounts, and
 // optionally add a manually entered key as well.
 func bootstrapProviderAccounts(cfg *config.Config, cfgPath string, reader *bufio.Reader, providerID string) error {
+	if !stdinIsTerminal() {
+		// Non-interactive callers only create/enable the provider definition;
+		// accounts are added explicitly with `import`/`add` or flags.
+		return nil
+	}
 	switch providerID {
 	case "volcengine":
 		return bootstrapVolcengine(cfg, cfgPath, reader)
@@ -67,7 +72,7 @@ func bootstrapProviderAccounts(cfg *config.Config, cfgPath string, reader *bufio
 		options := make([]string, len(matching))
 		selected := make([]bool, len(matching))
 		for i, c := range matching {
-			options[i] = importLabel(c)
+			options[i] = importOptionLabel(c)
 			selected[i] = true
 		}
 		selected, err := promptMultiSelect(reader, i18n.T("output.provider.add.detected_local", providerDisplayName(cfg, providerID)), options, selected)

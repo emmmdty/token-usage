@@ -7,7 +7,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 
 	"errors"
@@ -150,18 +149,24 @@ func runAccountList(cmd *cobra.Command, args []string) error {
 }
 
 func renderAccountList(cfg *config.Config, providerFilter string) string {
-	// Group accounts by provider in stable order.
+	// Group accounts by provider in stable order. Managed Codex/agy
+	// snapshots are appended to the same provider groups so users do not
+	// have to learn a second account listing command.
 	type group struct {
 		id       string
 		display  string
 		mode     providerMode
 		def      string
 		accounts []config.ProviderAccount
+		managed  []accountRef
 	}
 	groups := map[string]*group{}
 	var order []string
 	for _, pa := range cfg.AllAccounts() {
 		if providerFilter != "" && pa.ProviderID != providerFilter {
+			continue
+		}
+		if implicitInertAccount(cfg, pa) {
 			continue
 		}
 		g, ok := groups[pa.ProviderID]
@@ -176,6 +181,20 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			order = append(order, pa.ProviderID)
 		}
 		g.accounts = append(g.accounts, pa)
+	}
+	for _, mr := range managedAccountRefs(cfg, providerFilter) {
+		g, ok := groups[mr.ProviderID]
+		if !ok {
+			g = &group{
+				id:      mr.ProviderID,
+				display: providerShortName(cfg, mr.ProviderID),
+				mode:    providerModeOf(cfg, mr.ProviderID),
+				def:     defaultAccountFor(cfg, mr.ProviderID),
+			}
+			groups[mr.ProviderID] = g
+			order = append(order, mr.ProviderID)
+		}
+		g.managed = append(g.managed, mr)
 	}
 	if len(order) == 0 {
 		return i18n.T("output.account.list.empty") + "\n"
@@ -200,6 +219,12 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 				nameWidth = w + 2
 			}
 		}
+		for _, mr := range groups[id].managed {
+			w := runewidth.StringWidth(display.SanitizeControl(mr.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(mr.Account)))
+			if w+2 > nameWidth {
+				nameWidth = w + 2
+			}
+		}
 	}
 
 	var out strings.Builder
@@ -214,16 +239,7 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 		fmt.Fprintf(&out, "  %s\n", display.SanitizeControl(g.display))
 		for _, pa := range g.accounts {
 			acc := pa.Data
-			status := i18n.T("output.account.list.unverified")
-			lastVerified := i18n.T("output.account.list.never")
-			if !acc.LastVerified.IsZero() {
-				lastVerified = formatRelativeTime(acc.LastVerified)
-				if time.Since(acc.LastVerified) < 24*time.Hour {
-					status = i18n.T("output.account.list.ok")
-				} else {
-					status = i18n.T("output.account.list.stale")
-				}
-			}
+			status, lastVerified := configAccountVerification(acc)
 			marker := "  "
 			if pa.Account == g.def {
 				marker = "-> "
@@ -258,12 +274,30 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 				i18n.T("output.account.list.last_verified"), lastVerified,
 				profile, plan, home, authRef)
 		}
+		for _, mr := range g.managed {
+			marker := "  "
+			if mr.Active {
+				marker = "* "
+			}
+			padded := display.SanitizeControl(mr.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(mr.Account))
+			padded += strings.Repeat(" ", nameWidth-runewidth.StringWidth(padded))
+			detail := i18n.T("output.account.list.source") + ": " + display.SanitizeControl(mr.Source)
+			if mr.Identity != "" {
+				detail += "  " + i18n.T("output.account.list.identity") + ": " + display.SanitizeControl(mr.Identity)
+			}
+			detail += "  " + i18n.T("output.account.list.status") + ": " + display.SanitizeControl(mr.Status)
+			if mr.Active {
+				detail += "  " + i18n.T("output.account.list.active")
+			}
+			fmt.Fprintf(&out, "  %s%s  %s\n", marker, padded, detail)
+		}
 		out.WriteString("\n")
 	}
 	return out.String()
 }
 
-// runAccountRemove removes one account, optionally choosing it interactively.
+// runAccountRemove removes one config or managed account, optionally
+// choosing it interactively, after previewing the impact and confirming.
 func runAccountRemove(cmd *cobra.Command, args []string) error {
 	cfgPath, err := getConfigPath()
 	if err != nil {
@@ -275,11 +309,49 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 	}
 	configureAuthFromConfig(cfg)
 
-	providerID, accountName, err := resolveOrPickAccount(cfg, args, i18n.T("prompt.account.select_remove"))
+	reader := newStdinReader()
+	var ref accountRef
+	if len(args) == 0 {
+		refs := unifiedAccountRefs(cfg, "")
+		if len(refs) == 0 {
+			return errors.New(i18n.T("error.account.none_configured"))
+		}
+		if !stdinIsTerminal() {
+			return nonInteractiveTargetError(accountOptionLabels(cfg, refs))
+		}
+		ref, err = pickAccountRef(reader, cfg, i18n.T("prompt.account.select_remove"), refs)
+	} else {
+		ref, err = resolveUnifiedAccount(cfg, args)
+	}
 	if err != nil {
 		return err
 	}
 
+	label := managedRefLabel(ref)
+	var prompt string
+	if ref.Managed {
+		prompt = i18n.T("prompt.confirm.remove_managed", label)
+	} else {
+		prompt = i18n.T("prompt.confirm.remove_account", label)
+	}
+	confirmed, err := confirmDestructive(reader, prompt, rmYes)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		printCanceled()
+		return nil
+	}
+
+	if ref.Managed {
+		if err := removeManagedAccount(cfg, ref); err != nil {
+			return err
+		}
+		fmt.Printf("%s", i18n.T("output.account.remove.managed_removed", display.SanitizeControl(label)))
+		return nil
+	}
+
+	providerID, accountName := ref.ProviderID, ref.Account
 	providerName := providerDisplayName(cfg, providerID)
 	providerRemoved := removeAccount(cfg, providerID, accountName)
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
@@ -294,50 +366,6 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 		fmt.Printf("%s", i18n.T("output.account.remove.provider_removed", providerName))
 	}
 	return nil
-}
-
-// resolveOrPickAccount resolves positional arguments, or asks the user to
-// pick an account when none were given.
-func resolveOrPickAccount(cfg *config.Config, args []string, title string) (string, string, error) {
-	if len(args) > 0 {
-		return resolveProviderAccount(cfg, args)
-	}
-	return pickAccount(cfg, title)
-}
-
-// pickAccount shows every configured account and returns the chosen pair.
-func pickAccount(cfg *config.Config, title string) (string, string, error) {
-	accounts := cfg.AllAccounts()
-	if len(accounts) == 0 {
-		return "", "", errors.New(i18n.T("error.account.none_configured"))
-	}
-	sort.SliceStable(accounts, func(i, j int) bool {
-		mi, mj := providerModeOf(cfg, accounts[i].ProviderID), providerModeOf(cfg, accounts[j].ProviderID)
-		if mi.rank() != mj.rank() {
-			return mi.rank() < mj.rank()
-		}
-		a := strings.ToLower(providerSortKey(cfg, accounts[i].ProviderID) + "/" + accounts[i].Account)
-		b := strings.ToLower(providerSortKey(cfg, accounts[j].ProviderID) + "/" + accounts[j].Account)
-		if a != b {
-			return a < b
-		}
-		return accounts[i].ProviderID+"/"+accounts[i].Account < accounts[j].ProviderID+"/"+accounts[j].Account
-	})
-	opts := make([]string, len(accounts))
-	for i, pa := range accounts {
-		opts[i] = providerDisplayName(cfg, pa.ProviderID) + "/" + display.MaskAccount(pa.Account)
-		if pa.Data.KeyID != "" {
-			opts[i] += "  sk-..." + pa.Data.KeyID
-		}
-		if pa.Account == defaultAccountFor(cfg, pa.ProviderID) {
-			opts[i] += i18n.T("output.account.default_marker")
-		}
-	}
-	idx, err := promptSelect(bufio.NewReader(os.Stdin), title, opts)
-	if err != nil {
-		return "", "", err
-	}
-	return accounts[idx].ProviderID, accounts[idx].Account, nil
 }
 
 // removeAccount deletes one account from cfg. It reports whether the parent

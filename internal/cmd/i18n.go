@@ -47,16 +47,15 @@ func installHelpCommand() {
 		Use:   "help [command]",
 		Short: i18n.T("cmd.help.short"),
 		Long:  i18n.T("cmd.help.long"),
-		Run: func(c *cobra.Command, args []string) {
-			target, _, err := c.Root().Find(args)
-			if target == nil || err != nil {
-				fmt.Fprintf(c.OutOrStdout(), i18n.T("help.unknown_topic")+"\n", args)
-				_ = c.Root().Usage()
-				return
+		RunE: func(c *cobra.Command, args []string) error {
+			target, remaining, err := c.Root().Find(args)
+			if target == nil || err != nil || len(remaining) > 0 {
+				return fmt.Errorf("%s", i18n.T("help.unknown_topic", strings.Join(args, " ")))
 			}
 			target.InitDefaultHelpFlag()
 			target.InitDefaultVersionFlag()
 			_ = target.Help()
+			return nil
 		},
 	}
 	helpCmd.InitDefaultHelpFlag()
@@ -136,6 +135,53 @@ func translateOrKeep(key, current string) string {
 	return current
 }
 
+var globalFlagAllowlist = map[string]map[string]bool{
+	"token-usage add":              {"lang": true, "no-color": true},
+	"token-usage rm":               {"lang": true, "no-color": true},
+	"token-usage ls":               {"lang": true, "no-color": true},
+	"token-usage rename":           {"lang": true, "no-color": true},
+	"token-usage export":           {"output": true, "lang": true, "no-color": true},
+	"token-usage import":           {"output": true, "lang": true, "no-color": true},
+	"token-usage doctor":           {"output": true, "lang": true, "no-color": true},
+	"token-usage version":          {"lang": true, "no-color": true},
+	"token-usage update":           {"lang": true, "no-color": true},
+	"token-usage lang":             {"lang": true, "no-color": true},
+	"token-usage completion":       {"lang": true, "no-color": true},
+	"token-usage help":             {"lang": true, "no-color": true},
+	"token-usage alias":            {"lang": true, "no-color": true},
+	"token-usage alias install":    {"lang": true, "no-color": true},
+	"token-usage alias uninstall":  {"lang": true, "no-color": true},
+	"token-usage provider":         {"lang": true, "no-color": true},
+	"token-usage provider add":     {"lang": true, "no-color": true},
+	"token-usage provider list":    {"lang": true, "no-color": true},
+	"token-usage provider remove":  {"lang": true, "no-color": true},
+	"token-usage provider default": {"lang": true, "no-color": true},
+	"token-usage provider enable":  {"lang": true, "no-color": true},
+	"token-usage provider disable": {"lang": true, "no-color": true},
+}
+
+func visibleInheritedFlags(cmd *cobra.Command) *pflag.FlagSet {
+	filtered := pflag.NewFlagSet("global", pflag.ContinueOnError)
+	path := cmd.CommandPath()
+	allowed := globalFlagAllowlist[path]
+	if allowed == nil && strings.HasPrefix(path, "token-usage codex ") {
+		allowed = map[string]bool{"json": true, "output": true, "lang": true, "no-color": true}
+	}
+	if allowed == nil && strings.HasPrefix(path, "token-usage agy ") {
+		allowed = map[string]bool{"json": true, "output": true, "lang": true, "no-color": true}
+	}
+	if allowed == nil {
+		cmd.InheritedFlags().VisitAll(func(f *pflag.Flag) { filtered.AddFlag(f) })
+		return filtered
+	}
+	cmd.InheritedFlags().VisitAll(func(f *pflag.Flag) {
+		if allowed[f.Name] {
+			filtered.AddFlag(f)
+		}
+	})
+	return filtered
+}
+
 func installCustomHelp(cmd *cobra.Command) {
 	cmd.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
 		w := cmd.OutOrStdout()
@@ -182,10 +228,14 @@ func installCustomHelp(cmd *cobra.Command) {
 			fmt.Fprint(w, cmd.LocalFlags().FlagUsages())
 		}
 
-		// Global Flags
+		// Global Flags: management commands only show the flags they can
+		// actually honour, so query-only options do not clutter every help.
 		if cmd.HasInheritedFlags() {
-			fmt.Fprintf(w, "\n%s:\n", i18n.T("framework.global_flags"))
-			fmt.Fprint(w, cmd.InheritedFlags().FlagUsages())
+			filtered := visibleInheritedFlags(cmd)
+			if filtered.HasFlags() {
+				fmt.Fprintf(w, "\n%s:\n", i18n.T("framework.global_flags"))
+				fmt.Fprint(w, filtered.FlagUsages())
+			}
 		}
 
 		// Examples

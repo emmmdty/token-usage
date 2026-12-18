@@ -29,7 +29,7 @@ in one step.
 This command adds a manually entered API key. Local credentials are read
 only when --use-local is explicit (Antigravity is always CLI-only). Use
 'token-usage import' for first-run/local discovery, or 'token-usage
-provider <id>' to create a provider and scan only that provider's login.
+provider add <id>' to create/enable a provider and scan its login.
 
 Examples:
   token-usage add opencode work --key sk-...
@@ -253,12 +253,16 @@ func addToProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader, pro
 	})
 }
 
+var rmYes bool
+
 func init() {
 	addCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "target provider")
 	addCmd.Flags().StringVar(&acctKey, "key", "", "API key (prompts interactively when omitted)")
 	addCmd.Flags().BoolVar(&acctUseLocal, "use-local", false, "reuse the locally detected account")
 	addCmd.Flags().StringVar(&acctOpencodeAuth, "from-opencode", "", "custom: read the key from opencode auth.json (entry id, e.g. minimax-cn)")
 
+	rmCmd.Flags().BoolVar(&rmYes, "yes", false, i18n.T("flag.yes"))
+	rmCmd.ValidArgsFunction = completeUnifiedAccountArgs(false)
 	lsCmd.Flags().StringVarP(&acctProvider, "provider", "p", "", "filter by provider")
 
 	rootCmd.AddCommand(addCmd)

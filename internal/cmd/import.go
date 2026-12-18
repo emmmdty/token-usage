@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,10 +82,13 @@ func runLocalImport(cfg *config.Config, cfgPath string, reader *bufio.Reader, op
 		return nil
 	}
 
+	if !stdinIsTerminal() {
+		return errors.New(i18n.T("error.import.non_interactive"))
+	}
 	options := make([]string, len(cands))
 	selected := make([]bool, len(cands))
 	for i, c := range cands {
-		options[i] = importLabel(c)
+		options[i] = importOptionLabel(c)
 		selected[i] = c.Supported
 	}
 	title := i18n.T("output.import.title")
@@ -98,6 +102,16 @@ func runLocalImport(cfg *config.Config, cfgPath string, reader *bufio.Reader, op
 
 	// Validate selected accounts in parallel before writing anything, so a
 	// dead key or expired OAuth login never becomes a permanent noisy row.
+	validating := 0
+	for i := range cands {
+		if selected[i] && cands[i].Supported {
+			validating++
+		}
+	}
+	if validating > 0 {
+		fmt.Println()
+		fmt.Println("  " + i18n.T("output.import.validating", validating))
+	}
 	validation := make([]error, len(cands))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 6)
@@ -173,15 +187,42 @@ func importView(c localtools.Candidate) importCandidateView {
 	}
 }
 
+func importKindLabel(kind string) string {
+	switch kind {
+	case string(localtools.KindAPIKey):
+		return i18n.T("output.import.kind.api_key")
+	case string(localtools.KindOAuth):
+		return i18n.T("output.import.kind.oauth")
+	case string(localtools.KindPlatform):
+		return i18n.T("output.import.kind.platform_token")
+	default:
+		return kind
+	}
+}
+
 func importLabel(c localtools.Candidate) string {
 	status := ""
 	if !c.Supported {
 		status = "  ! " + c.Reason
 	} else if c.Active {
-		status = "  (active)"
+		status = "  (" + i18n.T("output.import.active") + ")"
 	}
 	return display.SanitizeControl(fmt.Sprintf("%s → %s / %s [%s]%s",
-		c.ToolLabel, c.Target.ProviderID, display.MaskAccount(c.AccountName()), c.Kind, status))
+		c.ToolLabel, c.Target.ProviderID, display.MaskAccount(c.AccountName()), importKindLabel(string(c.Kind)), status))
+}
+
+// importOptionLabel adds a distinguishing detail for duplicate-looking
+// candidates (several credentials for the same provider/source).
+func importOptionLabel(c localtools.Candidate) string {
+	label := importLabel(c)
+	if c.Kind == localtools.KindAPIKey {
+		if keyID := auth.ExtractKeyID(c.Secret); keyID != "" {
+			label += "  sk-..." + display.SanitizeControl(keyID)
+		}
+	} else if c.LocalRef != "" {
+		label += "  [" + display.SanitizeControl(c.LocalRef) + "]"
+	}
+	return label
 }
 
 func printImportTable(cands []localtools.Candidate) {

@@ -371,6 +371,47 @@ func (s *Store) updateAccountRawLocked(id string, raw []byte, doc *AuthDoc) erro
 	return fsutil.WriteFileAtomic(s.AccountPath(id), raw, 0600)
 }
 
+// RenameAccount changes a managed snapshot's display name without touching
+// its raw auth bytes or any active login.
+func (s *Store) RenameAccount(query, newName string) (StoredAccount, error) {
+	var renamed StoredAccount
+	err := s.WithLock(func() error {
+		meta, err := s.loadMeta()
+		if err != nil {
+			return err
+		}
+		am, ok, err := s.findByNameLocked(meta, query)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%s", i18n.T("codex.error.account_not_found", query))
+		}
+		newName = strings.TrimSpace(newName)
+		if err := validAccountName(newName); err != nil {
+			return err
+		}
+		if !strings.EqualFold(newName, am.Name) {
+			if _, exists, _ := s.findByNameLocked(meta, newName); exists {
+				return fmt.Errorf("%s", i18n.T("codex.error.name_conflict", newName))
+			}
+		}
+		am.Name = newName
+		am.UpdatedAt = time.Now().UTC()
+		meta.Accounts[am.ID] = am
+		if err := s.saveMeta(meta); err != nil {
+			return err
+		}
+		raw, doc, err := ReadAuthFile(s.AccountPath(am.ID))
+		if err != nil {
+			return err
+		}
+		renamed = StoredAccount{ID: am.ID, Name: newName, Path: s.AccountPath(am.ID), Raw: raw, Doc: doc, UpdatedAt: am.UpdatedAt}
+		return nil
+	})
+	return renamed, err
+}
+
 // RemoveAccount deletes a managed snapshot. It never touches the active
 // $CODEX_HOME/auth.json.
 func (s *Store) RemoveAccount(query string) (StoredAccount, error) {

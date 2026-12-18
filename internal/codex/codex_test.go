@@ -91,6 +91,35 @@ func TestParseAuthRejectsNonAuthJSON(t *testing.T) {
 	}
 }
 
+func TestStoreRenameAccount(t *testing.T) {
+	store := NewStore(t.TempDir())
+	exp := time.Now().Add(time.Hour)
+	rawA := testAuthRaw(t, "", "refresh-a", "alice@example.com", "acct-a", exp, "")
+	rawB := testAuthRaw(t, "", "refresh-b", "bob@example.com", "acct-b", exp, "")
+	if _, err := store.SaveAccount(rawA, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveAccount(rawB, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := store.RenameAccount("alice", "alice-new")
+	if err != nil {
+		t.Fatalf("RenameAccount: %v", err)
+	}
+	if renamed.Name != "alice-new" || string(renamed.Raw) != string(rawA) {
+		t.Fatalf("renamed = %+v", renamed)
+	}
+	if _, err := store.FindAccount("alice-new"); err != nil {
+		t.Fatalf("new name not resolvable: %v", err)
+	}
+	if _, err := store.FindAccount("alice"); err == nil {
+		t.Fatal("old name still resolves")
+	}
+	if _, err := store.RenameAccount("bob", "alice-new"); err == nil {
+		t.Fatal("expected name conflict")
+	}
+}
+
 func TestStoreSaveListRemoveAndPermissions(t *testing.T) {
 	store := NewStore(t.TempDir())
 	raw := testAuthRaw(t, "", "refresh-a", "alice@example.com", "acct-a", time.Now().Add(time.Hour), "")
