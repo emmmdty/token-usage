@@ -14,6 +14,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
+	"github.com/emmmdty/token-usage/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -100,7 +101,6 @@ and Antigravity quota windows), network reachability, and opencode's auth.json
 presence.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		theme := newDoctorTheme()
 		checks := []doctorCheck{}
 
 		configPath, err := getConfigPath()
@@ -171,32 +171,13 @@ presence.`,
 			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: i18n.T("output.doctor.opencode_auth_warn")})
 		}
 
-		var out strings.Builder
-		for _, c := range checks {
-			icon := theme.okIcon
-			switch c.status {
-			case "WARN":
-				icon = theme.warnIcon
-			case "FAIL":
-				icon = theme.failIcon
-			}
-			fmt.Fprintf(&out, "  %s %-20s %s\n", icon, c.name, c.detail)
-		}
-
-		allOK := true
 		failCount := 0
 		for _, c := range checks {
 			if c.status == "FAIL" {
-				allOK = false
 				failCount++
 			}
 		}
-		if allOK {
-			fmt.Fprintln(&out, "\n  "+i18n.T("output.doctor.all_passed"))
-		} else {
-			fmt.Fprintln(&out, "\n  "+i18n.T("output.doctor.some_failed"))
-		}
-		if err := writeOutput(out.String()); err != nil {
+		if err := writeOutput(renderDoctorReport(checks, tui.CurrentOptions())); err != nil {
 			return err
 		}
 		// Surface failures through the exit code so scripts and CI can act
@@ -206,6 +187,71 @@ presence.`,
 		}
 		return nil
 	},
+}
+
+// renderDoctorReport renders checks with the shared TUI theme and display-width
+// aware columns so CJK names align and long details never overflow.
+func renderDoctorReport(checks []doctorCheck, opts tui.Options) string {
+	theme := tui.ThemeFor(opts)
+	width := opts.Width
+	if width <= 0 {
+		width = 80
+	}
+
+	nameW := tui.DisplayWidth(i18n.T("output.doctor.config_file"))
+	for _, c := range checks {
+		if w := tui.DisplayWidth(c.name); w > nameW {
+			nameW = w
+		}
+	}
+	if maxName := width / 3; maxName >= 12 && nameW > maxName {
+		nameW = maxName
+	}
+	if nameW < 1 {
+		nameW = 1
+	}
+
+	iconW := 1
+	for _, glyph := range []string{theme.Glyphs.StatusOK, theme.Glyphs.StatusWarn, theme.Glyphs.StatusFail} {
+		if w := tui.DisplayWidth(glyph); w > iconW {
+			iconW = w
+		}
+	}
+
+	var out strings.Builder
+	for _, c := range checks {
+		glyph := theme.Glyphs.StatusOK
+		iconStyle := theme.Success
+		switch c.status {
+		case "WARN":
+			glyph = theme.Glyphs.StatusWarn
+			iconStyle = theme.Warning
+		case "FAIL":
+			glyph = theme.Glyphs.StatusFail
+			iconStyle = theme.Danger
+		}
+		icon := iconStyle.Render(tui.PadRight(glyph, iconW))
+		name := theme.Bold.Render(tui.PadRight(tui.Truncate(c.name, nameW, theme.Glyphs.Ellipsis), nameW))
+		prefixWidth := 2 + iconW + 1 + nameW + 1
+		detail := tui.Truncate(c.detail, max(width-prefixWidth, 1), theme.Glyphs.Ellipsis)
+		fmt.Fprintf(&out, "  %s %s %s\n", icon, name, detail)
+	}
+
+	failed := false
+	for _, c := range checks {
+		if c.status == "FAIL" {
+			failed = true
+			break
+		}
+	}
+	verdict := i18n.T("output.doctor.all_passed")
+	verdictStyle := theme.Success
+	if failed {
+		verdict = i18n.T("output.doctor.some_failed")
+		verdictStyle = theme.Danger
+	}
+	out.WriteString("\n  " + verdictStyle.Render(tui.Truncate(verdict, max(width-2, 1), theme.Glyphs.Ellipsis)) + "\n")
+	return out.String()
 }
 
 type doctorCheck struct {
@@ -274,27 +320,6 @@ func checkCodexStatus(cfg *config.Config, checks []doctorCheck) []doctorCheck {
 		})
 	}
 	return checks
-}
-
-type doctorTheme struct {
-	okIcon   string
-	warnIcon string
-	failIcon string
-}
-
-func newDoctorTheme() doctorTheme {
-	if noColor || os.Getenv("NO_COLOR") != "" || !isTerminal() {
-		return doctorTheme{okIcon: "[OK]", warnIcon: "[!!]", failIcon: "[XX]"}
-	}
-	return doctorTheme{okIcon: "\033[32m✓\033[0m", warnIcon: "\033[33m!\033[0m", failIcon: "\033[31m✗\033[0m"}
-}
-
-func isTerminal() bool {
-	fi, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 func init() {

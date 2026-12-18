@@ -329,7 +329,11 @@ account / balance** directly. Account names are masked with the first and
 last characters visible and the middle hidden (generic labels such as main,
 local, and coding-plan stay intact; email domains from `@` onward are never
 shown). Pay-as-you-go accounts are counted separately. A full bar means plenty
-of quota left; an empty red bar means exhausted.
+of quota left; an empty red bar means exhausted. The table adapts to the
+terminal width: long names are truncated first, then reset times are dropped
+and bars shorten, and narrow terminals switch to a compact card view. Accounts
+are separated by a blank line for easier scanning. `NO_COLOR` and non-TTY
+output omit ANSI styling while keeping distinct status glyphs readable.
 
 ### Codex multi-account
 

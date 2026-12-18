@@ -7,11 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/models"
 	"github.com/emmmdty/token-usage/internal/provider"
-	"github.com/mattn/go-runewidth"
 )
 
 type AccountResult struct {
@@ -35,6 +33,17 @@ type AccountResult struct {
 	Error        string
 	Note         string
 }
+
+const (
+	// cell overhead = bar + " " + pct("%3d%%", 4 wide) [+ " " + reset(7 wide)]
+	quotaCellPctOverhead  = 5
+	quotaCellFullOverhead = 13
+	minBarWidth           = 3
+	minTableColWidth      = 9
+	// Row = indent(2) + code + gap(2) + account + gap(2) + 3 columns with
+	// two 2-space gaps between them = 10 fixed columns plus content.
+	tableFixedColumns = 10
+)
 
 // providerCell returns what the provider column shows: the fallback code
 // when a custom name is too long, else the short vendor name.
@@ -64,67 +73,110 @@ func DefaultQuotaStyle() QuotaStyle {
 }
 
 func FormatQuotaOverview(results []AccountResult, style QuotaStyle) string {
-	theme := NewTheme()
-	width := GetTerminalWidth()
+	return FormatQuotaOverviewWithOptions(results, style, CurrentOptions())
+}
+
+// FormatQuotaOverviewWithOptions renders with explicit capabilities so
+// tests and alternate writers can pin width and glyph support.
+func FormatQuotaOverviewWithOptions(results []AccountResult, style QuotaStyle, opts Options) string {
+	theme := ThemeFor(opts)
+	width := opts.Width
+	if width <= 0 {
+		width = 80
+	}
 
 	if len(results) == 0 {
 		return theme.Muted.Render("  " + i18n.T("tui.empty") + "\n")
 	}
 
 	if width < 60 {
-		return formatCompact(results, style, theme)
+		return formatCompact(results, style, theme, width)
 	}
-	return formatTable(results, style, theme, width)
+	layout, ok := newTableLayout(results, width)
+	if !ok {
+		return formatCompact(results, style, theme, width)
+	}
+	return formatTable(results, style, theme, layout)
 }
 
-func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width int) string {
-	var b strings.Builder
+// tableLayout is the resolved column geometry for one render.
+type tableLayout struct {
+	width     int
+	codeW     int
+	acctW     int
+	colWidth  int
+	barWidth  int
+	showReset bool
+}
 
+func (l tableLayout) rowWidth() int {
+	return tableFixedColumns + l.codeW + l.acctW + 3*l.colWidth
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// newTableLayout caps name columns so long emails/labels cannot squeeze the
+// quota columns to zero. Returns false when the table cannot fit cleanly.
+func newTableLayout(results []AccountResult, width int) (tableLayout, bool) {
+	codeMax := clampInt(width/6, 10, 18)
+	acctMax := clampInt(width/5, 12, 24)
 	codeW := computeCodeWidth(results)
+	if codeW > codeMax {
+		codeW = codeMax
+	}
 	acctW := computeAccountWidth(results)
-
-	usable := width - 2
-	if usable < 40 {
-		usable = 40
+	if acctW > acctMax {
+		acctW = acctMax
 	}
 
-	// Row anatomy: indent(2) code(codeW) gap(2) account(acctW)
-	// gap(2) col gap(2) col gap(2) col.
-	fixedTotal := 2 + codeW + 2 + acctW + 2 + 2 + 2
-	availCols := usable - fixedTotal
-	if availCols < 0 {
-		availCols = 0
+	availCols := width - (tableFixedColumns + codeW + acctW)
+	if availCols < 3*minTableColWidth {
+		return tableLayout{}, false
 	}
 	colWidth := availCols / 3
-	if colWidth < 8 {
-		colWidth = 8
+
+	layout := tableLayout{
+		width:    width,
+		codeW:    codeW,
+		acctW:    acctW,
+		colWidth: colWidth,
 	}
-
-	// cell = bar + " " + pct("%3d%%"=4) + " " + reset(7 fixed)
-	// so barWidth = colWidth - (1+4+1+7) = colWidth - 13
-	barWidth := colWidth - 13
-	if barWidth < 0 {
-		barWidth = 0
+	switch {
+	case colWidth >= quotaCellFullOverhead+minBarWidth:
+		layout.showReset = true
+		layout.barWidth = colWidth - quotaCellFullOverhead
+	case colWidth >= quotaCellPctOverhead+minBarWidth:
+		layout.barWidth = colWidth - quotaCellPctOverhead
+	default:
+		return tableLayout{}, false
 	}
+	return layout, true
+}
 
-	b.WriteString(theme.Title.Render("  "+i18n.T("tui.title")+"  ") + theme.Muted.Render(i18n.T("tui.refreshed", time.Now().Format("15:04:05"))) + "\n\n")
+func formatTable(results []AccountResult, style QuotaStyle, theme Theme, layout tableLayout) string {
+	var b strings.Builder
 
-	// 表头与内容对齐：所有列标签与数据列同宽且左对齐。
+	b.WriteString(theme.Title.Render("  "+i18n.T("tui.title")) + theme.Muted.Render("  ·  "+i18n.T("tui.refreshed", time.Now().Format("15:04:05"))) + "\n\n")
+
 	header := "  " +
-		lipgloss.PlaceHorizontal(codeW, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.provider"))) +
-		"  " +
-		lipgloss.PlaceHorizontal(acctW, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.account"))) +
-		"  " +
-		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.5h"))) +
-		"  " +
-		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.weekly"))) +
-		"  " +
-		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.monthly"))) +
-		"\n"
-	sepLen := 2 + codeW + 2 + acctW + 2 + 3*colWidth + 2
-	if sepLen > usable {
-		sepLen = usable
+		theme.Header.Render(PadRight(i18n.T("tui.header.provider"), layout.codeW)) + "  " +
+		theme.Header.Render(PadRight(i18n.T("tui.header.account"), layout.acctW)) + "  " +
+		theme.Header.Render(PadRight(i18n.T("tui.header.5h"), layout.colWidth)) + "  " +
+		theme.Header.Render(PadRight(i18n.T("tui.header.weekly"), layout.colWidth)) + "  " +
+		theme.Header.Render(PadRight(i18n.T("tui.header.monthly"), layout.colWidth)) + "\n"
+	sepLen := layout.rowWidth() - 2
+	if sepLen < 0 {
+		sepLen = 0
 	}
+	separator := "  " + theme.Border.Render(strings.Repeat(theme.Glyphs.Rule, sepLen)) + "\n"
 
 	groups, showGroups := groupResultsByMode(results)
 	wroteTokenHeader := false
@@ -133,12 +185,15 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 			if gi > 0 {
 				b.WriteString("\n")
 			}
-			b.WriteString("  " + theme.Header.Render(group.label) + "\n")
+			b.WriteString("  " + theme.Section.Render(Truncate(group.label, layout.width-2, theme.Glyphs.Ellipsis)) + "\n")
 		}
 		if group.mode == "payg" {
-			b.WriteString(paygHeader(codeW, acctW, sepLen, theme))
-			for _, result := range group.items {
-				b.WriteString(formatPaygRow(result, codeW, acctW, theme))
+			b.WriteString(paygHeader(layout, theme))
+			for i, result := range group.items {
+				if i > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(formatPaygRow(result, layout, theme))
 			}
 			// A following unknown-mode group must not inherit the balance
 			// header; let the next group print a fresh quota header.
@@ -147,31 +202,32 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, width i
 		}
 		if !wroteTokenHeader {
 			b.WriteString(header)
-			b.WriteString("  " + theme.Border.Render(strings.Repeat("─", sepLen)) + "\n")
+			b.WriteString(separator)
 			wroteTokenHeader = true
 		}
-		for _, result := range group.items {
+		for i, result := range group.items {
+			if i > 0 {
+				b.WriteString("\n")
+			}
 			if result.Error != "" {
-				b.WriteString(formatErrorRow(result, codeW, acctW, theme))
+				b.WriteString(formatErrorRow(result, layout, theme))
 			} else {
-				b.WriteString(formatQuotaRow(result, codeW, acctW, colWidth, barWidth, style, theme))
+				b.WriteString(formatQuotaRow(result, layout, style, theme))
 			}
 		}
 	}
 
 	// 图例：提供商代码 -> 完整名称。
-	for _, line := range legendLines(results) {
-		b.WriteString("  " + theme.Muted.Render(line) + "\n")
+	legends := legendLines(results)
+	if len(legends) > 0 {
+		b.WriteString("\n")
+	}
+	for _, line := range legends {
+		b.WriteString("  " + theme.Muted.Render(Truncate(line, max(layout.width-2, 1), theme.Glyphs.Ellipsis)) + "\n")
 	}
 
 	b.WriteString("\n")
-	summary := computeSummary(results, style)
-	b.WriteString("  " + theme.Muted.Render(summary) + "\n")
-
-	b.WriteString("\n  " + theme.Success.Render("●") + theme.Muted.Render(" "+i18n.T("tui.legend.healthy")+"  ") +
-		theme.Warning.Render("▲") + theme.Muted.Render(" "+i18n.T("tui.legend.warning")+"  ") +
-		theme.Danger.Render("●") + theme.Muted.Render(" "+i18n.T("tui.legend.critical")) + "\n")
-
+	b.WriteString(renderSummaryLines(results, style, theme, layout.width-2))
 	return b.String()
 }
 
@@ -227,23 +283,23 @@ func legendLines(results []AccountResult) []string {
 }
 
 func computeCodeWidth(results []AccountResult) int {
-	w := runewidth.StringWidth(i18n.T("tui.header.provider"))
+	w := DisplayWidth(i18n.T("tui.header.provider"))
 	for _, r := range results {
-		if cw := runewidth.StringWidth(providerCell(r)); cw > w {
+		if cw := DisplayWidth(providerCell(r)); cw > w {
 			w = cw
 		}
 	}
-	return w + 2
+	return w
 }
 
 func computeAccountWidth(results []AccountResult) int {
-	w := runewidth.StringWidth(i18n.T("tui.header.account"))
+	w := DisplayWidth(i18n.T("tui.header.account"))
 	for _, r := range results {
-		if aw := runewidth.StringWidth(accountCell(r)); aw > w {
+		if aw := DisplayWidth(accountCell(r)); aw > w {
 			w = aw
 		}
 	}
-	return w + 2
+	return w
 }
 
 // resultGroup is one visual section of the quota table.
@@ -315,50 +371,89 @@ func modeHeading(mode string) string {
 	}
 }
 
-func formatCompact(results []AccountResult, style QuotaStyle, theme Theme) string {
+func formatCompact(results []AccountResult, style QuotaStyle, theme Theme, width int) string {
 	var b strings.Builder
-	b.WriteString("  " + i18n.T("tui.compact.title") + "\n")
+	inner := max(width-2, 1)
+	ellipsis := theme.Glyphs.Ellipsis
+
+	b.WriteString("  " + theme.Title.Render(Truncate(i18n.T("tui.compact.title"), inner, ellipsis)) + "\n")
 
 	groups, showGroups := groupResultsByMode(results)
 	for _, group := range groups {
 		b.WriteString("\n")
 		if showGroups {
-			b.WriteString("  " + theme.Header.Render(group.label) + "\n\n")
+			b.WriteString("  " + theme.Section.Render(Truncate(group.label, inner, ellipsis)) + "\n\n")
 		}
-		for _, result := range group.items {
+		for i, result := range group.items {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			name := Truncate(result.Name, inner, ellipsis)
 			if group.mode == "payg" {
 				if result.Error != "" {
-					b.WriteString(fmt.Sprintf("  %s  %s\n", theme.Bold.Render(result.Name), theme.Error.Render(i18n.T("tui.error"))))
-					b.WriteString(fmt.Sprintf("    %s\n", theme.Muted.Render(truncateError(result.Error, 40))))
+					writeCompactError(&b, name, result.Error, theme, width, ellipsis)
 				} else {
-					b.WriteString(fmt.Sprintf("  %s\n", theme.Bold.Render(result.Name)))
+					b.WriteString("  " + theme.Bold.Render(name) + "\n")
 					balance := balanceText(result.Note)
 					if balance == "" {
 						balance = "n/a"
 					}
-					b.WriteString(fmt.Sprintf("    %s: %s\n", i18n.T("tui.label.balance"), theme.Muted.Render(truncateError(balance, 60))))
+					line := i18n.T("tui.label.balance") + ": " + balance
+					b.WriteString("    " + theme.Muted.Render(Truncate(line, max(width-4, 1), ellipsis)) + "\n")
 				}
 				continue
 			}
 			if result.Error != "" {
-				b.WriteString(fmt.Sprintf("  %s  %s\n", theme.Bold.Render(result.Name), theme.Error.Render(i18n.T("tui.error"))))
-				b.WriteString(fmt.Sprintf("    %s\n", theme.Muted.Render(truncateError(result.Error, 40))))
-			} else {
-				b.WriteString(fmt.Sprintf("  %s\n", theme.Bold.Render(result.Name)))
-				b.WriteString(fmt.Sprintf("    5H: %s  W: %s  M: %s\n",
-					formatPercentCompact(result.Usage.Rolling, style, theme),
-					formatPercentCompact(result.Usage.Weekly, style, theme),
-					formatPercentCompact(result.Usage.Monthly, style, theme)))
-				if result.Note != "" {
-					b.WriteString(fmt.Sprintf("    %s\n", theme.Muted.Render(truncateError(result.Note, 60))))
-				}
+				writeCompactError(&b, name, result.Error, theme, width, ellipsis)
+				continue
+			}
+			b.WriteString("  " + theme.Bold.Render(name) + "\n")
+			writeCompactWindows(&b, result, style, theme, width)
+			if result.Note != "" {
+				b.WriteString("    " + theme.Muted.Render(Truncate(result.Note, max(width-4, 1), ellipsis)) + "\n")
 			}
 		}
 	}
 
-	summary := computeSummary(results, style)
-	b.WriteString("\n  " + theme.Muted.Render(summary) + "\n")
+	b.WriteString("\n")
+	b.WriteString(renderSummaryLines(results, style, theme, inner))
 	return b.String()
+}
+
+func writeCompactError(b *strings.Builder, name, detail string, theme Theme, width int, ellipsis string) {
+	label := i18n.T("tui.error")
+	available := width - 2 - DisplayWidth(label) - 2
+	if available >= 1 {
+		b.WriteString("  " + theme.Bold.Render(Truncate(name, available, ellipsis)) + "  " + theme.Error.Render(label) + "\n")
+	} else {
+		b.WriteString("  " + theme.Bold.Render(Truncate(name, max(width-2, 1), ellipsis)) + "\n")
+		b.WriteString("  " + theme.Error.Render(Truncate(label, max(width-2, 1), ellipsis)) + "\n")
+	}
+	b.WriteString("    " + theme.Muted.Render(Truncate(detail, max(width-4, 1), ellipsis)) + "\n")
+}
+
+func writeCompactWindows(b *strings.Builder, result AccountResult, style QuotaStyle, theme Theme, width int) {
+	labels := [3]string{
+		i18n.T("tui.compact.5h"),
+		i18n.T("tui.compact.weekly"),
+		i18n.T("tui.compact.monthly"),
+	}
+	windows := [3]models.QuotaWindow{
+		result.Usage.Rolling,
+		result.Usage.Weekly,
+		result.Usage.Monthly,
+	}
+	if width >= 40 {
+		line := "    " +
+			labels[0] + ": " + formatPercentCompact(windows[0], style, theme) + "  " +
+			labels[1] + ": " + formatPercentCompact(windows[1], style, theme) + "  " +
+			labels[2] + ": " + formatPercentCompact(windows[2], style, theme)
+		b.WriteString(line + "\n")
+		return
+	}
+	for i := range labels {
+		b.WriteString("    " + labels[i] + ": " + formatPercentCompact(windows[i], style, theme) + "\n")
+	}
 }
 
 func formatPercentCompact(window models.QuotaWindow, style QuotaStyle, theme Theme) string {
@@ -377,33 +472,43 @@ func formatPercentCompact(window models.QuotaWindow, style QuotaStyle, theme The
 	return formatRemainingPercent(window.Percent, style, theme)
 }
 
-func formatErrorRow(result AccountResult, codeW, acctW int, theme Theme) string {
-	code := providerCell(result)
-	name := theme.Bold.Render(padRight(code, codeW) + "  " + padRight(accountCell(result), acctW))
-	errText := theme.Error.Render("✗ " + truncateError(result.Error, 50))
-	return fmt.Sprintf("  %s  %s\n", name, errText)
+func formatErrorRow(result AccountResult, layout tableLayout, theme Theme) string {
+	ellipsis := theme.Glyphs.Ellipsis
+	code := PadRight(Truncate(providerCell(result), layout.codeW, ellipsis), layout.codeW)
+	acct := PadRight(Truncate(accountCell(result), layout.acctW, ellipsis), layout.acctW)
+	name := theme.Provider.Render(code) + "  " + theme.Bold.Render(acct)
+	prefix := "  " + name + "  "
+	remaining := layout.width - DisplayWidth(code) - layout.acctW - 6
+	errText := theme.Error.Render(theme.Glyphs.Error + " " + Truncate(result.Error, max(remaining, 1), ellipsis))
+	return prefix + errText + "\n"
 }
 
-func paygHeader(codeW, acctW, sepLen int, theme Theme) string {
+func paygHeader(layout tableLayout, theme Theme) string {
 	header := "  " +
-		lipgloss.PlaceHorizontal(codeW, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.provider"))) +
-		"  " +
-		lipgloss.PlaceHorizontal(acctW, lipgloss.Left, theme.Header.Render(i18n.T("tui.header.account"))) +
-		"  " +
+		theme.Header.Render(PadRight(i18n.T("tui.header.provider"), layout.codeW)) + "  " +
+		theme.Header.Render(PadRight(i18n.T("tui.header.account"), layout.acctW)) + "  " +
 		theme.Header.Render(i18n.T("tui.header.balance")) + "\n"
-	return header + "  " + theme.Border.Render(strings.Repeat("─", sepLen)) + "\n"
+	sepLen := layout.rowWidth() - 2
+	if sepLen < 0 {
+		sepLen = 0
+	}
+	return header + "  " + theme.Border.Render(strings.Repeat(theme.Glyphs.Rule, sepLen)) + "\n"
 }
 
-func formatPaygRow(result AccountResult, codeW, acctW int, theme Theme) string {
-	name := theme.Bold.Render(padRight(providerCell(result), codeW) + "  " + padRight(accountCell(result), acctW))
+func formatPaygRow(result AccountResult, layout tableLayout, theme Theme) string {
+	ellipsis := theme.Glyphs.Ellipsis
+	code := PadRight(Truncate(providerCell(result), layout.codeW, ellipsis), layout.codeW)
+	acct := PadRight(Truncate(accountCell(result), layout.acctW, ellipsis), layout.acctW)
+	name := theme.Provider.Render(code) + "  " + theme.Bold.Render(acct)
+	remaining := layout.width - (6 + layout.codeW + layout.acctW)
 	if result.Error != "" {
-		return fmt.Sprintf("  %s  %s\n", name, theme.Error.Render("✗ "+truncateError(result.Error, 60)))
+		return "  " + name + "  " + theme.Error.Render(theme.Glyphs.Error+" "+Truncate(result.Error, max(remaining, 1), ellipsis)) + "\n"
 	}
 	balance := balanceText(result.Note)
 	if balance == "" {
 		balance = "n/a"
 	}
-	return fmt.Sprintf("  %s  %s\n", name, theme.Account.Render(balance))
+	return "  " + name + "  " + theme.Account.Render(Truncate(balance, max(remaining, 1), ellipsis)) + "\n"
 }
 
 // balanceText removes the redundant label when the value already sits under
@@ -416,51 +521,69 @@ func balanceText(note string) string {
 	return note
 }
 
-func formatQuotaRow(result AccountResult, codeW, acctW, colWidth, barWidth int, style QuotaStyle, theme Theme) string {
-	codeCol := theme.Account.Render(padRight(providerCell(result), codeW))
-	acctCol := theme.Bold.Render(padRight(accountCell(result), acctW))
-	rolling := formatQuotaCell(result.Usage.Rolling, barWidth, style, theme)
-	weekly := formatQuotaCell(result.Usage.Weekly, barWidth, style, theme)
-	monthly := formatQuotaCell(result.Usage.Monthly, barWidth, style, theme)
+func formatQuotaRow(result AccountResult, layout tableLayout, style QuotaStyle, theme Theme) string {
+	ellipsis := theme.Glyphs.Ellipsis
+	code := PadRight(Truncate(providerCell(result), layout.codeW, ellipsis), layout.codeW)
+	acct := PadRight(Truncate(accountCell(result), layout.acctW, ellipsis), layout.acctW)
 
-	row := "  " + codeCol + "  " + acctCol + "  " +
-		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, rolling) +
-		"  " +
-		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, weekly) +
-		"  " +
-		lipgloss.PlaceHorizontal(colWidth, lipgloss.Left, monthly)
+	rolling := formatQuotaCellLayout(result.Usage.Rolling, layout, style, theme)
+	weekly := formatQuotaCellLayout(result.Usage.Weekly, layout, style, theme)
+	monthly := formatQuotaCellLayout(result.Usage.Monthly, layout, style, theme)
+
+	row := "  " + theme.Provider.Render(code) + "  " + theme.Bold.Render(acct) + "  " +
+		rolling + "  " + weekly + "  " + monthly
 
 	if result.Note != "" {
-		row += "\n" + theme.Muted.Render(fmt.Sprintf("    ↳ %s", result.Note))
+		prefix := "    " + theme.Glyphs.Note + " "
+		available := layout.width - DisplayWidth(prefix)
+		row += "\n" + theme.Muted.Render(prefix+Truncate(result.Note, max(available, 1), ellipsis))
 	}
 	return row + "\n"
 }
 
-// formatQuotaCell renders the quota that is LEFT. "none" marks a window the
+func formatQuotaCellLayout(window models.QuotaWindow, layout tableLayout, style QuotaStyle, theme Theme) string {
+	return renderQuotaCell(window, layout.barWidth, layout.showReset, style, theme)
+}
+
+// formatQuotaCell renders a full-width cell (bar + percent + reset) and is
+// kept for callers/tests that do not use the responsive table layout.
+func formatQuotaCell(window models.QuotaWindow, barWidth int, style QuotaStyle, theme Theme) string {
+	return renderQuotaCell(window, barWidth, true, style, theme)
+}
+
+// renderQuotaCell renders the quota that is LEFT. "none" marks a window the
 // provider does not have at all (e.g. Codex monthly), "idle" means no active
 // usage window right now, and everything else (unknown placeholders, empty
 // status) falls back to n/a. Exhausted windows show 0% with an empty bar.
-func formatQuotaCell(window models.QuotaWindow, barWidth int, style QuotaStyle, theme Theme) string {
+func renderQuotaCell(window models.QuotaWindow, barWidth int, showReset bool, style QuotaStyle, theme Theme) string {
+	cellWidth := barWidth + quotaCellPctOverhead
+	if showReset {
+		cellWidth += 7
+	}
 	if window.Status == provider.StatusExhausted {
 		bar := renderBar(0, barWidth, style, theme)
 		pctStr := theme.Danger.Render(fmt.Sprintf("%3d%%", 0))
-		reset := theme.Muted.Render(" " + formatResetTimeFixed(window.ResetsAt))
-		return bar + " " + pctStr + reset
+		if showReset {
+			return bar + " " + pctStr + " " + theme.Muted.Render(formatResetTimeFixed(window.ResetsAt))
+		}
+		return bar + " " + pctStr
 	}
 	if window.Status == provider.StatusNone {
-		return theme.Muted.Render(padRight("  "+i18n.T("tui.none"), barWidth+13))
+		return theme.Muted.Render(PadRight("  "+i18n.T("tui.none"), cellWidth))
 	}
 	if window.Status == "idle" {
-		return theme.Muted.Render(padRight("  "+i18n.T("tui.idle"), barWidth+13))
+		return theme.Muted.Render(PadRight("  "+i18n.T("tui.idle"), cellWidth))
 	}
 	if window.Status != "ok" {
-		return theme.Muted.Render(padRight("n/a", barWidth+13))
+		return theme.Muted.Render(PadRight("n/a", cellWidth))
 	}
 	remaining := remainingPercent(window.Percent)
 	bar := renderBar(remaining, barWidth, style, theme)
 	pct := formatRemainingPercent(window.Percent, style, theme)
-	reset := theme.Muted.Render(" " + formatResetTimeFixed(window.ResetsAt))
-	return bar + " " + pct + reset
+	if showReset {
+		return bar + " " + pct + " " + theme.Muted.Render(formatResetTimeFixed(window.ResetsAt))
+	}
+	return bar + " " + pct
 }
 
 // formatResetTimeFixed returns the reset time padded to a fixed display
@@ -493,8 +616,8 @@ func renderBar(remaining, width int, style QuotaStyle, theme Theme) string {
 		barStyle = theme.Warning
 	}
 
-	filledStr := strings.Repeat("█", filled)
-	emptyStr := strings.Repeat("░", empty)
+	filledStr := strings.Repeat(theme.Glyphs.BarFilled, filled)
+	emptyStr := strings.Repeat(theme.Glyphs.BarEmpty, empty)
 
 	return barStyle.Render(filledStr) + theme.BarEmpty.Render(emptyStr)
 }
@@ -548,70 +671,180 @@ func formatResetTime(resetsAt time.Time) string {
 	return fmt.Sprintf("%dm", minutes)
 }
 
-func padRight(s string, width int) string {
-	sw := runewidth.StringWidth(s)
-	if sw >= width {
-		return s
-	}
-	return s + strings.Repeat(" ", width-sw)
+type summaryCounts struct {
+	total     int
+	healthy   int
+	warnings  int
+	criticals int
+	errors    int
+	unknowns  int
+	payg      int
 }
 
-func computeSummary(results []AccountResult, style QuotaStyle) string {
-	total := len(results)
-	healthy := 0
-	warnings := 0
-	criticals := 0
-	errors := 0
-	unknowns := 0
-	payg := 0
+func countSummary(results []AccountResult, style QuotaStyle) summaryCounts {
+	c := summaryCounts{total: len(results)}
 	for _, r := range results {
 		if r.Error != "" {
-			errors++
+			c.errors++
 			continue
 		}
 		if r.Mode == "payg" {
-			payg++
+			c.payg++
 			continue
 		}
 		maxPercent, hasData := maxKnownPercent(r.Usage)
 		if !hasData {
-			unknowns++
+			c.unknowns++
 			continue
 		}
 		if maxPercent >= style.DangerThreshold {
-			criticals++
+			c.criticals++
 		} else if maxPercent >= style.WarningThreshold {
-			warnings++
+			c.warnings++
 		} else {
-			healthy++
+			c.healthy++
 		}
 	}
+	return c
+}
 
+func computeSummary(results []AccountResult, style QuotaStyle) string {
+	c := countSummary(results, style)
 	parts := []string{}
-	if healthy > 0 {
-		parts = append(parts, i18n.T("tui.summary.healthy", healthy))
+	if c.healthy > 0 {
+		parts = append(parts, i18n.T("tui.summary.healthy", c.healthy))
 	}
-	if warnings > 0 {
-		parts = append(parts, i18n.T("tui.summary.warning", warnings))
+	if c.warnings > 0 {
+		parts = append(parts, i18n.T("tui.summary.warning", c.warnings))
 	}
-	if criticals > 0 {
-		parts = append(parts, i18n.T("tui.summary.critical", criticals))
+	if c.criticals > 0 {
+		parts = append(parts, i18n.T("tui.summary.critical", c.criticals))
 	}
-	if payg > 0 {
-		parts = append(parts, i18n.T("tui.summary.payg", payg))
+	if c.payg > 0 {
+		parts = append(parts, i18n.T("tui.summary.payg", c.payg))
 	}
-	if unknowns > 0 {
-		parts = append(parts, i18n.T("tui.summary.unknown", unknowns))
+	if c.unknowns > 0 {
+		parts = append(parts, i18n.T("tui.summary.unknown", c.unknowns))
 	}
-	if errors > 0 {
-		parts = append(parts, i18n.T("tui.summary.error", errors))
+	if c.errors > 0 {
+		parts = append(parts, i18n.T("tui.summary.error", c.errors))
 	}
 
-	noun := i18n.T("tui.summary.accounts", total)
-	if total == 1 {
-		noun = i18n.T("tui.summary.account", total)
+	noun := i18n.T("tui.summary.accounts", c.total)
+	if c.total == 1 {
+		noun = i18n.T("tui.summary.account", c.total)
 	}
 	return fmt.Sprintf("%s  %s", noun, strings.Join(parts, "  "))
+}
+
+type summaryPart struct {
+	text string
+	kind int
+}
+
+const (
+	summaryNeutral = iota
+	summaryHealthy
+	summaryWarning
+	summaryCritical
+	summaryPayg
+	summaryUnknown
+	summaryError
+)
+
+func summaryParts(results []AccountResult, style QuotaStyle) []summaryPart {
+	c := countSummary(results, style)
+	parts := make([]summaryPart, 0, 7)
+	noun := i18n.T("tui.summary.accounts", c.total)
+	if c.total == 1 {
+		noun = i18n.T("tui.summary.account", c.total)
+	}
+	parts = append(parts, summaryPart{text: noun, kind: summaryNeutral})
+	if c.healthy > 0 {
+		parts = append(parts, summaryPart{text: i18n.T("tui.summary.healthy", c.healthy), kind: summaryHealthy})
+	}
+	if c.warnings > 0 {
+		parts = append(parts, summaryPart{text: i18n.T("tui.summary.warning", c.warnings), kind: summaryWarning})
+	}
+	if c.criticals > 0 {
+		parts = append(parts, summaryPart{text: i18n.T("tui.summary.critical", c.criticals), kind: summaryCritical})
+	}
+	if c.payg > 0 {
+		parts = append(parts, summaryPart{text: i18n.T("tui.summary.payg", c.payg), kind: summaryPayg})
+	}
+	if c.unknowns > 0 {
+		parts = append(parts, summaryPart{text: i18n.T("tui.summary.unknown", c.unknowns), kind: summaryUnknown})
+	}
+	if c.errors > 0 {
+		parts = append(parts, summaryPart{text: i18n.T("tui.summary.error", c.errors), kind: summaryError})
+	}
+	return parts
+}
+
+func (p summaryPart) render(theme Theme) string {
+	switch p.kind {
+	case summaryHealthy:
+		return theme.Success.Render(theme.Glyphs.Healthy+" ") + theme.Muted.Render(p.text)
+	case summaryWarning:
+		return theme.Warning.Render(theme.Glyphs.Warning+" ") + theme.Muted.Render(p.text)
+	case summaryCritical:
+		return theme.Danger.Render(theme.Glyphs.Critical+" ") + theme.Muted.Render(p.text)
+	case summaryPayg:
+		return theme.Account.Render(p.text)
+	case summaryUnknown:
+		return theme.Muted.Render(p.text)
+	case summaryError:
+		return theme.Error.Render(theme.Glyphs.Error + " " + p.text)
+	default:
+		return theme.Muted.Render(p.text)
+	}
+}
+
+func (p summaryPart) plainWidth(theme Theme) int {
+	prefix := ""
+	switch p.kind {
+	case summaryHealthy:
+		prefix = theme.Glyphs.Healthy + " "
+	case summaryWarning:
+		prefix = theme.Glyphs.Warning + " "
+	case summaryCritical:
+		prefix = theme.Glyphs.Critical + " "
+	case summaryError:
+		prefix = theme.Glyphs.Error + " "
+	}
+	return DisplayWidth(prefix) + DisplayWidth(p.text)
+}
+
+// renderSummaryLines renders status counts with colour/glyph markers and
+// wraps them to the available width. The leading indent is included, and
+// continuation lines keep the same two-space indent.
+func renderSummaryLines(results []AccountResult, style QuotaStyle, theme Theme, width int) string {
+	parts := summaryParts(results, style)
+	maxWidth := max(width, 12)
+	var b strings.Builder
+	lineWidth := 0
+	for i, part := range parts {
+		separator := ""
+		if i > 0 {
+			separator = "  "
+		}
+		partWidth := part.plainWidth(theme)
+		sepWidth := DisplayWidth(separator)
+		if i > 0 && lineWidth > 0 && lineWidth+sepWidth+partWidth > maxWidth {
+			b.WriteString("\n  ")
+			lineWidth = 0
+			separator = ""
+			sepWidth = 0
+		} else if i == 0 {
+			b.WriteString("  ")
+			lineWidth = 2
+		}
+		b.WriteString(separator)
+		b.WriteString(part.render(theme))
+		lineWidth += sepWidth + partWidth
+	}
+	b.WriteString("\n")
+	return b.String()
 }
 
 // maxKnownPercent returns the highest percentage across windows that carry
@@ -644,20 +877,5 @@ func maxKnownPercent(u *models.Usage) (int, bool) {
 }
 
 func truncateError(s string, maxLen int) string {
-	w := runewidth.StringWidth(s)
-	if w <= maxLen {
-		return s
-	}
-	truncated := ""
-	current := 0
-	for _, r := range s {
-		rw := runewidth.RuneWidth(r)
-		if current+rw+1 > maxLen {
-			truncated += "…"
-			break
-		}
-		truncated += string(r)
-		current += rw
-	}
-	return truncated
+	return Truncate(s, maxLen, "…")
 }

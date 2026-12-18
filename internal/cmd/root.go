@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"errors"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/envutil"
@@ -27,7 +26,6 @@ import (
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/emmmdty/token-usage/internal/tui"
 	"github.com/emmmdty/token-usage/internal/version"
-	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -56,12 +54,7 @@ alphabetically.`,
 	Args:    cobra.MaximumNArgs(1),
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		provider.SetForceRefresh(refreshCache)
-		if noColor || os.Getenv("NO_COLOR") != "" {
-			lipgloss.SetColorProfile(termenv.Ascii)
-			tui.DisableColor()
-		}
-		if !term.IsTerminal(int(os.Stdout.Fd())) {
-			lipgloss.SetColorProfile(termenv.Ascii)
+		if noColor || outputFile != "" || os.Getenv("NO_COLOR") != "" || !term.IsTerminal(int(os.Stdout.Fd())) {
 			tui.DisableColor()
 		}
 	},

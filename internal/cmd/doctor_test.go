@@ -9,6 +9,7 @@ import (
 
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/provider"
+	"github.com/emmmdty/token-usage/internal/tui"
 )
 
 // doctorOverrides isolates doctor from the real user environment: the config
@@ -178,5 +179,41 @@ func TestDoctorReadOnlyFreshConfig(t *testing.T) {
 	_ = doctorCmd.RunE(doctorCmd, []string{})
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatalf("doctor created config file: %v", err)
+	}
+}
+
+func TestRenderDoctorReportWidthAndFallbacks(t *testing.T) {
+	checks := []doctorCheck{
+		{name: "配置路径", status: "OK", detail: "/home/user/.config/token-usage/config.yaml"},
+		{name: "network", status: "WARN", detail: strings.Repeat("very long detail ", 8)},
+		{name: "broken", status: "FAIL", detail: "boom"},
+	}
+
+	out := renderDoctorReport(checks, tui.Options{Width: 56, Color: false, Unicode: true})
+	if strings.Contains(out, "\033") {
+		t.Errorf("color-free doctor output contains ANSI escapes: %q", out)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		if w := tui.DisplayWidth(line); w > 56 {
+			t.Errorf("doctor line width %d exceeds 56: %q", w, line)
+		}
+	}
+	for _, want := range []string{"配置路径", "network", "boom", "…", "Some checks failed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor output missing %q:\n%s", want, out)
+		}
+	}
+
+	ascii := renderDoctorReport(checks, tui.Options{Width: 56, Color: false, Unicode: false})
+	for _, glyph := range []string{"✓", "✗", "…"} {
+		if strings.Contains(ascii, glyph) {
+			t.Errorf("ASCII doctor output should not contain %q:\n%s", glyph, ascii)
+		}
+	}
+	if !strings.Contains(ascii, "OK") || !strings.Contains(ascii, "X") {
+		t.Errorf("ASCII doctor output should keep readable status glyphs:\n%s", ascii)
 	}
 }

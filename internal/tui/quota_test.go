@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -404,7 +405,10 @@ func TestQuotaTableColumnAlignment(t *testing.T) {
 	}
 	header := lines[2]
 	row1 := lines[4]
-	row2 := lines[5]
+	row2 := lines[6]
+	if strings.TrimSpace(lines[5]) != "" {
+		t.Errorf("expected a blank line between rows, got %q", lines[5])
+	}
 
 	strip := func(s string) string {
 		var b strings.Builder
@@ -592,6 +596,155 @@ func stripANSI(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+func TestFormatQuotaOverviewRespectsWidth(t *testing.T) {
+	results := []AccountResult{
+		{
+			Name:         "very-long-provider-name",
+			AccountLabel: "very-long-account-label@example.com",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 35, ResetsAt: time.Now().Add(8 * time.Hour)},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 12, ResetsAt: time.Now().Add(5 * 24 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 8, ResetsAt: time.Now().Add(23 * 24 * time.Hour)},
+			},
+			Note: "余额：这是一条非常长的备注，用来确认它不会把表格撑出终端宽度",
+		},
+		{
+			Name:         "生产环境服务商名称",
+			AccountLabel: "测试账户名称",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 85, ResetsAt: time.Now().Add(2 * time.Hour)},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 55, ResetsAt: time.Now().Add(3 * 24 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "none"},
+			},
+		},
+	}
+
+	for _, width := range []int{60, 80, 120, 200} {
+		t.Run(fmt.Sprintf("width-%d", width), func(t *testing.T) {
+			out := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: width, Color: false, Unicode: true})
+			if strings.Contains(out, "\033") {
+				t.Errorf("color-free output contains ANSI escapes: %q", out)
+			}
+			if !strings.Contains(out, "…") {
+				t.Errorf("long names/labels/notes should be truncated with an ellipsis:\n%s", out)
+			}
+			for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+				if w := DisplayWidth(line); w > width {
+					t.Errorf("line width %d exceeds width %d: %q", w, width, line)
+				}
+			}
+		})
+	}
+}
+
+func TestFormatQuotaOverviewColorAndASCIIFallback(t *testing.T) {
+	results := []AccountResult{
+		{
+			Name:          "work",
+			ProviderShort: "Kimi",
+			AccountLabel:  "main",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 35, ResetsAt: time.Now().Add(2 * time.Hour)},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 20, ResetsAt: time.Now().Add(3 * 24 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 10, ResetsAt: time.Now().Add(20 * 24 * time.Hour)},
+			},
+		},
+	}
+
+	ascii := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: 80, Color: false, Unicode: false})
+	if strings.Contains(ascii, "\033") {
+		t.Errorf("color-free output contains ANSI escapes: %q", ascii)
+	}
+	for _, glyph := range []string{"█", "░", "─", "●", "▲", "■", "×", "↳", "…"} {
+		if strings.Contains(ascii, glyph) {
+			t.Errorf("ASCII output should not contain %q:\n%s", glyph, ascii)
+		}
+	}
+	if !strings.Contains(ascii, "#") || !strings.Contains(ascii, "* 1 healthy") {
+		t.Errorf("ASCII output should keep distinct bar/status glyphs:\n%s", ascii)
+	}
+
+	unicodeOut := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: 80, Color: false, Unicode: true})
+	if !strings.Contains(unicodeOut, "█") || !strings.Contains(unicodeOut, "● 1 healthy") {
+		t.Errorf("Unicode output should use the Unicode glyph set:\n%s", unicodeOut)
+	}
+}
+
+func TestFormatQuotaOverviewCompactLabelsLocalized(t *testing.T) {
+	prev := i18n.GetLanguage()
+	i18n.SetLanguage("zh")
+	defer i18n.SetLanguage(prev)
+
+	results := []AccountResult{
+		{
+			Name: "work",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 35},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 12},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 8},
+			},
+		},
+	}
+	out := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: 50, Color: false, Unicode: true})
+	for _, want := range []string{"5H:", "周:", "月:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("compact view missing localized label %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Wk:") || strings.Contains(out, "Mo:") {
+		t.Errorf("compact view should not contain English labels in zh mode:\n%s", out)
+	}
+}
+
+func TestTruncateDisplayWidth(t *testing.T) {
+	tests := []struct {
+		in       string
+		width    int
+		ellipsis string
+		want     string
+	}{
+		{"测试环境", 5, "…", "测试…"},
+		{"测试", 3, "…", "测…"},
+		{"abcdef", 4, "...", "a..."},
+		{"abcdef", 2, "...", ".."},
+		{"short", 10, "…", "short"},
+	}
+	for _, tt := range tests {
+		if got := Truncate(tt.in, tt.width, tt.ellipsis); got != tt.want {
+			t.Errorf("Truncate(%q, %d, %q) = %q, want %q", tt.in, tt.width, tt.ellipsis, got, tt.want)
+		}
+	}
+}
+
+func BenchmarkFormatQuotaOverview(b *testing.B) {
+	results := make([]AccountResult, 0, 12)
+	for i := 0; i < 12; i++ {
+		mode := "token-plan"
+		if i%4 == 3 {
+			mode = "payg"
+		}
+		results = append(results, AccountResult{
+			Name:           fmt.Sprintf("very-long-provider-name-%d", i),
+			ProviderShort:  fmt.Sprintf("Provider%d", i),
+			AccountDisplay: fmt.Sprintf("user%d@example.com", i),
+			Mode:           mode,
+			Note:           "balance: ¥123.45",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 35, ResetsAt: time.Now().Add(8 * time.Hour)},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 62, ResetsAt: time.Now().Add(5 * 24 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 80, ResetsAt: time.Now().Add(23 * 24 * time.Hour)},
+			},
+		})
+	}
+	opts := Options{Width: 80, Color: false, Unicode: true}
+	style := DefaultQuotaStyle()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = FormatQuotaOverviewWithOptions(results, style, opts)
+	}
 }
 
 func TestFormatQuotaCellShowsRemaining(t *testing.T) {
