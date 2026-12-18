@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.13.2`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.14.0`).
 
 ### Go install
 

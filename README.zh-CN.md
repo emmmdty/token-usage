@@ -125,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.13.2` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.14.0` 固定版本）。
 
 ### Go install
 
