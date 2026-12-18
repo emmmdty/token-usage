@@ -33,10 +33,30 @@ if ! command -v golangci-lint >/dev/null 2>&1; then
 fi
 golangci-lint run ./...
 
-echo "==> go test -race"
-TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password \
+# Run tests with a clean PATH like GitHub runners. Otherwise tools installed
+# only on this machine (for example ~/.local/bin/agy or codex) can hide tests
+# that incorrectly depend on host tooling and then fail in CI.
+GO_DIR=$(dirname "$(command -v go)")
+CLEAN_PATH="$GO_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+echo "==> go test -race (clean PATH)"
+PATH="$CLEAN_PATH" \
+    TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password \
     TOKEN_USAGE_KEYRING_DISABLED=1 \
+    TOKEN_USAGE_AGY_BIN= \
+    TOKEN_USAGE_CODEX_BIN= \
     go test -race -count=1 ./...
+
+echo "==> coverage"
+COVERAGE_FILE=coverage.out
+PATH="$CLEAN_PATH" \
+    TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password \
+    TOKEN_USAGE_KEYRING_DISABLED=1 \
+    TOKEN_USAGE_AGY_BIN= \
+    TOKEN_USAGE_CODEX_BIN= \
+    go test -count=1 -coverprofile="$COVERAGE_FILE" -covermode=atomic ./...
+go tool cover -func="$COVERAGE_FILE" | tail -1
+rm -f "$COVERAGE_FILE"
 
 echo "==> cross-compile"
 for goos in linux darwin windows; do

@@ -122,7 +122,7 @@ presence.`,
 				// arkcli availability only matters when a Volcano account
 				// is configured; don't warn users who never enabled it.
 				if volc, ok := cfg.Providers["volcengine"]; ok && volc.Enabled && len(volc.Accounts) > 0 {
-					if provider.ArkcliAvailable() {
+					if doctorArkcliAvailable() {
 						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.arkcli"), status: "OK", detail: i18n.T("output.doctor.arkcli_ok")})
 					} else {
 						checks = append(checks, doctorCheck{
@@ -136,7 +136,7 @@ presence.`,
 				// Antigravity needs its official CLI on PATH; only warn
 				// when an account actually depends on it.
 				if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && len(ag.Accounts) > 0 {
-					if provider.AntigravityAvailable() {
+					if antigravityAvailable() {
 						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "OK", detail: i18n.T("output.doctor.agy_ok")})
 					} else {
 						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "WARN", detail: i18n.T("output.doctor.agy_warn")})

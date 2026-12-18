@@ -134,7 +134,7 @@ func resolveLocalKey(cfg *config.Config, providerID, account string) (func() (*p
 	// Antigravity has no credential file to read: its quota is served by
 	// the official CLI, which owns the OAuth login.
 	if providerID == "antigravity" {
-		if !provider.AntigravityAvailable() {
+		if !antigravityAvailable() {
 			return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.cli_required"))
 		}
 		p := provider.NewAntigravityProvider()
@@ -713,11 +713,12 @@ type queryResult struct {
 // not hold the entire report hostage. Variable for test injection.
 var queryOverallTimeout = 60 * time.Second
 
-// arkcliAvailable and bailianAvailable are variables so target-building tests
-// can simulate an installed official CLI without shelling out.
+// CLI availability probes are variables so target-building tests can simulate
+// installed or missing official CLIs without depending on the host PATH.
 var (
-	arkcliAvailable  = provider.ArkcliAvailable
-	bailianAvailable = provider.BailianAvailable
+	arkcliAvailable      = provider.ArkcliAvailable
+	bailianAvailable     = provider.BailianAvailable
+	antigravityAvailable = provider.AntigravityAvailable
 )
 
 func runQueryTargets(cfg *config.Config, targets []queryTarget) []queryResult {

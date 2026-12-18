@@ -33,6 +33,9 @@ func cmdTestAgyToken(t *testing.T, email, refresh string) []byte {
 
 func TestBuildTargetsIncludesManagedAgyAndDedupesActive(t *testing.T) {
 	isolateHome(t)
+	origAgyAvailable := antigravityAvailable
+	antigravityAvailable = func() bool { return true }
+	t.Cleanup(func() { antigravityAvailable = origAgyAvailable })
 	home, _ := os.UserHomeDir()
 	dir := filepath.Join(home, ".gemini", "antigravity-cli")
 	if err := os.MkdirAll(dir, 0700); err != nil {

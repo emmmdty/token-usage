@@ -106,5 +106,8 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   check skips when a Codex process owned by the current user is already
   running on the host (the product correctly refuses to modify auth while
   Codex is active). CI is expected to exercise the full path.
-- `scripts/ci-check.sh` mirrors CI locally (gofmt, vet, golangci-lint, race
-  tests, cross-compilation, optional Windows tests under WSL).
+- `scripts/ci-check.sh` mirrors CI locally: gofmt, vet, golangci-lint, race
+  tests with a clean PATH (so host tools like `agy`/`codex` cannot mask
+  host-dependent tests), the coverage run, cross-compilation, and optional
+  Windows tests under WSL. Tests of external CLI availability must use package
+  seams (for example `antigravityAvailable`) instead of probing the real PATH.

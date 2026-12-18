@@ -21,7 +21,7 @@ func bootstrapProviderAccounts(cfg *config.Config, cfgPath string, reader *bufio
 	case "bailian":
 		return bootstrapBailian(cfg, cfgPath, reader)
 	case "antigravity":
-		if !provider.AntigravityAvailable() {
+		if !antigravityAvailable() {
 			fmt.Println("  " + i18n.T("provider.antigravity.cli_required"))
 			return nil
 		}
@@ -144,7 +144,7 @@ func toolsForProvider(cfg *config.Config, providerID string) []string {
 }
 
 func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reader) error {
-	if !provider.ArkcliAvailable() {
+	if !arkcliAvailable() {
 		fmt.Println("  " + i18n.T("provider.volcengine.arkcli_required"))
 		return nil
 	}
@@ -215,7 +215,7 @@ func bootstrapVolcengine(cfg *config.Config, cfgPath string, reader *bufio.Reade
 }
 
 func bootstrapBailian(cfg *config.Config, cfgPath string, reader *bufio.Reader) error {
-	if !provider.BailianAvailable() {
+	if !bailianAvailable() {
 		fmt.Println("  " + i18n.T("provider.bailian.cli_required"))
 		return nil
 	}

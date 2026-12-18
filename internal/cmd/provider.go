@@ -634,7 +634,7 @@ func detectLocalAccount(cfg *config.Config, providerType string) string {
 			return i18n.T("provider.local.codex", path)
 		}
 	case "antigravity":
-		if provider.AntigravityAvailable() {
+		if antigravityAvailable() {
 			if path := provider.AntigravityTokenPath(); fileExists(path) {
 				return i18n.T("provider.local.antigravity_cli", path)
 			}
