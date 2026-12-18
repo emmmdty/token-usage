@@ -8,12 +8,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"errors"
+	agyacct "github.com/emmmdty/token-usage/internal/agy"
 	"github.com/emmmdty/token-usage/internal/envutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
+)
+
+const (
+	antigravityCacheTTL       = 15 * time.Minute
+	antigravityRequestTimeout = 30 * time.Second
+)
+
+var (
+	antigravityRequestGap  = 1500 * time.Millisecond
+	antigravityRequestMu   sync.Mutex
+	antigravityLastRequest time.Time
+	antigravityNow         = time.Now
+	antigravitySleep       = time.Sleep
 )
 
 // AntigravityProvider reads quota from the official Antigravity CLI.
@@ -24,7 +40,8 @@ import (
 // Cloud Code endpoints, so this provider deliberately shells out to the
 // unmodified official CLI — the same approach used for Volcano's arkcli.
 type AntigravityProvider struct {
-	agy string // resolved path, "" = not installed
+	agy     string // resolved path, "" = not installed
+	profile *agyacct.Profile
 }
 
 // NewAntigravityProvider resolves the `agy` binary from PATH.
@@ -38,8 +55,14 @@ func NewAntigravityProviderWithBinary(bin string) *AntigravityProvider {
 	return &AntigravityProvider{agy: bin}
 }
 
+// NewAntigravityProviderWithProfile queries a managed account inside its
+// persistent isolated HOME instead of the active login.
+func NewAntigravityProviderWithProfile(profile *agyacct.Profile) *AntigravityProvider {
+	return &AntigravityProvider{agy: lookPathAgy(), profile: profile}
+}
+
 func lookPathAgy() string {
-	if path, err := exec.LookPath("agy"); err == nil {
+	if path := agyacct.ResolveBinary(); path != "" {
 		return path
 	}
 	return ""
@@ -51,15 +74,24 @@ func AntigravityAvailable() bool {
 	return lookPathAgy() != ""
 }
 
-// AntigravityTokenPath returns the legacy on-disk OAuth token written by
-// some Antigravity CLI versions. It is only used for display (the account
-// email); queries always go through the CLI.
+// AntigravityTokenPath returns the on-disk OAuth token written by the
+// Antigravity CLI. It prefers the active unified token and falls back to the
+// legacy mirror.
 func AntigravityTokenPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	unified := filepath.Join(dir, "antigravity-oauth-token-unified")
+	if _, err := os.Stat(unified); err == nil {
+		return unified
+	}
+	legacy := filepath.Join(dir, "antigravity-oauth-token")
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return unified
 }
 
 func (p *AntigravityProvider) Name() string {
@@ -98,36 +130,87 @@ func (p *AntigravityProvider) GetUsage() (*Usage, error) {
 	if p.agy == "" {
 		return nil, errors.New(i18n.T("provider.antigravity.cli_required"))
 	}
+	if p.profile != nil && runtime.GOOS == "windows" {
+		return nil, errors.New(i18n.T("provider.antigravity.windows_unsupported"))
+	}
 
-	return cachedQuery("antigravity:"+p.agy, 5*time.Minute, func() (*Usage, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+	key := "antigravity:" + p.agy
+	if p.profile != nil {
+		key = "antigravity:profile:" + p.profile.AccountID
+	} else if id := agyacct.CurrentActiveIdentity(); id != "" {
+		key += ":" + id
+	}
 
-		cmd := exec.CommandContext(ctx, p.agy, "usage", "--json")
-		cmd.Env = envutil.SanitizedEnv(nil)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-
-		if err := cmd.Run(); err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if msg == "" {
-				msg = strings.TrimSpace(stdout.String())
+	return cachedQuery(key, antigravityCacheTTL, func() (*Usage, error) {
+		if p.profile != nil {
+			lock, err := p.profile.LockQuery()
+			if err != nil {
+				return nil, err
 			}
-			if msg == "" {
-				msg = err.Error()
+			if lock != nil {
+				defer func() { _ = lock.Release() }()
 			}
-			return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.cli_error", truncateMsg(msg, 200)))
+			if err := p.profile.Prepare(); err != nil {
+				return nil, err
+			}
+			defer func() { _ = p.profile.SyncBack() }()
 		}
-
-		return parseAgyUsage(stdout.Bytes())
+		return p.runUsageCLI()
 	})
+}
+
+func (p *AntigravityProvider) runUsageCLI() (*Usage, error) {
+	antigravityRequestMu.Lock()
+	defer antigravityRequestMu.Unlock()
+	if antigravityRequestGap > 0 && !antigravityLastRequest.IsZero() {
+		if remaining := antigravityRequestGap - antigravityNow().Sub(antigravityLastRequest); remaining > 0 {
+			antigravitySleep(remaining)
+		}
+	}
+	antigravityLastRequest = antigravityNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), antigravityRequestTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, p.agy, "usage", "--json")
+	overrides := map[string]string{}
+	if p.profile != nil {
+		overrides["HOME"] = p.profile.Home
+		overrides["USERPROFILE"] = p.profile.Home
+		overrides["XDG_CONFIG_HOME"] = filepath.Join(p.profile.Home, ".config")
+		overrides["XDG_CACHE_HOME"] = filepath.Join(p.profile.Home, ".cache")
+		overrides["XDG_DATA_HOME"] = filepath.Join(p.profile.Home, ".local", "share")
+	}
+	cmd.Env = envutil.SanitizedEnv(overrides)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.cli_error", truncateMsg(msg, 200)))
+	}
+	account := ""
+	if p.profile != nil {
+		account = p.profile.Email
+	}
+	return parseAgyUsageAccount(stdout.Bytes(), account)
 }
 
 // parseAgyUsage maps `agy usage --json` output onto the shared Usage shape.
 // Separate from GetUsage so the parser can be tested without spawning the
 // CLI (and on every platform).
 func parseAgyUsage(data []byte) (*Usage, error) {
+	return parseAgyUsageAccount(data, "")
+}
+
+func parseAgyUsageAccount(data []byte, account string) (*Usage, error) {
 	var out agyUsage
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.antigravity.unexpected_output", err))
@@ -141,13 +224,16 @@ func parseAgyUsage(data []byte) (*Usage, error) {
 		return nil, errors.New(i18n.T("provider.antigravity.no_groups"))
 	}
 
+	if account == "" {
+		account = antigravityAccountEmail()
+	}
 	usage := &Usage{
 		Provider: "antigravity",
 		PlanType: "Antigravity",
 		Rolling:  QuotaWindow{Status: StatusUnknown},
 		Weekly:   QuotaWindow{Status: StatusUnknown},
 		Monthly:  QuotaWindow{Status: StatusNone},
-		Account:  antigravityAccountEmail(),
+		Account:  account,
 		RawData:  out.Command.Data.Groups,
 	}
 

@@ -155,6 +155,39 @@ func TestCLIDoctorFreshHome(t *testing.T) {
 	}
 }
 
+// New agy commands must work read-only in a fresh home and bare
+// `tu agy --json` must keep its Antigravity quota-filter semantics.
+func TestCLIAgyCommandsFreshHome(t *testing.T) {
+	binary := buildCLIBinary(t)
+	home := t.TempDir()
+
+	out, _, code := cliRun(t, binary, home, "agy", "list")
+	if code != 0 || !strings.Contains(out, "No agy accounts found") {
+		t.Fatalf("agy list: code=%d out=%s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "agy", "status")
+	if code != 0 || !strings.Contains(out, "Active token file") {
+		t.Fatalf("agy status: code=%d out=%s", code, out)
+	}
+	out, _, code = cliRun(t, binary, home, "agy", "--json")
+	if code != 0 {
+		t.Fatalf("agy --json exited %d: %s", code, out)
+	}
+	var resp struct {
+		Version  string            `json:"version"`
+		Accounts []json.RawMessage `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out)
+	}
+	if resp.Version != "2" || len(resp.Accounts) != 0 {
+		t.Fatalf("unexpected quota json: %+v", resp)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gemini")); !os.IsNotExist(err) {
+		t.Fatalf("read-only agy commands created ~/.gemini: %v", err)
+	}
+}
+
 // New Codex account commands must work read-only in a fresh home and bare
 // `tu codex --json` must keep its quota-filter semantics.
 func TestCLICodexCommandsFreshHome(t *testing.T) {

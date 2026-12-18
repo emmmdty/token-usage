@@ -1,0 +1,1093 @@
+package agy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
+	"github.com/emmmdty/token-usage/internal/envutil"
+	"github.com/emmmdty/token-usage/internal/fsutil"
+	"github.com/emmmdty/token-usage/internal/i18n"
+	"github.com/emmmdty/token-usage/internal/lockfile"
+)
+
+const (
+	serverTimeout = 15 * time.Second
+	expirySkew    = 60 * time.Second
+)
+
+// ServerState describes the optional shared agy local CLI server.
+type ServerState string
+
+const (
+	ServerRunning     ServerState = "running"
+	ServerStopped     ServerState = "stopped"
+	ServerUnsupported ServerState = "unsupported"
+	ServerUnknown     ServerState = "unknown"
+)
+
+// DiscoveredAccount is a token file found in agy's own accounts directory.
+type DiscoveredAccount struct {
+	Path          string
+	Doc           *AuthDoc
+	Conflict      bool
+	ConflictPaths []string
+	ConflictDocs  []*AuthDoc
+}
+
+// Manager coordinates agy auth discovery, storage, isolated query profiles
+// and active-login switching.
+type Manager struct {
+	Store       *Store
+	AgyHome     string
+	ActivePath  string // antigravity-oauth-token-unified
+	LegacyPath  string // antigravity-oauth-token
+	SessionPath string // antigravity-oauth-token-unified-session
+	AgyBin      string
+	ExtraDirs   []string
+
+	// Injectable hooks for tests.
+	ServerStatus func(context.Context) (ServerState, int, error)
+	ServerStop   func(context.Context) error
+	ServerStart  func(context.Context) error
+	Processes    func() ([]RunningProcess, error)
+	Now          func() time.Time
+}
+
+// RunningProcess describes one running agy process found during a switch
+// safety check.
+type RunningProcess struct {
+	PID     int    `json:"pid"`
+	Command string `json:"command,omitempty"`
+}
+
+// ResolveBinary finds the official agy CLI, honoring TOKEN_USAGE_AGY_BIN.
+func ResolveBinary() string {
+	if env := strings.TrimSpace(os.Getenv("TOKEN_USAGE_AGY_BIN")); env != "" {
+		return env
+	}
+	path, _ := exec.LookPath("agy")
+	return path
+}
+
+// DefaultHome returns ~/.gemini/antigravity-cli.
+func DefaultHome() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli"), nil
+}
+
+// ExpandPath expands a leading ~/ to the user's home directory.
+func ExpandPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if path == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return path
+	}
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
+func tokenPaths(home string) (unified, legacy, session string) {
+	return tokenPathsInDir(filepath.Join(home, ".gemini", "antigravity-cli"))
+}
+
+func tokenPathsInDir(dir string) (unified, legacy, session string) {
+	return filepath.Join(dir, "antigravity-oauth-token-unified"),
+		filepath.Join(dir, "antigravity-oauth-token"),
+		filepath.Join(dir, "antigravity-oauth-token-unified-session")
+}
+
+// NewManager builds a Manager for the current user's agy installation.
+func NewManager(_ *config.Config) (*Manager, error) {
+	home, err := DefaultHome()
+	if err != nil {
+		return nil, err
+	}
+	store, err := DefaultStore()
+	if err != nil {
+		return nil, err
+	}
+	unified, legacy, session := tokenPathsInDir(home)
+	return &Manager{
+		Store:       store,
+		AgyHome:     home,
+		ActivePath:  unified,
+		LegacyPath:  legacy,
+		SessionPath: session,
+		AgyBin:      ResolveBinary(),
+	}, nil
+}
+
+func (m *Manager) ensureDefaults() {
+	if m == nil {
+		return
+	}
+	if m.Store == nil {
+		if s, err := DefaultStore(); err == nil {
+			m.Store = s
+		}
+	}
+	if m.Now == nil {
+		m.Now = time.Now
+	}
+	if m.AgyHome == "" {
+		if h, err := DefaultHome(); err == nil {
+			m.AgyHome = h
+		}
+	}
+	if m.AgyHome != "" {
+		u, l, s := tokenPathsInDir(m.AgyHome)
+		if m.ActivePath == "" {
+			m.ActivePath = u
+		}
+		if m.LegacyPath == "" {
+			m.LegacyPath = l
+		}
+		if m.SessionPath == "" {
+			m.SessionPath = s
+		}
+	}
+	if m.AgyBin == "" {
+		m.AgyBin = ResolveBinary()
+	}
+	if m.ServerStatus == nil {
+		m.ServerStatus = m.defaultServerStatus
+	}
+	if m.ServerStop == nil {
+		m.ServerStop = m.defaultServerStop
+	}
+	if m.ServerStart == nil {
+		m.ServerStart = m.defaultServerStart
+	}
+	if m.Processes == nil {
+		m.Processes = listRunningAgyProcesses
+	}
+}
+
+// CurrentActiveIdentity returns an opaque fingerprint of the active agy
+// login for cache separation, or "" when no readable token file exists.
+func CurrentActiveIdentity() string {
+	home, err := DefaultHome()
+	if err != nil {
+		return ""
+	}
+	unified, legacy, _ := tokenPathsInDir(home)
+	for _, path := range []string{unified, legacy} {
+		if _, doc, err := ReadAuthFile(path); err == nil {
+			return doc.ID()
+		}
+	}
+	return ""
+}
+
+// ReadActive reads the current active token, preferring the unified file
+// over the legacy mirror.
+func (m *Manager) ReadActive() ([]byte, *AuthDoc, string, error) {
+	m.ensureDefaults()
+	var firstErr error
+	for _, path := range []string{m.ActivePath, m.LegacyPath} {
+		if path == "" {
+			continue
+		}
+		raw, doc, err := ReadAuthFile(path)
+		if err == nil {
+			return raw, doc, path, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return nil, nil, "", firstErr
+	}
+	return nil, nil, "", os.ErrNotExist
+}
+
+func writeFileIfChanged(path string, data []byte, mode os.FileMode) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		if info, err := os.Stat(path); err == nil && info.Mode().Perm() == mode {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, data, mode)
+}
+
+func writeMarker(path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, []byte{}, 0600)
+}
+
+// Profile is a persistent isolated HOME used to query one managed account
+// without touching the active agy login.
+type Profile struct {
+	Home      string
+	Store     *Store
+	AccountID string
+	Email     string
+	// SeedRaw optionally overrides the managed snapshot for this query (for
+	// example the current active token bytes for the active identity).
+	SeedRaw []byte
+}
+
+func (m *Manager) ProfileForAccount(acct StoredAccount) (*Profile, error) {
+	m.ensureDefaults()
+	if m.Store == nil {
+		return nil, errors.New(i18n.T("agy.error.store_unavailable"))
+	}
+	return &Profile{
+		Home:      m.Store.ProfileHome(acct.ID),
+		Store:     m.Store,
+		AccountID: acct.ID,
+		Email:     acct.Doc.Email,
+	}, nil
+}
+
+// LockQuery serializes persistent-profile queries across processes so two
+// concurrent token-usage runs cannot refresh or rewrite the same isolated
+// HOME at the same time.
+func (p *Profile) LockQuery() (*lockfile.Lock, error) {
+	if p == nil || p.Store == nil || p.AccountID == "" {
+		return nil, nil
+	}
+	lockPath := filepath.Join(p.Store.ProfileRoot(), "."+p.AccountID+".query.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		return nil, err
+	}
+	lock, err := lockfile.Acquire(lockPath, 30*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("%s", i18n.T("agy.error.query_lock", err))
+	}
+	return lock, nil
+}
+
+func (p *Profile) tokenPaths() (unified, legacy, session string) {
+	return tokenPaths(p.Home)
+}
+
+// Prepare seeds the isolated HOME with the current snapshot bytes.
+func (p *Profile) Prepare() error {
+	if p == nil || p.Home == "" {
+		return errors.New(i18n.T("agy.error.profile_prepare", "empty profile"))
+	}
+	var (
+		doc *AuthDoc
+		err error
+	)
+	if len(p.SeedRaw) > 0 {
+		doc, err = ParseAuth(append([]byte(nil), p.SeedRaw...))
+	} else if p.Store != nil && p.AccountID != "" {
+		acct, loadErr := p.Store.LoadAccountByID(p.AccountID)
+		if loadErr != nil {
+			return loadErr
+		}
+		doc = acct.Doc
+	} else {
+		err = errors.New(i18n.T("agy.error.account_not_found", p.AccountID))
+	}
+	if err != nil {
+		return err
+	}
+	unifiedBytes, err := doc.UnifiedBytes()
+	if err != nil {
+		return err
+	}
+	unified, legacy, session := p.tokenPaths()
+	if err := writeFileIfChanged(unified, unifiedBytes, 0600); err != nil {
+		return fmt.Errorf("%s", i18n.T("agy.error.profile_prepare", err))
+	}
+	if err := writeFileIfChanged(legacy, unifiedBytes, 0600); err != nil {
+		return fmt.Errorf("%s", i18n.T("agy.error.profile_prepare", err))
+	}
+	if err := writeMarker(session); err != nil {
+		return fmt.Errorf("%s", i18n.T("agy.error.profile_prepare", err))
+	}
+	if doc.Email != "" {
+		p.Email = doc.Email
+	}
+	return nil
+}
+
+// SyncBack persists a token refreshed by the official CLI inside the
+// isolated HOME back into the managed snapshot.
+func (p *Profile) SyncBack() error {
+	if p == nil || p.Store == nil || p.AccountID == "" {
+		return nil
+	}
+	unified, _, _ := p.tokenPaths()
+	raw, doc, err := ReadAuthFile(unified)
+	if err != nil {
+		return nil
+	}
+	if doc.ID() != p.AccountID {
+		return nil
+	}
+	return p.Store.WithLock(func() error {
+		acct, err := p.Store.LoadAccountByID(p.AccountID)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(acct.Raw, raw) {
+			return nil
+		}
+		meta, err := p.Store.loadMeta()
+		if err != nil {
+			return err
+		}
+		if err := p.Store.updateAccountRawLocked(p.AccountID, raw, doc); err != nil {
+			return fmt.Errorf("%s", i18n.T("agy.error.profile_sync", err))
+		}
+		if am, ok := meta.Accounts[p.AccountID]; ok {
+			am.UpdatedAt = time.Now().UTC()
+			meta.Accounts[p.AccountID] = am
+			if err := p.Store.saveMeta(meta); err != nil {
+				return fmt.Errorf("%s", i18n.T("agy.error.profile_sync", err))
+			}
+		}
+		return nil
+	})
+}
+
+// Adopt copies an existing token file into the managed store without
+// modifying the source.
+func (m *Manager) Adopt(path, name string) (StoredAccount, error) {
+	m.ensureDefaults()
+	if m.Store == nil {
+		return StoredAccount{}, errors.New(i18n.T("agy.error.store_unavailable"))
+	}
+	path = ExpandPath(path)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return StoredAccount{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return StoredAccount{}, ErrSymlink
+	}
+	if !info.Mode().IsRegular() {
+		return StoredAccount{}, fmt.Errorf("%s", i18n.T("agy.error.not_regular_file", path))
+	}
+	raw, doc, err := ReadAuthFile(path)
+	if err != nil {
+		return StoredAccount{}, err
+	}
+	if !doc.HasRefreshToken() {
+		return StoredAccount{}, errors.New(i18n.T("agy.error.missing_refresh"))
+	}
+	return m.Store.SaveAccount(raw, name)
+}
+
+// Remove deletes a managed snapshot and its isolated profile.
+func (m *Manager) Remove(query string) (StoredAccount, error) {
+	m.ensureDefaults()
+	if m.Store == nil {
+		return StoredAccount{}, errors.New(i18n.T("agy.error.store_unavailable"))
+	}
+	return m.Store.RemoveAccount(query)
+}
+
+// DiscoverAccounts scans agy's own accounts directory read-only.
+func (m *Manager) DiscoverAccounts() ([]DiscoveredAccount, []string) {
+	m.ensureDefaults()
+	var list []*DiscoveredAccount
+	var notes []string
+	roots := []string{filepath.Join(m.AgyHome, "accounts")}
+	roots = append(roots, m.ExtraDirs...)
+	seenPaths := map[string]bool{}
+	for _, root := range roots {
+		root = filepath.Clean(ExpandPath(root))
+		if root == "" || seenPaths[root] {
+			continue
+		}
+		seenPaths[root] = true
+		info, err := os.Lstat(root)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				notes = append(notes, err.Error())
+			}
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			notes = append(notes, err.Error())
+			continue
+		}
+		byIdentity := map[string]*DiscoveredAccount{}
+		for _, e := range entries {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			path := filepath.Join(root, e.Name())
+			st, err := e.Info()
+			if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxAuthFileSize {
+				continue
+			}
+			_, doc, err := ReadAuthFile(path)
+			if err != nil {
+				continue
+			}
+			key := doc.IdentityKey()
+			if existing, ok := byIdentity[key]; ok {
+				if existing.Doc.RefreshToken != doc.RefreshToken {
+					existing.Conflict = true
+					existing.ConflictPaths = append(existing.ConflictPaths, path)
+					existing.ConflictDocs = append(existing.ConflictDocs, doc)
+				}
+				continue
+			}
+			da := &DiscoveredAccount{Path: path, Doc: doc}
+			byIdentity[key] = da
+			list = append(list, da)
+		}
+	}
+	out := make([]DiscoveredAccount, 0, len(list))
+	for _, da := range list {
+		out = append(out, *da)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ai := strings.ToLower(out[i].Doc.DisplayIdentity() + out[i].Path)
+		aj := strings.ToLower(out[j].Doc.DisplayIdentity() + out[j].Path)
+		return ai < aj
+	})
+	return out, notes
+}
+
+// AccountEntry is one row shown by `tu agy list`.
+type AccountEntry struct {
+	Name          string   `json:"name"`
+	Kind          string   `json:"kind"` // active | managed | discovered
+	Active        bool     `json:"active"`
+	DisplayID     string   `json:"display,omitempty"`
+	Status        string   `json:"status"`
+	Path          string   `json:"path,omitempty"`
+	ManagedID     string   `json:"managed_id,omitempty"`
+	HasRefresh    bool     `json:"has_refresh"`
+	Conflict      bool     `json:"conflict,omitempty"`
+	ConflictPaths []string `json:"conflict_paths,omitempty"`
+}
+
+// ListReport is the read-only overview returned by List.
+type ListReport struct {
+	ActivePath string         `json:"active_path"`
+	Accounts   []AccountEntry `json:"accounts"`
+	Notes      []string       `json:"notes,omitempty"`
+}
+
+func entryStatus(doc *AuthDoc, now time.Time) string {
+	if doc == nil {
+		return "invalid"
+	}
+	if doc.ExpiredAt(now, expirySkew) {
+		return "expired"
+	}
+	if !doc.HasRefreshToken() {
+		return "no-refresh"
+	}
+	return "ok"
+}
+
+func discoveredName(path string) string {
+	base := filepath.Base(path)
+	if ext := filepath.Ext(base); ext != "" {
+		base = strings.TrimSuffix(base, ext)
+	}
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return "discovered"
+	}
+	return display.MaskAccount(base)
+}
+
+func kindRank(kind string) int {
+	switch kind {
+	case "managed":
+		return 0
+	case "discovered":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// List merges managed snapshots, the active login and discovered agy account
+// backups into one read-only view. It never accesses the network.
+func (m *Manager) List() (ListReport, error) {
+	m.ensureDefaults()
+	report := ListReport{ActivePath: m.ActivePath}
+	now := m.Now()
+	if m.Store == nil {
+		return report, errors.New(i18n.T("agy.error.store_unavailable"))
+	}
+	stored, storeNotes, err := m.Store.ListAccounts()
+	if err != nil {
+		return report, err
+	}
+	report.Notes = append(report.Notes, storeNotes...)
+
+	activeRaw, activeDoc, activePath, activeErr := m.ReadActive()
+	_ = activeRaw
+	if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
+		report.Notes = append(report.Notes, i18n.T("agy.note.active_unreadable", m.ActivePath, activeErr))
+	}
+	activeIdentity := ""
+	if activeDoc != nil {
+		activeIdentity = activeDoc.IdentityKey()
+		if activePath != "" {
+			report.ActivePath = activePath
+		}
+	}
+
+	byIdentity := map[string]*AccountEntry{}
+	refreshByKey := map[string]string{}
+	var entries []*AccountEntry
+	for _, sa := range stored {
+		key := sa.Doc.IdentityKey()
+		entry := &AccountEntry{
+			Name:       sa.Name,
+			Kind:       "managed",
+			DisplayID:  sa.Doc.DisplayIdentity(),
+			Status:     entryStatus(sa.Doc, now),
+			Path:       sa.Path,
+			ManagedID:  sa.ID,
+			HasRefresh: sa.Doc.HasRefreshToken(),
+		}
+		refreshByKey[key] = sa.Doc.RefreshToken
+		if activeDoc != nil && key == activeIdentity {
+			entry.Active = true
+			if activePath != "" {
+				entry.Path = activePath
+			}
+			entry.DisplayID = activeDoc.DisplayIdentity()
+			entry.Status = entryStatus(activeDoc, now)
+			entry.HasRefresh = activeDoc.HasRefreshToken()
+			if activeDoc.HasRefreshToken() && sa.Doc.HasRefreshToken() && activeDoc.RefreshToken != sa.Doc.RefreshToken {
+				entry.Conflict = true
+				entry.ConflictPaths = append(entry.ConflictPaths, sa.Path)
+			}
+			refreshByKey[key] = activeDoc.RefreshToken
+		}
+		byIdentity[key] = entry
+		entries = append(entries, entry)
+	}
+	if activeDoc != nil {
+		if _, exists := byIdentity[activeIdentity]; !exists {
+			activeEntryPath := activePath
+			if activeEntryPath == "" {
+				activeEntryPath = m.ActivePath
+			}
+			entry := &AccountEntry{
+				Name:       "local",
+				Kind:       "active",
+				Active:     true,
+				DisplayID:  activeDoc.DisplayIdentity(),
+				Status:     entryStatus(activeDoc, now),
+				Path:       activeEntryPath,
+				HasRefresh: activeDoc.HasRefreshToken(),
+			}
+			byIdentity[activeIdentity] = entry
+			refreshByKey[activeIdentity] = activeDoc.RefreshToken
+			entries = append(entries, entry)
+		}
+	}
+
+	discovered, discNotes := m.DiscoverAccounts()
+	report.Notes = append(report.Notes, discNotes...)
+	for _, da := range discovered {
+		key := da.Doc.IdentityKey()
+		if existing, ok := byIdentity[key]; ok {
+			if da.Doc.RefreshToken != refreshByKey[key] && da.Doc.HasRefreshToken() {
+				existing.Conflict = true
+				existing.ConflictPaths = append(existing.ConflictPaths, da.Path)
+			}
+			if da.Conflict {
+				existing.Conflict = true
+				existing.ConflictPaths = append(existing.ConflictPaths, da.ConflictPaths...)
+			}
+			continue
+		}
+		entry := &AccountEntry{
+			Name:          discoveredName(da.Path),
+			Kind:          "discovered",
+			DisplayID:     da.Doc.DisplayIdentity(),
+			Status:        entryStatus(da.Doc, now),
+			Path:          da.Path,
+			HasRefresh:    da.Doc.HasRefreshToken(),
+			Conflict:      da.Conflict,
+			ConflictPaths: append([]string(nil), da.ConflictPaths...),
+		}
+		if entry.Conflict {
+			entry.Status = "conflict"
+		}
+		byIdentity[key] = entry
+		refreshByKey[key] = da.Doc.RefreshToken
+		entries = append(entries, entry)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.Active != b.Active {
+			return a.Active
+		}
+		if a.Kind != b.Kind {
+			return kindRank(a.Kind) < kindRank(b.Kind)
+		}
+		an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name)
+		if an != bn {
+			return an < bn
+		}
+		return a.Path < b.Path
+	})
+	report.Accounts = make([]AccountEntry, len(entries))
+	for i, e := range entries {
+		if e.Conflict {
+			e.Status = "conflict"
+		}
+		sort.Strings(e.ConflictPaths)
+		report.Accounts[i] = *e
+	}
+	if report.Notes == nil {
+		report.Notes = []string{}
+	}
+	return report, nil
+}
+
+// StatusReport is the read-only output of `tu agy status`.
+type StatusReport struct {
+	ActivePath     string      `json:"active_path"`
+	ActiveExists   bool        `json:"active_exists"`
+	ActiveAccount  string      `json:"active_account,omitempty"`
+	ActiveStatus   string      `json:"active_status"`
+	ActiveError    string      `json:"active_error,omitempty"`
+	StoreRoot      string      `json:"store_root,omitempty"`
+	ManagedCount   int         `json:"managed_count"`
+	Server         ServerState `json:"server"`
+	DiscoveryCount int         `json:"discovered_count"`
+	ConflictCount  int         `json:"conflict_count"`
+	Warnings       []string    `json:"warnings,omitempty"`
+}
+
+// Status collects local state without network calls or writes.
+func (m *Manager) Status(ctx context.Context) StatusReport {
+	m.ensureDefaults()
+	now := m.Now()
+	rep := StatusReport{ActivePath: m.ActivePath}
+	if m.Store != nil {
+		rep.StoreRoot = m.Store.Root
+		if stored, notes, err := m.Store.ListAccounts(); err == nil {
+			rep.ManagedCount = len(stored)
+			rep.Warnings = append(rep.Warnings, notes...)
+		} else {
+			rep.Warnings = append(rep.Warnings, err.Error())
+		}
+	}
+	if _, doc, _, err := m.ReadActive(); err == nil {
+		rep.ActiveExists = true
+		rep.ActiveAccount = display.MaskAccount(doc.DisplayIdentity())
+		rep.ActiveStatus = entryStatus(doc, now)
+	} else if errors.Is(err, os.ErrNotExist) {
+		rep.ActiveStatus = "missing"
+	} else {
+		rep.ActiveStatus = "error"
+		rep.ActiveError = err.Error()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if state, _, err := m.ServerStatus(ctx); err == nil {
+		rep.Server = state
+	} else {
+		rep.Server = ServerUnknown
+		rep.Warnings = append(rep.Warnings, err.Error())
+	}
+	discovered, notes := m.DiscoverAccounts()
+	rep.DiscoveryCount = len(discovered)
+	rep.Warnings = append(rep.Warnings, notes...)
+	if listed, err := m.List(); err == nil {
+		for _, e := range listed.Accounts {
+			if e.Conflict {
+				rep.ConflictCount++
+			}
+		}
+	} else {
+		for _, da := range discovered {
+			if da.Conflict {
+				rep.ConflictCount++
+			}
+		}
+	}
+	if rep.Warnings == nil {
+		rep.Warnings = []string{}
+	}
+	return rep
+}
+
+func (m *Manager) runServerCommand(ctx context.Context, args ...string) ([]byte, error) {
+	if m.AgyBin == "" {
+		return nil, errors.New(i18n.T("agy.error.cli_missing"))
+	}
+	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.AgyBin, args...)
+	cmd.Env = envutil.SanitizedEnv(nil)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		text := strings.TrimSpace(string(out))
+		if text == "" {
+			text = err.Error()
+		}
+		return out, fmt.Errorf("%s", i18n.T("agy.error.server_action", strings.Join(args, " "), text))
+	}
+	return out, nil
+}
+
+var activeTurnsRe = regexp.MustCompile(`(?i)Active turns:\s*(\d+)`)
+
+func parseServerStatus(out []byte) (ServerState, int) {
+	text := string(out)
+	lower := strings.ToLower(text)
+	turns := 0
+	if m := activeTurnsRe.FindStringSubmatch(text); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			turns = n
+		}
+	}
+	switch {
+	case strings.Contains(lower, "status: running"):
+		return ServerRunning, turns
+	case strings.Contains(lower, "status: inactive"), strings.Contains(lower, "status: stopped"),
+		strings.Contains(lower, "not running"):
+		return ServerStopped, 0
+	default:
+		return ServerUnknown, turns
+	}
+}
+
+func isUnsupportedServerOutput(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "unknown command") ||
+		strings.Contains(lower, "unknown subcommand") ||
+		strings.Contains(lower, "unrecognized") ||
+		strings.Contains(lower, "not supported")
+}
+
+func (m *Manager) defaultServerStatus(ctx context.Context) (ServerState, int, error) {
+	if m.AgyBin == "" {
+		return ServerUnsupported, 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.AgyBin, "server", "status")
+	cmd.Env = envutil.SanitizedEnv(nil)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if state, turns := parseServerStatus(out); state == ServerStopped || state == ServerRunning {
+			return state, turns, nil
+		}
+		text := string(out) + " " + err.Error()
+		if isUnsupportedServerOutput(text) {
+			return ServerUnsupported, 0, nil
+		}
+		text = strings.TrimSpace(string(out))
+		if text == "" {
+			text = err.Error()
+		}
+		return ServerUnknown, 0, fmt.Errorf("%s", i18n.T("agy.error.server_status", text))
+	}
+	state, turns := parseServerStatus(out)
+	return state, turns, nil
+}
+
+func (m *Manager) defaultServerStop(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := m.runServerCommand(ctx, "server", "stop")
+	return err
+}
+
+func (m *Manager) defaultServerStart(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := m.runServerCommand(ctx, "server", "start")
+	return err
+}
+
+// SwitchResult describes the outcome of Switch.
+type SwitchResult struct {
+	AccountName        string `json:"account_name,omitempty"`
+	Identity           string `json:"identity,omitempty"`
+	Switched           bool   `json:"switched"`
+	AlreadyActive      bool   `json:"already_active,omitempty"`
+	SavedActive        bool   `json:"saved_active,omitempty"`
+	ServerWasRunning   bool   `json:"server_was_running,omitempty"`
+	ServerRestartError string `json:"server_restart_error,omitempty"`
+	Warning            string `json:"warning,omitempty"`
+}
+
+type activeFileSnapshot struct {
+	path    string
+	existed bool
+	raw     []byte
+}
+
+func snapshotActiveFiles(paths ...string) []activeFileSnapshot {
+	out := make([]activeFileSnapshot, 0, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err == nil {
+			out = append(out, activeFileSnapshot{path: p, existed: true, raw: raw})
+		} else {
+			out = append(out, activeFileSnapshot{path: p, existed: false})
+		}
+	}
+	return out
+}
+
+func restoreActiveFiles(snaps []activeFileSnapshot) error {
+	var firstErr error
+	for _, s := range snaps {
+		if !s.existed {
+			if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := fsutil.WriteFileAtomic(s.path, s.raw, 0600); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func writeActiveToken(paths []string, unified []byte) error {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if err := fsutil.WriteFileAtomic(p, unified, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) saveActiveSnapshotLocked(meta *storeMeta, raw []byte, doc *AuthDoc) error {
+	if !doc.HasRefreshToken() {
+		return errors.New(i18n.T("agy.error.active_missing_refresh"))
+	}
+	id := doc.ID()
+	if am, ok := meta.Accounts[id]; ok {
+		if err := m.Store.updateAccountRawLocked(id, raw, doc); err != nil {
+			return err
+		}
+		am.UpdatedAt = m.Now().UTC()
+		meta.Accounts[id] = am
+		return m.Store.saveMeta(meta)
+	}
+	_, err := m.Store.saveAccountLocked(raw, "")
+	return err
+}
+
+// Switch atomically replaces the active agy login with a managed snapshot.
+// It saves the current active login first and stops/restarts the official
+// shared server when it is running.
+func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error) {
+	m.ensureDefaults()
+	if runtime.GOOS == "windows" {
+		return SwitchResult{}, errors.New(i18n.T("agy.error.windows_unsupported"))
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m.Store == nil {
+		return SwitchResult{}, errors.New(i18n.T("agy.error.store_unavailable"))
+	}
+	var res SwitchResult
+	err := m.Store.WithLock(func() error {
+		meta, err := m.Store.loadMeta()
+		if err != nil {
+			return err
+		}
+		am, ok, err := m.Store.findByNameLocked(meta, query)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%s", i18n.T("agy.error.account_not_found", query))
+		}
+		if !validStoreID(am.ID) {
+			return fmt.Errorf("%s", i18n.T("agy.error.store_corrupt", am.ID))
+		}
+		targetRaw, targetDoc, err := ReadAuthFile(m.Store.AccountPath(am.ID))
+		if err != nil {
+			return err
+		}
+		if targetDoc.ID() != am.ID {
+			return fmt.Errorf("%s", i18n.T("agy.error.store_corrupt", am.ID))
+		}
+		if !targetDoc.HasRefreshToken() {
+			return errors.New(i18n.T("agy.error.missing_refresh"))
+		}
+		res.AccountName = am.Name
+		res.Identity = targetDoc.DisplayIdentity()
+
+		activeRaw, activeDoc, _, activeErr := m.ReadActive()
+		activeExists := activeErr == nil
+		if activeExists && activeDoc.ID() == targetDoc.ID() {
+			if activeDoc.HasRefreshToken() && !bytes.Equal(activeRaw, targetRaw) {
+				if err := m.Store.updateAccountRawLocked(am.ID, activeRaw, activeDoc); err != nil {
+					return err
+				}
+				am.UpdatedAt = m.Now().UTC()
+				meta.Accounts[am.ID] = am
+				if err := m.Store.saveMeta(meta); err != nil {
+					return err
+				}
+			}
+			res.AlreadyActive = true
+			return nil
+		}
+		if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
+			return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", m.ActivePath, activeErr))
+		}
+		if activeExists && !activeDoc.HasRefreshToken() {
+			return errors.New(i18n.T("agy.error.active_missing_refresh"))
+		}
+
+		state, turns, statusErr := m.ServerStatus(ctx)
+		if statusErr != nil {
+			return statusErr
+		}
+		wasRunning := false
+		switch state {
+		case ServerRunning:
+			if turns > 0 {
+				return fmt.Errorf("%s", i18n.T("agy.error.server_active_turns", turns))
+			}
+			if err := m.ServerStop(ctx); err != nil {
+				return err
+			}
+			wasRunning = true
+		case ServerStopped, ServerUnsupported:
+		default:
+			return errors.New(i18n.T("agy.error.server_unknown"))
+		}
+		res.ServerWasRunning = wasRunning
+		restartServer := func() {
+			if !wasRunning {
+				return
+			}
+			if err := m.ServerStart(ctx); err != nil {
+				res.ServerRestartError = err.Error()
+			}
+		}
+
+		// Re-read the active file after stopping the optional shared server
+		// so a token refreshed just before shutdown is not lost.
+		if wasRunning {
+			if raw, doc, _, err := m.ReadActive(); err == nil {
+				activeRaw, activeDoc, activeExists = raw, doc, true
+			} else if errors.Is(err, os.ErrNotExist) {
+				activeExists = false
+			} else {
+				restartServer()
+				return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", m.ActivePath, err))
+			}
+		}
+
+		procs, err := m.Processes()
+		if err != nil {
+			restartServer()
+			return fmt.Errorf("%s", i18n.T("agy.error.process_check", err))
+		}
+		if len(procs) > 0 {
+			restartServer()
+			return fmt.Errorf("%s", i18n.T("agy.error.processes_running", len(procs)))
+		}
+
+		if activeExists {
+			if err := m.saveActiveSnapshotLocked(meta, activeRaw, activeDoc); err != nil {
+				restartServer()
+				return err
+			}
+			res.SavedActive = true
+		}
+		unifiedBytes, err := targetDoc.UnifiedBytes()
+		if err != nil {
+			restartServer()
+			return err
+		}
+		activePaths := []string{m.ActivePath, m.LegacyPath}
+		backup := snapshotActiveFiles(append(activePaths, m.SessionPath)...)
+		if err := writeActiveToken(activePaths, unifiedBytes); err != nil {
+			_ = restoreActiveFiles(backup)
+			restartServer()
+			return err
+		}
+		if m.SessionPath != "" {
+			if err := writeMarker(m.SessionPath); err != nil {
+				_ = restoreActiveFiles(backup)
+				restartServer()
+				return err
+			}
+		}
+		_, checkDoc, checkErr := ReadAuthFile(m.ActivePath)
+		if checkErr != nil || checkDoc.ID() != targetDoc.ID() {
+			rollbackErr := restoreActiveFiles(backup)
+			restartServer()
+			if checkErr != nil {
+				if rollbackErr != nil {
+					return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", checkErr.Error(), rollbackErr.Error()))
+				}
+				return fmt.Errorf("%s", i18n.T("agy.error.switch_verify", checkErr))
+			}
+			if rollbackErr != nil {
+				return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", "identity mismatch", rollbackErr.Error()))
+			}
+			return errors.New(i18n.T("agy.error.switch_verify", "identity mismatch"))
+		}
+		res.Switched = true
+		restartServer()
+		return nil
+	})
+	return res, err
+}

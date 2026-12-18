@@ -15,10 +15,10 @@ func TestMaskAccount(t *testing.T) {
 		"ab":          "ab",
 		"abc":         "a*c",
 		"abcd":        "a**d",
-		"alice@x.com": "al***ce@x.com",
-		"a@x.com":     "a***@x.com",
-		"abc@x.com":   "a***c@x.com",
-		"abcd@x.com":  "a***d@x.com",
+		"alice@x.com": "al***ce",
+		"a@x.com":     "a***",
+		"abc@x.com":   "a***c",
+		"abcd@x.com":  "a***d",
 		"team-alpha":  "team-alpha",
 	}
 	for input, want := range cases {

@@ -10,6 +10,7 @@ import (
 
 	"errors"
 
+	"github.com/emmmdty/token-usage/internal/agy"
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
@@ -343,6 +344,57 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		}
 	}
 
+	// Managed agy snapshots behave like managed Codex accounts: they live
+	// outside config.yaml and are included automatically while the
+	// antigravity provider is enabled. The active identity is skipped when a
+	// config local antigravity account already queries the active login.
+	type managedAgyEntry struct {
+		acct    agy.StoredAccount
+		seedRaw []byte
+	}
+	var agyManager *agy.Manager
+	var managedAgy []managedAgyEntry
+	if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && (providerFilter == "" || providerFilter == "antigravity") {
+		if mgr, err := agy.NewManager(cfg); err == nil {
+			agyManager = mgr
+			activeRaw, activeDoc, _, activeErr := mgr.ReadActive()
+			if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
+				notes = append(notes, "agy/store: "+activeErr.Error())
+			}
+			localActiveNames := agyActiveLocalAccounts(cfg)
+			stored, storeNotes, listErr := mgr.Store.ListAccounts()
+			for _, n := range storeNotes {
+				notes = append(notes, "agy/store: "+n)
+			}
+			if listErr != nil {
+				notes = append(notes, fmt.Sprintf("agy/store: %v", listErr))
+			} else {
+				for _, sa := range stored {
+					if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
+						continue
+					}
+					entry := managedAgyEntry{acct: sa}
+					if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
+						coveredByConfig := false
+						for name := range localActiveNames {
+							if accountFilter == "" || matchAccount(name, accountFilter) {
+								coveredByConfig = true
+								break
+							}
+						}
+						if coveredByConfig {
+							continue
+						}
+						entry.seedRaw = activeRaw
+					}
+					managedAgy = append(managedAgy, entry)
+				}
+			}
+		} else {
+			notes = append(notes, fmt.Sprintf("agy/store: %v", err))
+		}
+	}
+
 	// Count accounts per provider so single-account providers can omit the
 	// account suffix in display names.
 	accountCount := map[string]int{}
@@ -351,6 +403,9 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	}
 	if len(managedCodex) > 0 {
 		accountCount["codex"] += len(managedCodex)
+	}
+	if len(managedAgy) > 0 {
+		accountCount["antigravity"] += len(managedAgy)
 	}
 
 	for _, pa := range cfg.AllAccounts() {
@@ -479,8 +534,58 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			})
 		}
 	}
+	if agyManager != nil && len(managedAgy) > 0 {
+		fullName := displayName("antigravity", "", nil)
+		short := presetShortName("antigravity", "")
+		for _, entry := range managedAgy {
+			sa := entry.acct
+			prof, err := agyManager.ProfileForAccount(sa)
+			if err != nil {
+				notes = append(notes, fmt.Sprintf("agy/%s: %v", display.MaskAccount(sa.Name), err))
+				continue
+			}
+			if len(entry.seedRaw) > 0 {
+				prof.SeedRaw = entry.seedRaw
+			}
+			name := short
+			if accountCount["antigravity"] > 1 {
+				name = short + " · " + display.MaskAccount(sa.Name)
+			}
+			profile := prof
+			query := func() (*provider.Usage, error) {
+				p := provider.NewAntigravityProviderWithProfile(profile)
+				return p.GetUsage()
+			}
+			targets = append(targets, queryTarget{
+				ProviderID:   "antigravity",
+				Account:      sa.Name,
+				Display:      fullName,
+				ShortDisplay: short,
+				AccountLabel: display.MaskAccount(sa.Name),
+				Mode:         providerModeOf(cfg, "antigravity"),
+				Name:         name,
+				query:        query,
+			})
+		}
+	}
 	assignProviderCodes(targets)
 	return targets, notes, nil
+}
+
+// agyActiveLocalAccounts returns config antigravity account names whose
+// query reads the current active agy login.
+func agyActiveLocalAccounts(cfg *config.Config) map[string]bool {
+	out := map[string]bool{}
+	p, ok := cfg.Providers["antigravity"]
+	if !ok {
+		return out
+	}
+	for name, acc := range p.Accounts {
+		if acc.Source == config.SourceLocal || acc.Source == config.SourceCLI {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // codexActiveLocalAccounts returns config local Codex account names whose

@@ -298,7 +298,7 @@ token-usage --json
 人类可读表格按 **Coding Plan / Token Plan / 按量计费** 分组，组内按服务商名称排序；厂商列显示
 完整名称（Kimi、MiniMax 等），不再使用缩写代码。Token Plan 显示 5H / 周 / 月剩余；
 按量计费直接显示 **服务商 / 账户 / 余额**，不再用 n/a 占三列。账户名会做掩码：
-首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），按量计费账户单独
+首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），邮箱地址不显示 `@` 及之后域名，按量计费账户单独
 计数，不再计入“未知”。进度条越满表示剩余越多，红色空条表示已用尽。
 
 ### Codex 多账号
@@ -356,6 +356,42 @@ token-usage codex sessions repair --yes
 - 完整的 SQLite 清理/恢复依赖 `PATH` 中的 `sqlite3` CLI（不引入 CGO 或嵌入式 SQLite 依赖）。若存在 `state_5.sqlite` 但 `sqlite3` 不可用或事务失败，TU 会在写入前拒绝，不做半套修改；执行中失败会回滚文件与 SQLite。
 - 备份只保存恢复所需的首行原始字节（base64）、同样以 base64 保存的 SQLite creator 旧值、哈希元数据与追加式 journal，存放在 `~/.config/token-usage/codex/session-backups/`（0700/0600）。不会输出完整对话、邮箱或令牌；备份需由用户手动清理旧 manifest；标记为 `recovery_failed` 的 manifest 需人工检查/移除后才能继续会话写入。`restore` 只信任 TU 自己的版本化完整性校验备份，当前首行与 TU 写入后的预期哈希不一致（官方 revert/fork/migrate/压缩改动）时跳过并报告冲突，路径迁移时按 thread ID 查找。
 - `.jsonl.zst` 与 `archived_sessions` 会话会被检测并明确标记为暂不支持，不会静默声称已处理。旧的 `~/.codex/accounts/unscope-backup.jsonl` 只做只读检测，绝不直接信任或恢复；`sessions repair` 修复旧脚本改动过的文件时会保持当前首行字节长度不变，避免缩短首行破坏历史偏移。
+
+### agy（Gemini / Antigravity）多账号
+
+裸 `token-usage agy` 等同于 `token-usage antigravity` 配额过滤；带子命令时管理
+Antigravity CLI（`agy`）的 token 快照：
+
+```bash
+# 只读查看：当前活跃 token、TU 托管快照、agy accounts 目录中的备份
+token-usage agy list
+
+# 把已有 token 文件复制到 TU 托管存储
+token-usage agy adopt ~/.gemini/antigravity-cli/accounts/work.json --name work
+
+# 切换当前 agy 登录（先保存当前活跃 token；运行中的共享 agy server 会停止并重启）
+token-usage agy switch work
+
+token-usage agy status
+token-usage agy remove work
+```
+
+- 仅首期支持 WSL/Linux 文件认证；Windows 原生 agy 的活跃登录保存在 Credential
+  Manager，`agy switch` 和托管账号查询在 Windows 会明确报错，`list/status/adopt/remove`
+  仍可使用。活跃文件优先读取 `antigravity-oauth-token-unified`，兼容旧
+  `antigravity-oauth-token`；安装/切换会同时更新 unified、旧镜像和
+  `antigravity-oauth-token-unified-session` 标记。
+- `list/status` 只读且不访问网络；`DiscoverAccounts` 只读扫描
+  `~/.gemini/antigravity-cli/accounts/`，按邮箱去重并提示 refresh token 链冲突。
+- 托管快照按原始字节以 0600 存放在 `~/.config/token-usage/agy/accounts/`；只有
+  `--refresh` 等会触发实际配额查询。查询使用每个账号独立的持久化隔离 HOME
+  （`~/.config/token-usage/agy/homes/<id>/`），运行未修改的官方 `agy usage --json`，
+  不直接调用 Google 内部接口；`agy` 在隔离 HOME 内自动刷新后的 token 会同步回托管快照。
+- 每个账号独立缓存 15 分钟；同一次查询中多个 agy 账号请求串行并带间隔，不在账号间
+  做模型调用或自动轮换。切换前会先保存当前活跃 token，shared agy server 存在活跃
+  turn 时拒绝切换；写入失败会回滚并尽量恢复 server 状态。
+- 遵守官方条款：只查询你自己的账号；该功能不共享/池化账号，也不把 OAuth token
+  提供给 agy 之外的第三方接口。官方条款/FAQ 可能变化，使用前请自行确认。
 
 ### 诊断
 

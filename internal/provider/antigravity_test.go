@@ -1,11 +1,15 @@
 package provider
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/emmmdty/token-usage/internal/agy"
 )
 
 const agyUsageFixture = `{
@@ -172,6 +176,68 @@ func TestAntigravityProviderRunsCLI(t *testing.T) {
 	}
 	if usage.Rolling.Percent != 13 || usage.Weekly.Percent != 4 {
 		t.Errorf("windows = 5h %d%% / weekly %d%%, want 13/4", usage.Rolling.Percent, usage.Weekly.Percent)
+	}
+}
+
+func TestAntigravityProviderProfileIsolatesHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed agy profiles use file isolation on WSL/Linux")
+	}
+	origGap := antigravityRequestGap
+	antigravityRequestGap = 0
+	t.Cleanup(func() { antigravityRequestGap = origGap })
+
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("USERPROFILE", base)
+	store := agy.NewStore(filepath.Join(base, "store"))
+	raw, err := json.Marshal(map[string]any{
+		"auth_method":    "consumer",
+		"unified":        true,
+		"id_token_email": "bob@example.com",
+		"token": map[string]any{
+			"access_token":  "access-bob",
+			"refresh_token": "refresh-bob",
+			"token_type":    "Bearer",
+			"expiry":        time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct, err := store.SaveAccount(raw, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof := &agy.Profile{
+		Home:      store.ProfileHome(acct.ID),
+		Store:     store,
+		AccountID: acct.ID,
+		Email:     acct.Doc.Email,
+	}
+	bin := filepath.Join(t.TempDir(), "agy")
+	script := "#!/bin/sh\n" +
+		"grep -q 'bob@example.com' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified\" || exit 3\n" +
+		"test -f \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified-session\" || exit 4\n" +
+		"cat <<'EOF'\n" + agyUsageFixture + "\nEOF\n"
+	if err := os.WriteFile(bin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKEN_USAGE_AGY_BIN", bin)
+
+	usage, err := NewAntigravityProviderWithProfile(prof).GetUsage()
+	if err != nil {
+		t.Fatalf("GetUsage failed: %v", err)
+	}
+	if usage.Provider != "antigravity" || usage.Account != "bob@example.com" {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if usage.Rolling.Percent != 13 || usage.Weekly.Percent != 4 {
+		t.Fatalf("unexpected windows: %+v %+v", usage.Rolling, usage.Weekly)
+	}
+	// The snapshot must still be readable after query sync-back.
+	if _, err := store.LoadAccountByID(acct.ID); err != nil {
+		t.Fatalf("snapshot missing after query: %v", err)
 	}
 }
 

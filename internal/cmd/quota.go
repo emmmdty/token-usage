@@ -46,7 +46,7 @@ func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, js
 	// Corrupted managed Codex stores are important enough to surface even
 	// when other targets still produce rows.
 	for _, n := range notes {
-		if strings.HasPrefix(n, "codex/store: ") {
+		if strings.HasPrefix(n, "codex/store: ") || strings.HasPrefix(n, "agy/store: ") {
 			fmt.Fprintf(os.Stderr, "  · %s\n", n)
 		}
 	}

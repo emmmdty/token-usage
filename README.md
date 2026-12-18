@@ -290,7 +290,8 @@ sorts providers by name inside each group. Vendor names are shown in full
 5h / weekly / monthly remaining; pay-as-you-go rows show **provider /
 account / balance** directly instead of three n/a columns. Account names are
 masked with the first and last characters visible and the middle hidden
-(generic labels such as main, local, and coding-plan stay intact). Pay-as-you-go
+(generic labels such as main, local, and coding-plan stay intact; email
+domains from `@` onward are never shown). Pay-as-you-go
 accounts are counted separately, not as “unknown”. A full bar means plenty of
 quota left; an empty red bar means exhausted.
 
@@ -393,6 +394,48 @@ token-usage codex sessions repair --yes
   restored directly; `sessions repair` cleans legacy-modified files while
   preserving their current first-line byte length to avoid shrinking history
   offsets.
+
+### agy (Gemini / Antigravity) multi-account
+
+Bare `token-usage agy` behaves like the `token-usage antigravity` quota filter;
+subcommands manage Antigravity CLI (`agy`) token snapshots:
+
+```bash
+# Read-only view: active token, TU-managed snapshots, agy accounts backups
+token-usage agy list
+
+# Copy an existing token file into TU-managed storage
+token-usage agy adopt ~/.gemini/antigravity-cli/accounts/work.json --name work
+
+# Switch the active agy login (saves the current token; stops/restarts a running agy server)
+token-usage agy switch work
+
+token-usage agy status
+token-usage agy remove work
+```
+
+- The first version supports file-based WSL/Linux auth only. Native Windows agy
+  stores its active login in Credential Manager, so `agy switch` and managed
+  account queries return an explicit error on Windows; `list/status/adopt/remove`
+  still work. Reads prefer `antigravity-oauth-token-unified` and fall back to
+  the legacy `antigravity-oauth-token`; install/switch updates unified, the
+  legacy mirror, and the `antigravity-oauth-token-unified-session` marker.
+- `list/status` are read-only and make no network requests; discovery scans
+  `~/.gemini/antigravity-cli/accounts/` read-only, deduplicates by email, and
+  reports conflicting refresh-token chains.
+- Managed snapshots are stored as raw bytes (0600) under
+  `~/.config/token-usage/agy/accounts/`. Queries use a persistent isolated HOME
+  per account (`~/.config/token-usage/agy/homes/<id>/`), run the unmodified
+  official `agy usage --json`, never call internal Google APIs directly, and
+  sync the token refreshed inside the isolated HOME back into the snapshot.
+- Each account has a separate 15-minute cache; queries for multiple agy
+  accounts are serialized with a gap, with no model requests or automatic
+  account rotation. `switch` saves the active token first, refuses while the
+  shared agy server has active turns, and rolls back on write/verification
+  failure.
+- Stay within the official terms: query only accounts you own; this feature
+  does not share/pool accounts or hand OAuth tokens to third-party endpoints
+  outside agy. Official terms/FAQ may change—verify before relying on it.
 
 ### Diagnostics
 

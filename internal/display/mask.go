@@ -40,6 +40,7 @@ var safeAccountLabels = map[string]bool{
 // MaskAccount hides the middle of an account identifier while keeping the
 // beginning and end visible, e.g. emmmtjk -> em***jk and 13868182487 ->
 // 138****2487. Generic labels such as "main" or "coding-plan" stay intact.
+// For email addresses, everything from "@" onward (the domain) is omitted.
 func MaskAccount(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -51,16 +52,15 @@ func MaskAccount(s string) string {
 
 	if at := strings.IndexByte(s, '@'); at > 0 {
 		local := []rune(s[:at])
-		domain := s[at:]
 		// Keep one visible character on each side for short local parts so
-		// prefix and suffix never overlap (abc@x.com -> a***c@x.com).
+		// prefix and suffix never overlap (abc@x.com -> a***c).
 		if len(local) == 1 {
-			return string(local[:1]) + "***" + domain
+			return string(local[:1]) + "***"
 		}
 		if len(local) <= 4 {
-			return string(local[:1]) + "***" + string(local[len(local)-1:]) + domain
+			return string(local[:1]) + "***" + string(local[len(local)-1:])
 		}
-		return string(local[:2]) + "***" + string(local[len(local)-2:]) + domain
+		return string(local[:2]) + "***" + string(local[len(local)-2:])
 	}
 
 	if isDigits(s) {
