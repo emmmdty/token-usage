@@ -31,7 +31,7 @@ func resolveLanguage() {
 			configLang = cfg.Language
 		}
 	}
-	resolvedLang := i18n.DetectLanguage(langFlag, os.Getenv("TOKEN_USAGE_LANG"), configLang, os.Getenv("LANG"))
+	resolvedLang := i18n.DetectLanguage(langFlag, os.Getenv("TOKEN_USAGE_LANG"), configLang, systemLanguage())
 	i18n.SetLanguage(resolvedLang)
 
 	// Update help template and command descriptions for current language
@@ -39,6 +39,17 @@ func resolveLanguage() {
 	installHelpCommand()
 	refreshCmd(rootCmd)
 	translateBuiltinFlags()
+}
+
+// systemLanguage resolves the process locale using the standard POSIX
+// precedence: LC_ALL overrides LC_MESSAGES, which overrides LANG.
+func systemLanguage() string {
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // installHelpCommand replaces cobra's English-only help command.

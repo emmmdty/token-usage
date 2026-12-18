@@ -21,40 +21,25 @@ Go 1.26.6+ is required (see `go.mod`). Coding agents should start with
 ## Before You Push
 
 The pre-commit hook runs gofmt, go vet, golangci-lint (when installed) and
-the test suite; CI runs the same plus race tests on Linux/macOS/Windows.
-Install the pinned linter once so local runs match CI exactly:
+the test suite; `pre-push` runs `scripts/ci-check.sh` (race tests with a clean
+PATH, cross-platform builds, and Windows tests under WSL). Install the pinned
+linter once so local runs match CI exactly:
 
 ```bash
 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 ```
 
-Then before pushing:
-
-```bash
-gofmt -w .
-go vet ./...
-golangci-lint run ./...
-go test -race ./...
-```
-
-Or run the same checks in one command:
-
-```bash
-./scripts/ci-check.sh
-```
-
-Enable the hooks once per clone:
+The exact command list and clean-home test requirements live in
+[`AGENTS.md`](AGENTS.md#commands). Enable the hooks once per clone:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-`pre-commit` runs gofmt, vet, lint and the test suite; `pre-push` runs
-`scripts/ci-check.sh` (lint, race tests, cross-platform builds). Under WSL it
-also copies the tree to a Windows-local temp directory and runs the Windows
-test suite through the Windows Go toolchain (`TU_SKIP_WINDOWS=1` opts out;
-`TU_WINDOWS_GOPROXY` overrides the module proxy). Bypass a hook once with
-`--no-verify` when you know why it is failing.
+Under WSL `scripts/ci-check.sh` copies the tree to a Windows-local temp
+directory and runs the Windows test suite through the Windows Go toolchain
+(`TU_SKIP_WINDOWS=1` opts out; `TU_WINDOWS_GOPROXY` overrides the module proxy).
+Bypass a hook once with `--no-verify` when you know why it is failing.
 
 ## Ground Rules
 
@@ -65,6 +50,9 @@ test suite through the Windows Go toolchain (`TU_SKIP_WINDOWS=1` opts out;
 - **Tests accompany changes.** Bug fixes get a regression test; new
   providers/features get unit tests (see `internal/provider/*_test.go` for
   the fake-CLI / httptest patterns).
+- **Avoid wall-clock boundary flakes.** Tests must not depend on two
+  `time.Now()` calls staying within the same day/hour; Windows clock
+  granularity amplifies this.
 - **Commits follow Conventional Commits** (`feat:`, `fix:`, `docs:`,
   `test:`, `chore:`, `ci:`) — release notes are generated from them.
 - **Never commit credentials or real provider output containing account
@@ -86,8 +74,7 @@ test suite through the Windows Go toolchain (`TU_SKIP_WINDOWS=1` opts out;
 
 - 环境要求：Go 1.26.6+；`go build ./cmd/token-usage && go test ./...` 应直接通过
 - AI 代理先读 [`AGENTS.md`](AGENTS.md)；内部设计取舍见 [`docs/architecture.md`](docs/architecture.md)
-- 提交前：`gofmt -w . && go vet ./... && golangci-lint run ./... && go test -race ./...`
-- 一键本地 CI：`./scripts/ci-check.sh`；`pre-push` 钩子会自动执行
+- 提交前：运行 `./scripts/ci-check.sh`（与 CI 同一套检查）；分步命令见 [`AGENTS.md`](AGENTS.md#commands)；`pre-push` 会自动执行
 - WSL 下脚本会额外把源码复制到 Windows 临时目录，用 Windows Go 跑测试（`TU_SKIP_WINDOWS=1` 可跳过，`TU_WINDOWS_GOPROXY` 可换代理）
 - 本地 lint 需安装与 CI 相同的版本：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`
 - 测试不要依赖两次 `time.Now()` 之间不发生跨日/跨小时边界，Windows 时钟精度会放大这类 flaky

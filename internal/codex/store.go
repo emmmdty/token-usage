@@ -350,6 +350,12 @@ func (s *Store) saveAccountLocked(raw []byte, name string) (StoredAccount, error
 	}
 
 	path := s.AccountPath(id)
+	oldRaw, hadOld := []byte(nil), false
+	if exists {
+		if data, readErr := os.ReadFile(path); readErr == nil {
+			oldRaw, hadOld = data, true
+		}
+	}
 	if err := fsutil.WriteFileAtomic(path, raw, 0600); err != nil {
 		return StoredAccount{}, err
 	}
@@ -362,6 +368,11 @@ func (s *Store) saveAccountLocked(raw []byte, name string) (StoredAccount, error
 		UpdatedAt: updated,
 	}
 	if err := s.saveMeta(meta); err != nil {
+		if hadOld {
+			_ = fsutil.WriteFileAtomic(path, oldRaw, 0600)
+		} else {
+			_ = os.Remove(path)
+		}
 		return StoredAccount{}, err
 	}
 	return StoredAccount{ID: id, Name: name, Path: path, Raw: append([]byte(nil), raw...), Doc: doc, UpdatedAt: updated}, nil
@@ -396,14 +407,14 @@ func (s *Store) RenameAccount(query, newName string) (StoredAccount, error) {
 				return fmt.Errorf("%s", i18n.T("codex.error.name_conflict", newName))
 			}
 		}
+		raw, doc, err := ReadAuthFile(s.AccountPath(am.ID))
+		if err != nil {
+			return err
+		}
 		am.Name = newName
 		am.UpdatedAt = time.Now().UTC()
 		meta.Accounts[am.ID] = am
 		if err := s.saveMeta(meta); err != nil {
-			return err
-		}
-		raw, doc, err := ReadAuthFile(s.AccountPath(am.ID))
-		if err != nil {
 			return err
 		}
 		renamed = StoredAccount{ID: am.ID, Name: newName, Path: s.AccountPath(am.ID), Raw: raw, Doc: doc, UpdatedAt: am.UpdatedAt}
@@ -436,11 +447,18 @@ func (s *Store) RemoveAccount(query string) (StoredAccount, error) {
 			raw = []byte{}
 		}
 		removed = StoredAccount{ID: am.ID, Name: am.Name, Path: s.AccountPath(am.ID), Raw: raw, Doc: doc, UpdatedAt: am.UpdatedAt}
-		if err := os.Remove(s.AccountPath(am.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		delete(meta.Accounts, am.ID)
+		if err := s.saveMeta(meta); err != nil {
 			return err
 		}
-		delete(meta.Accounts, am.ID)
-		return s.saveMeta(meta)
+		if err := os.Remove(s.AccountPath(am.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			meta.Accounts[am.ID] = am
+			if rollbackErr := s.saveMeta(meta); rollbackErr != nil {
+				return fmt.Errorf("%s", i18n.T("error.rollback_failed", err, rollbackErr))
+			}
+			return err
+		}
+		return nil
 	})
 	return removed, err
 }

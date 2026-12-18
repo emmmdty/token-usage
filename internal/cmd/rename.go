@@ -28,7 +28,7 @@ follows a config-account rename.`,
 		if err != nil {
 			return err
 		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		cfg, err := config.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -116,6 +116,15 @@ follows a config-account rename.`,
 		}
 		if manual {
 			if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
+				// Roll back the config rename so the account still matches
+				// the old key that could not be deleted.
+				if rbErr := renameAccount(cfg, providerID, newName, accountName); rbErr != nil {
+					return fmt.Errorf("%s", i18n.T("error.rollback_failed", i18n.T("error.account.rename_delete_old_key", err), rbErr))
+				}
+				if saveErr := config.SaveConfig(cfg, cfgPath); saveErr != nil {
+					return fmt.Errorf("%s", i18n.T("error.rollback_failed", i18n.T("error.account.rename_delete_old_key", err), saveErr))
+				}
+				cleanupNewKey()
 				return fmt.Errorf("%s", i18n.T("error.account.rename_delete_old_key", err))
 			}
 		}

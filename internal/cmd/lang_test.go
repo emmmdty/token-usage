@@ -205,3 +205,20 @@ func captureOutput(t *testing.T, fn func()) string {
 	}
 	return buf.String()
 }
+
+func TestSystemLanguagePrecedence(t *testing.T) {
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_MESSAGES", "")
+	t.Setenv("LANG", "en_US.UTF-8")
+	if got := systemLanguage(); got != "en_US.UTF-8" {
+		t.Fatalf("LANG fallback = %q", got)
+	}
+	t.Setenv("LC_MESSAGES", "zh_CN.UTF-8")
+	if got := systemLanguage(); got != "zh_CN.UTF-8" {
+		t.Fatalf("LC_MESSAGES = %q", got)
+	}
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	if got := systemLanguage(); got != "en_US.UTF-8" {
+		t.Fatalf("LC_ALL = %q", got)
+	}
+}

@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/envutil"
+	"github.com/emmmdty/token-usage/internal/fsutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/emmmdty/token-usage/internal/tui"
@@ -108,7 +111,7 @@ func preScanLangFlag(args []string) string {
 
 func writeOutput(content string) error {
 	if outputFile != "" {
-		return os.WriteFile(outputFile, []byte(content), 0600)
+		return fsutil.WriteFileAtomic(outputFile, []byte(content), 0600)
 	}
 	_, err := os.Stdout.WriteString(content)
 	return err
@@ -143,11 +146,6 @@ skipped. If the GitHub API rate limit is hit, install the gh CLI, set
 GITHUB_TOKEN, or wait for the limit to reset.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// A previous Windows update may have left the old binary behind
-		// because it was still running at the time; remove it now.
-		if exe, err := os.Executable(); err == nil {
-			_ = os.Remove(exe + ".old")
-		}
 		fmt.Printf("%s", i18n.T("output.update.current_version", version.Version)+"\n")
 		fmt.Println(i18n.T("output.update.checking"))
 
@@ -172,6 +170,13 @@ GITHUB_TOKEN, or wait for the limit to reset.`,
 		fmt.Printf("%s", i18n.T("output.update.available", latestVersion, currentVersion)+"\n")
 		if updateCheckOnly {
 			return nil
+		}
+
+		// A previous Windows update may have left the old binary behind
+		// because it was still running at the time; remove it only when
+		// actually installing (never during `update --check`).
+		if exe, err := os.Executable(); err == nil {
+			_ = os.Remove(exe + ".old")
 		}
 
 		binaryURL, err := getBinaryURL(release)
@@ -233,7 +238,11 @@ func getGitHubToken() string {
 	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
 		return token
 	}
-	out, err := exec.Command("gh", "auth", "token").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "auth", "token")
+	cmd.Env = envutil.SanitizedEnv(nil)
+	out, err := cmd.Output()
 	if err == nil {
 		return strings.TrimSpace(string(out))
 	}

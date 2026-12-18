@@ -57,9 +57,10 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 - **Atomic writes + locks**: config, secrets, snapshots, active auth/token
   files, and session manifests use temp-file/rename writes with restrictive
   permissions. Cross-process locks guard credential and account stores.
-- **Symlink policy**: reads may follow links to regular files; replacing a
-  target rejects symlinks and non-regular files (including Codex/agy active
-  auth/token files). Discovery skips symlinks.
+- **Symlink policy**: reads may follow links to regular files; config/secrets,
+  managed store, and Codex/agy active auth/token writes reject symlinks and
+  non-regular files. Discovery skips symlinks. Self-update intentionally
+  resolves a symlink to the running binary and replaces the target.
 - **Process/daemon checks**: switching auth requires no live Codex/agy
   process owned by the current user, and stops/restarts the official daemon
   or shared server when running. Do not weaken these checks for tests; make
@@ -106,14 +107,14 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 
 ## Validation notes
 
-- Unit tests isolate `HOME`/`USERPROFILE`, disable the real keyring, and use
-  fakes/httptest rather than live APIs.
-- `test/integration_test.go` builds the real binary; its Codex write-path
-  check skips when a Codex process owned by the current user is already
-  running on the host (the product correctly refuses to modify auth while
-  Codex is active). CI is expected to exercise the full path.
-- `scripts/ci-check.sh` mirrors CI locally: gofmt, vet, golangci-lint, race
-  tests with a clean PATH (so host tools like `agy`/`codex` cannot mask
-  host-dependent tests), the coverage run, cross-compilation, and optional
-  Windows tests under WSL. Tests of external CLI availability must use package
-  seams (for example `antigravityAvailable`) instead of probing the real PATH.
+- Unit tests isolate `HOME`/`USERPROFILE` and local-tool env overrides, disable
+  the real keyring, and use fakes/httptest rather than live APIs.
+- `test/integration_test.go` builds the real binary with an isolated env; its
+  Codex write-path check skips when a current-user Codex process is running
+  (the product correctly refuses to modify auth while Codex is active). CI
+  exercises the full path.
+- External CLI availability tests use package seams (for example
+  `antigravityAvailable`) instead of probing the real PATH.
+  `scripts/ci-check.sh` mirrors CI locally, including clean-PATH race tests,
+  cross-compilation, and optional WSL Windows tests; see
+  [`CONTRIBUTING.md`](../CONTRIBUTING.md#before-you-push) for commands.

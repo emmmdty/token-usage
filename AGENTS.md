@@ -24,44 +24,31 @@ TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password \
 - Do not run real provider quota queries, `token-usage update`, or mutate real
   account files while validating changes.
 
-## Architecture map
+## Architecture and invariants
 
-- `cmd/token-usage/`: thin main entrypoint.
-- `internal/cmd/`: Cobra command tree, interactive flows, i18n wiring, output.
-- `internal/config/`: YAML config (version 3), path/env overrides, defaults.
-- `internal/auth/`: system keyring + encrypted fallback; `internal/envutil/`
-  sanitized child environments; `internal/fsutil/` atomic 0600 writes;
-  `internal/lockfile/` cross-process locks.
-- `internal/provider/`: quota queries and provider endpoint constants
-  (`endpoints.go`); `internal/models/` + `internal/tui/` output shapes/rendering.
-- `internal/localtools/`: read-only discovery and pointer resolution for local
-  Coding Agents; `internal/display/`: account masking + terminal sanitization.
-- `internal/codex/`, `internal/agy/`: isolated snapshots, switching, daemon /
-  process safety, Codex session metadata operations.
-- `internal/i18n/`: embedded `en.json`/`zh.json` catalogs (all user-facing
-  help/errors/content must exist in both).
+See [`docs/architecture.md`](docs/architecture.md) for the package map,
+credential flow, and full safety invariants. High-risk areas: `internal/cmd/`
+(CLI/interactive), `internal/config/` + `internal/auth/` + `internal/fsutil/` +
+`internal/lockfile/` (storage/writes), `internal/provider/` (quota APIs/CLIs),
+`internal/codex/` + `internal/agy/` (snapshots/switch/session), `internal/localtools/`
+(discovery), `internal/display/` + `internal/i18n/`.
 
-## Non-negotiable invariants
+Non-negotiable rules:
 
-- **Secrets**: never commit/print real keys, tokens, emails, cookies, or
-  provider responses. Config stores only a key suffix via `auth.ExtractKeyID`
-  (short keys are omitted), never a full key. Tests use fixtures/fakes only.
-- **No direct provider internals**: query Antigravity/Volcano/Bailian/Codex
-  through their official CLIs; never call internal quota/OAuth-refresh
-  endpoints or rewrite token fields. Keep snapshots as exact raw bytes.
-- **Read-only means read-only**: `list`, `status`, `doctor` read paths, and
-  `--dry-run` commands must not create config/session files or modify another
-  tool's files. Writes require explicit confirmation/`--yes`.
-- **Safety checks**: keep process/daemon checks (current-user scoped), locks,
-  symlink refusal on writes, atomic 0600 writes, and rollback paths intact.
-  Codex session edits must preserve first-line byte length and never modify
-  `thread_history_1.sqlite`.
-- **Child processes** started by TU must use `envutil.SanitizedEnv` (with only
-  required overrides) so API keys/subscription env vars do not leak.
-- **User-facing text**: add/update keys in both `internal/i18n/en.json` and
-  `internal/i18n/zh.json`; render untrusted values through
-  `display.SanitizeControl`/`MaskAccount`.
-- **Dependencies**: avoid new direct dependencies unless strongly justified.
+- Never commit/print real secrets, emails, or provider responses; tests use
+  fixtures/fakes only. Config stores only the key suffix via `auth.ExtractKeyID`.
+- Keep read paths read-only (`list`, `status`, `doctor`, `--dry-run` create no
+  config/session files or mutate other tools/credentials). Writes need explicit
+  confirmation/`--yes`.
+- Keep process/daemon checks (current-user scoped), locks, symlink refusal,
+  atomic 0600 writes, rollback paths, first-line byte length, and
+  `thread_history_1.sqlite` untouched.
+- Every external child process uses `envutil.SanitizedEnv`; never call private
+  provider quota/OAuth-refresh endpoints or rewrite token JSON fields (snapshots
+  stay raw bytes).
+- User-facing strings exist in both i18n catalogs; sanitize/mask untrusted
+  output through `display.SanitizeControl`/`MaskAccount`; avoid new direct
+  dependencies unless strongly justified.
 
 ## Boundaries and docs
 

@@ -161,7 +161,7 @@
   "error.account.usage_remove": "用法：token-usage rm <provider> <account>",
   "error.account.not_saved": "账户未保存：API Key 验证失败。请确认 Key 类型与所选服务商匹配。",
   "error.account.key_store_failed": "存储 API Key 失败：%w",
-  "error.account.key_delete_failed": "账户已从配置中移除但 Key 删除失败：%w",
+  "error.account.key_delete_failed": "删除已存储的 API Key 失败（配置变更已回滚）：%w",
   "error.account.export_no_accounts": "未配置账户",
   "error.account.import_no_accounts": "没有可导入的账户",
   "error.account.import_file_flags": "--dry-run、--json 和 --include-windows 只用于本地扫描；导入 JSON 文件时请去掉这些参数",
@@ -670,8 +670,8 @@
   "output.codex.daemon.unknown": "未知",
   "error.auth.api_key_invalid_chars": "API Key 不能包含换行、回车或 NUL 字符",
   "provider.response_too_large": "服务商响应体过大",
-  "error.account.rename_delete_old_key": "账号已重命名，但删除旧存储密钥失败：%v",
-  "error.provider.remove_key_cleanup": "服务商已移除，但删除旧存储密钥失败：%v",
+  "error.account.rename_delete_old_key": "删除旧存储密钥失败（重命名已回滚）：%v",
+  "error.provider.remove_key_cleanup": "删除服务商已存储的 API Key 失败（移除已回滚）：%v",
   "cmd.agy.short": "查看 Gemini（Antigravity）配额或管理 agy 账号",
   "cmd.agy.long": "查看 Gemini（Antigravity）配额，或管理官方 Antigravity CLI（agy）账号。\n\n不带子命令时等同于 'token-usage antigravity' 配额过滤。子命令管理保存的 token 快照；配额查询在持久化隔离 HOME 中运行未修改的官方 CLI，不会直接调用 Google API。",
   "cmd.agy.list.short": "列出当前活跃、托管和发现的 agy 账号",
@@ -795,5 +795,11 @@
   "prompt.provider.select_default": "选择要设为服务商默认账户的账号：",
   "output.provider.default_set": "%s 的默认账户已设为 %s。\n",
   "error.provider.default_managed_unsupported": "托管 Codex/agy 快照不能设为服务商配置的默认账户",
-  "output.provider.add_non_interactive": "服务商 '%s' 已启用。请交互式添加账号，或使用 'token-usage import' / 'token-usage add'。"
+  "output.provider.add_non_interactive": "服务商 '%s' 已启用。请交互式添加账号，或使用 'token-usage import' / 'token-usage add'。",
+  "error.fs.symlink": "拒绝写入符号链接：%s",
+  "error.fs.not_regular": "拒绝写入非普通文件：%s",
+  "error.rollback_failed": "%s（回滚失败：%v）",
+  "agy.error.profile_identity_changed": "刷新后的 agy token 身份与托管账号不一致",
+  "provider.vendors.openai.key_rejected": "检查 %s 时 API Key 被拒绝",
+  "provider.vendors.openai.key_check_failed": "无法验证 openai-compatible 端点 %s：%s"
 }

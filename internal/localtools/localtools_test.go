@@ -284,3 +284,17 @@ func TestMiniMaxRegionAndExpiryResolution(t *testing.T) {
 		t.Fatal("expected expired MiniMax login to be rejected")
 	}
 }
+
+func TestKimiExpiredResolutionRejected(t *testing.T) {
+	home := testHome(t)
+	dir := filepath.Join(home, ".kimi-code", "credentials")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "expired.json"), []byte(`{"access_token":"expired-token","expires_at":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if secret, _, err := Resolve(config.Account{LocalTool: "kimi-code", LocalRef: "kimi:expired", LocalHome: home}); err == nil || secret != "" {
+		t.Fatalf("expired Kimi token resolved: secret=%q err=%v", secret, err)
+	}
+}

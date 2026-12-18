@@ -54,11 +54,10 @@ Z.ai GLM、MiniMax、Moonshot、SiliconFlow 都有独立的**国际**和国内�
 （Base URL 不同）。已存在的服务商会按“查询实现 + Base URL”匹配，所以旧的
 `minimax` 条目会显示成 `MiniMax · Token Plan（国内）`，不会再重复出现一个 MiniMax。
 
-所有服务商在同一份目录中，按 **Coding Plan / Token Plan / 按量计费** 分组：本地 Agent
-（OpenCode、Claude Code、Codex、Antigravity、DSH、MiniMax Code、ZCode、
-Kimi Code）和 API Key 型（Z.ai、Kimi、MiniMax、DeepSeek、Moonshot、
-OpenRouter、SiliconFlow）可通过首次扫描 / `import` / `add` / `provider add` 配置；火山和
-阿里云百炼作为显式选择的 Coding Plan 单独处理。
+所有服务商在同一份目录中，按 **Coding Plan / Token Plan / 按量计费** 分组；通过首次扫描、
+`import`、`add` 或 `provider add` 配置，本地 Agent 的发现规则见
+[首次启动与本地账号](#首次启动与本地账号)。火山和阿里云百炼作为显式选择的 Coding Plan
+单独处理，不参与自动探测。
 
 ### Antigravity（Google AI Pro/Ultra）配额
 
@@ -225,12 +224,19 @@ Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次�
 token-usage add
 
 # 给已有服务商添加一个手工 Key
+token-usage add claude
 token-usage add opencode work
+
+# 显式复用本地登录（Antigravity 只能走 CLI）
+token-usage add opencode local --use-local
+token-usage add antigravity
+
+# 创建内置服务商并一步添加第一个账户
 token-usage add deepseek main --key <api-key>
 
-# 创建/启用服务商并扫描本地或 CLI 登录（也可同时加手工 Key）
-token-usage provider add
-token-usage provider add kimi
+# 火山引擎 / 百炼：启用并扫描官方 CLI 登录
+token-usage provider add volcengine
+token-usage provider add bailian
 ```
 
 `add` 默认不扫描本地，只有显式传 `--use-local` 才读本地凭证；需要批量本地账号
@@ -392,10 +398,10 @@ token-usage agy remove work          # 省略名称进入选择器；删除前�
   `antigravity-oauth-token-unified-session` 标记。
 - `list/status` 只读且不访问网络；`DiscoverAccounts` 只读扫描
   `~/.gemini/antigravity-cli/accounts/`，按邮箱去重并提示 refresh token 链冲突。
-- 托管快照按原始字节以 0600 存放在 `~/.config/token-usage/agy/accounts/`；只有
-  `--refresh` 等会触发实际配额查询。查询使用每个账号独立的持久化隔离 HOME
-  （`~/.config/token-usage/agy/homes/<id>/`），运行未修改的官方 `agy usage --json`，
-  不直接调用 Google 内部接口；`agy` 在隔离 HOME 内自动刷新后的 token 会同步回托管快照。
+- 托管快照按原始字节以 0600 存放在 `~/.config/token-usage/agy/accounts/`。查询使用
+  每个账号独立的持久化隔离 HOME（`~/.config/token-usage/agy/homes/<id>/`），运行未修改的
+  官方 `agy usage --json`，不直接调用 Google 内部接口；`agy` 在隔离 HOME 内自动刷新后的
+  token 会同步回托管快照。
 - 每个账号独立缓存 15 分钟；同一次查询中多个 agy 账号请求串行并带间隔，不在账号间
   做模型调用或自动轮换。切换前会先保存当前活跃 token，shared agy server 存在活跃
   turn 时拒绝切换；写入失败会回滚并尽量恢复 server 状态。
@@ -408,7 +414,8 @@ token-usage agy remove work          # 省略名称进入选择器；删除前�
 token-usage doctor
 ```
 
-`doctor` 在任何检查项失败时以非零码退出（WARN 警告不影响退出码），可用于脚本与 CI。
+`doctor` 只读，不会创建 config 或会话文件。它在任何检查项失败时以非零码退出
+（WARN 警告不影响退出码），可用于脚本与 CI。
 
 ### Shell 别名
 
@@ -459,7 +466,7 @@ TOKEN_USAGE_LANG=zh token-usage
 1. `--lang` 标志（最高）
 2. `TOKEN_USAGE_LANG` 环境变量
 3. `config.yaml` 的 `language` 字段（由 `tu lang` 设置）
-4. 系统 `LANG`/`LC_ALL`（zh* → zh，否则 en）
+4. 系统 locale `LC_ALL` / `LC_MESSAGES` / `LANG`（zh* → zh，否则 en）
 5. 默认：en
 
 ## 短别名
@@ -601,8 +608,8 @@ use_master_password: false
 - API 密钥存储在系统 keyring（Linux: Secret Service，macOS: Keychain，Windows: Credential Manager）
 - 配置文件只保存密钥 ID 的最后 6 位（`sk-...XXXXXX`）；6 位及以下的短密钥不会写入配置
 - keyring 不可用时回退到 AES-256-GCM 加密的 secrets 文件（`~/.config/token-usage/secrets.enc`）
-- 未开启 `use_master_password` 时，加密文件回退使用固定公开密码，只相当于防止随意查看的混淆；如需真正保护请开启 `use_master_password: true` 或设置 `TOKEN_USAGE_MASTER_PASSWORD`
-- 第三方 CLI（`agy`、`bl`、`arkcli`、`opencode`）只会继承清洗后的环境变量，不传递 TU/服务商密钥
+- 未开启 `use_master_password` 时，加密文件回退使用固定密码 `token-usage-default`，只相当于防止随意查看的混淆；如需真正保护请开启 `use_master_password: true` 或设置 `TOKEN_USAGE_MASTER_PASSWORD`
+- 第三方 CLI（`agy`、`bl`、`arkcli`、`opencode`、`codex`、`sqlite3`、`gh` 等）只会继承清洗后的环境变量，不传递 TU/服务商密钥
 - 配置与密钥文件使用受限权限（0600）；Windows 与 Unix 上 secrets 文件访问均有跨进程锁
 
 ## 退出码

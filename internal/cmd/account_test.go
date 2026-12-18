@@ -268,9 +268,14 @@ func isolateHome(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
-	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("CODEX_HOME", "")
+	for _, key := range []string{
+		"XDG_DATA_HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+		"DSH_HOME", "KIMI_CODE_HOME", "KIMI_SHARE_DIR", "MINIMAX_DATA_DIR",
+		"ZCODE_DATA_BASE_DIR", "OPENCODE_CONFIG", "TOKEN_USAGE_AGY_BIN",
+		"TOKEN_USAGE_CODEX_BIN", "TOKEN_USAGE_REFRESH", "TOKEN_USAGE_LANG",
+	} {
+		t.Setenv(key, "")
+	}
 }
 
 // Hand-edited configs may leave a custom provider's accounts map nil; the

@@ -12,6 +12,7 @@ func TestIsCodexProcessFiltersManagedDaemonAndFalsePositives(t *testing.T) {
 		want bool
 	}{
 		{"binary", "/usr/local/bin/codex", []string{"/usr/local/bin/codex", "exec", "hi"}, true},
+		{"deleted binary", "/usr/local/bin/codex (deleted)", []string{"codex", "exec"}, true},
 		{"managed daemon excluded", "/x/codex", []string{"codex", "app-server", "--managed-daemon"}, false},
 		{"node codex.js", "/usr/bin/node", []string{"node", "/home/u/.nvm/lib/node_modules/@openai/codex/bin/codex.js", "resume"}, true},
 		{"shell wrapper", "/bin/bash", []string{"bash", "/home/u/.local/bin/codex", "exec"}, true},
@@ -42,5 +43,11 @@ func TestIsManagedDaemonProcessRequiresCodexIdentity(t *testing.T) {
 		if got := isManagedDaemonProcess(tc.exe, tc.args); got != tc.want {
 			t.Errorf("%s: isManagedDaemonProcess(%q, %v) = %v, want %v", tc.name, tc.exe, tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestIsCodexExecutableDeletedPath(t *testing.T) {
+	if !isCodexExecutable("/usr/local/bin/codex (deleted)", []string{"codex"}) {
+		t.Fatal("deleted codex executable path was not recognized")
 	}
 }

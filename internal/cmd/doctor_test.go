@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,4 +159,24 @@ func containsHomeAndRelogin(detail string) bool {
 		}
 	}
 	return true
+}
+
+func TestDoctorReadOnlyFreshConfig(t *testing.T) {
+	isolateHome(t)
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	origGetConfigPath := getConfigPath
+	getConfigPath = func() (string, error) { return cfgPath, nil }
+	origProbe := doctorNetworkProbe
+	doctorNetworkProbe = func() error { return nil }
+	origNoColor := noColor
+	noColor = true
+	t.Cleanup(func() {
+		getConfigPath = origGetConfigPath
+		doctorNetworkProbe = origProbe
+		noColor = origNoColor
+	})
+	_ = doctorCmd.RunE(doctorCmd, []string{})
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("doctor created config file: %v", err)
+	}
 }

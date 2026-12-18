@@ -59,3 +59,24 @@ func TestWriteFileAtomicUnwritableDir(t *testing.T) {
 		t.Error("expected an error when the target directory cannot be created")
 	}
 }
+
+func TestWriteFileAtomicRejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := WriteFileAtomic(link, []byte("new"), 0600); err == nil {
+		t.Fatal("expected symlink write to be refused")
+	}
+	if got, _ := os.ReadFile(target); string(got) != "keep" {
+		t.Fatalf("symlink target changed: %q", got)
+	}
+}

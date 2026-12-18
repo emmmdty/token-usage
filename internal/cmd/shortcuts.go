@@ -86,7 +86,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -179,6 +179,13 @@ func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) 
 			sections = append(sections, selectSection{Mode: mode, Title: mode.heading(), Items: items})
 		}
 	}
+	if !stdinIsTerminal() {
+		labels := make([]string, len(choices))
+		for i := range choices {
+			labels[i] = choices[i].label
+		}
+		return addTarget{}, nonInteractiveTargetError(labels)
+	}
 
 	idx, err := promptSelectSections(reader, i18n.T("prompt.provider_select"), sections)
 	if err != nil {
@@ -191,6 +198,9 @@ func pickAddTarget(cfg *config.Config, reader *bufio.Reader) (addTarget, error) 
 // account in one flow.
 func addTemplateAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, tmpl providerTemplate, accountName string) error {
 	if tmpl.BaseURL == "" {
+		if !stdinIsTerminal() {
+			return nonInteractiveTargetError([]string{"--base-url <url>"})
+		}
 		v, err := promptInput(reader, i18n.T("prompt.base_url"))
 		if err != nil {
 			return err
@@ -222,6 +232,9 @@ func addTemplateAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader
 	}
 
 	if accountName == "" {
+		if !stdinIsTerminal() {
+			return errors.New(i18n.T("error.prompt.target_required", i18n.T("prompt.account_name")))
+		}
 		var err error
 		accountName, err = promptInputDefault(reader, i18n.T("prompt.account_name_default", "main"), "main")
 		if err != nil {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"errors"
 	"github.com/emmmdty/token-usage/internal/envutil"
@@ -474,7 +475,14 @@ func truncateMsg(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	if n <= 0 {
+		return "..."
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 // usageViaProbe validates the key with a 1-token completion and reads the

@@ -32,7 +32,16 @@ func listRunningAgyProcesses() ([]RunningProcess, error) {
 		if err != nil {
 			continue
 		}
-		if strings.TrimSpace(string(comm)) != "agy" {
+		matched := strings.TrimSpace(string(comm)) == "agy"
+		if !matched {
+			if exe, err := os.Readlink(filepath.Join(base, "exe")); err == nil {
+				if strings.HasSuffix(strings.ToLower(exe), " (deleted)") {
+					exe = exe[:len(exe)-len(" (deleted)")]
+				}
+				matched = strings.ToLower(filepath.Base(exe)) == "agy"
+			}
+		}
+		if !matched {
 			continue
 		}
 		status, err := os.ReadFile(filepath.Join(base, "status"))

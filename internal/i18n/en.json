@@ -161,7 +161,7 @@
   "error.account.usage_remove": "usage: token-usage rm <provider> <account>",
   "error.account.not_saved": "account was NOT saved: API key validation failed. Check that the key type matches the selected provider.",
   "error.account.key_store_failed": "failed to store API key: %w",
-  "error.account.key_delete_failed": "account removed from config but key deletion failed: %w",
+  "error.account.key_delete_failed": "failed to delete stored API key (config change rolled back): %w",
   "error.account.export_no_accounts": "no accounts configured",
   "error.account.import_no_accounts": "no importable accounts found",
   "error.account.import_file_flags": "--dry-run, --json and --include-windows only apply to local scanning; remove them when importing a JSON file",
@@ -670,8 +670,8 @@
   "output.codex.daemon.unknown": "unknown",
   "error.auth.api_key_invalid_chars": "API key cannot contain newline, carriage return, or NUL characters",
   "provider.response_too_large": "provider response is too large",
-  "error.account.rename_delete_old_key": "renamed account but failed to delete the old stored key: %v",
-  "error.provider.remove_key_cleanup": "removed provider but failed to delete an old stored key: %v",
+  "error.account.rename_delete_old_key": "failed to delete old stored key (rename rolled back): %v",
+  "error.provider.remove_key_cleanup": "failed to delete stored provider API key (removal rolled back): %v",
   "cmd.agy.short": "Show Gemini (Antigravity) quota or manage agy accounts",
   "cmd.agy.long": "Show Gemini (Antigravity) quota, or manage official Antigravity CLI (agy) accounts.\n\nWithout a subcommand this behaves like the 'token-usage antigravity' quota filter. Subcommands manage saved token snapshots; quota queries run the unmodified official CLI in persistent isolated HOME directories and never call Google APIs directly.",
   "cmd.agy.list.short": "List active, managed and discovered agy accounts",
@@ -795,5 +795,11 @@
   "prompt.provider.select_default": "Select an account to make the provider's default:",
   "output.provider.default_set": "Default account for %s is now %s.\n",
   "error.provider.default_managed_unsupported": "managed Codex/agy snapshots cannot be set as a provider's config default account",
-  "output.provider.add_non_interactive": "Provider '%s' enabled. Add accounts interactively, or use 'token-usage import' / 'token-usage add'."
+  "output.provider.add_non_interactive": "Provider '%s' enabled. Add accounts interactively, or use 'token-usage import' / 'token-usage add'.",
+  "error.fs.symlink": "refusing to write to symbolic link: %s",
+  "error.fs.not_regular": "refusing to write to non-regular file: %s",
+  "error.rollback_failed": "%s (rollback failed: %v)",
+  "agy.error.profile_identity_changed": "refreshed agy token identity does not match the managed account",
+  "provider.vendors.openai.key_rejected": "API key rejected while checking %s",
+  "provider.vendors.openai.key_check_failed": "could not verify openai-compatible endpoint %s: %s"
 }

@@ -11,7 +11,15 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/emmmdty/token-usage/internal/envutil"
 )
+
+func sanitizedCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Env = envutil.SanitizedEnv(nil)
+	return cmd
+}
 
 func listRunningCodexProcesses() ([]RunningProcess, error) {
 	if runtime.GOOS == "linux" {
@@ -63,7 +71,7 @@ func listProcManagedDaemonProcesses() ([]RunningProcess, error) {
 		if !procOwnedByCurrentUser(filepath.Join("/proc", entry.Name())) {
 			continue
 		}
-		exe, _ := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
+		exe := procExecutable(pid, args)
 		if !isManagedDaemonProcess(exe, args) {
 			continue
 		}
@@ -73,7 +81,7 @@ func listProcManagedDaemonProcesses() ([]RunningProcess, error) {
 }
 
 func listPgrepManagedDaemons() ([]RunningProcess, error) {
-	cmd := exec.Command("pgrep", "-f", "--", "--managed-daemon")
+	cmd := sanitizedCommand("pgrep", "-f", "--", "--managed-daemon")
 	data, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -138,7 +146,7 @@ func listProcCodexProcesses() ([]RunningProcess, error) {
 		if !procOwnedByCurrentUser(filepath.Join("/proc", entry.Name())) {
 			continue
 		}
-		exe, _ := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
+		exe := procExecutable(pid, args)
 		if !isCodexProcess(exe, args) {
 			continue
 		}
@@ -156,7 +164,7 @@ func listPgrepCodexProcesses() ([]RunningProcess, error) {
 		{"-f", "codex\\.js"},
 	}
 	for _, args := range patterns {
-		cmd := exec.Command("pgrep", args...)
+		cmd := sanitizedCommand("pgrep", args...)
 		data, err := cmd.Output()
 		if err != nil {
 			if _, ok := err.(*exec.ExitError); ok {
@@ -214,7 +222,7 @@ func procOwnedByCurrentUser(procDir string) bool {
 // without readable /proc. If ownership cannot be determined, keep the process
 // (conservative, so a switch is never allowed by an unreadable ps output).
 func processOwnedByCurrentUser(pid int) bool {
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "uid=").Output()
+	out, err := sanitizedCommand("ps", "-p", strconv.Itoa(pid), "-o", "uid=").Output()
 	if err != nil {
 		return true
 	}
@@ -226,7 +234,7 @@ func processOwnedByCurrentUser(pid int) bool {
 }
 
 func processArgs(pid int) string {
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
+	out, err := sanitizedCommand("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
 	if err != nil {
 		return ""
 	}
@@ -234,7 +242,7 @@ func processArgs(pid int) string {
 }
 
 func processComm(pid int) string {
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	out, err := sanitizedCommand("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
 	if err != nil {
 		return ""
 	}
@@ -277,9 +285,23 @@ func isManagedDaemonProcess(exe string, args []string) bool {
 	return hasManagedDaemonArg(args) && isCodexExecutable(exe, args)
 }
 
+func procExecutable(pid int, args []string) string {
+	exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+	if err == nil && exe != "" {
+		return exe
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ""
+}
+
 func isCodexExecutable(exe string, args []string) bool {
 	if len(args) == 0 {
 		return false
+	}
+	if strings.HasSuffix(strings.ToLower(exe), " (deleted)") {
+		exe = exe[:len(exe)-len(" (deleted)")]
 	}
 	exeBase := strings.ToLower(filepath.Base(exe))
 	if exeBase == "codex" || exeBase == "codex.exe" {

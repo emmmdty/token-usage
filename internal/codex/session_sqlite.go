@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/emmmdty/token-usage/internal/envutil"
 )
 
 const (
@@ -68,6 +70,7 @@ func (s *sqliteCLI) runQueryJSON(target, sql string) (string, error) {
 	// -nofollow here: macOS /var is a symlink and some system sqlite3 builds
 	// reject -nofollow paths under it.
 	cmd := exec.CommandContext(ctx, s.path, "-batch", "-json", target, sql)
+	cmd.Env = envutil.SanitizedEnv(nil)
 	data, err := cmd.Output()
 	if err != nil {
 		msg := ""
@@ -145,6 +148,7 @@ func (s *sqliteCLI) ExecScript(dbPath, script string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.path, "-batch", "-bail", "-nofollow", target)
+	cmd.Env = envutil.SanitizedEnv(nil)
 	cmd.Stdin = strings.NewReader(script)
 	data, err := cmd.CombinedOutput()
 	if err != nil {

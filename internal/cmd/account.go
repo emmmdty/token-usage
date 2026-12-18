@@ -13,6 +13,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
+	"github.com/emmmdty/token-usage/internal/fsutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/mattn/go-runewidth"
@@ -29,6 +30,27 @@ var (
 func isCustom(cfg *config.Config, id string) bool {
 	_, ok := cfg.Custom[id]
 	return ok
+}
+
+func cloneAccountMap(in map[string]config.Account) map[string]config.Account {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]config.Account, len(in))
+	for name, acc := range in {
+		out[name] = acc
+	}
+	return out
+}
+
+func clonePresetProvider(p config.PresetProvider) config.PresetProvider {
+	p.Accounts = cloneAccountMap(p.Accounts)
+	return p
+}
+
+func cloneCustomProvider(c config.CustomProvider) config.CustomProvider {
+	c.Accounts = cloneAccountMap(c.Accounts)
+	return c
 }
 
 // addCustomAccount stores an additional API key under an existing custom
@@ -71,6 +93,9 @@ func addCustomAccount(cfg *config.Config, cfgPath string, reader *bufio.Reader, 
 
 	accountName := name
 	if accountName == "" {
+		if !stdinIsTerminal() {
+			return errors.New(i18n.T("error.prompt.target_required", i18n.T("prompt.account_name")))
+		}
 		v, err := promptInput(reader, i18n.T("prompt.account_name"))
 		if err != nil {
 			return err
@@ -303,7 +328,7 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -353,13 +378,46 @@ func runAccountRemove(cmd *cobra.Command, args []string) error {
 
 	providerID, accountName := ref.ProviderID, ref.Account
 	providerName := providerDisplayName(cfg, providerID)
+	oldPreset, hadPreset := cfg.Providers[providerID]
+	if hadPreset {
+		oldPreset = clonePresetProvider(oldPreset)
+	}
+	oldCustom, hadCustom := cfg.Custom[providerID]
+	if hadCustom {
+		oldCustom = cloneCustomProvider(oldCustom)
+	}
+	var accountData config.Account
+	if hadPreset {
+		accountData = oldPreset.Accounts[accountName]
+	} else if hadCustom {
+		accountData = oldCustom.Accounts[accountName]
+	}
+	manual := accountData.Source == "" || accountData.Source == config.SourceManual
 	providerRemoved := removeAccount(cfg, providerID, accountName)
 	if err := config.SaveConfig(cfg, cfgPath); err != nil {
 		return err
 	}
 
-	if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
-		return fmt.Errorf("%s", i18n.T("error.account.key_delete_failed", err))
+	if manual {
+		if err := auth.DeleteAPIKey("token-usage", providerID+"/"+accountName); err != nil {
+			restore := func() error {
+				if hadPreset {
+					cfg.Providers[providerID] = oldPreset
+				} else {
+					delete(cfg.Providers, providerID)
+				}
+				if hadCustom {
+					cfg.Custom[providerID] = oldCustom
+				} else {
+					delete(cfg.Custom, providerID)
+				}
+				return config.SaveConfig(cfg, cfgPath)
+			}
+			if rollbackErr := restore(); rollbackErr != nil {
+				return fmt.Errorf("%s", i18n.T("error.rollback_failed", i18n.T("error.account.key_delete_failed", err), rollbackErr))
+			}
+			return fmt.Errorf("%s", i18n.T("error.account.key_delete_failed", err))
+		}
 	}
 	fmt.Printf("%s", i18n.T("output.account.remove.removed", display.SanitizeControl(display.MaskAccount(accountName)), display.SanitizeControl(providerName)))
 	if providerRemoved {
@@ -514,7 +572,7 @@ API keys are never written. Use with --output to write to a file.`,
 			return fmt.Errorf("%s", i18n.T("error.account.export_serialize", err))
 		}
 		if outputFile != "" {
-			if err := os.WriteFile(outputFile, jsonData, 0600); err != nil {
+			if err := fsutil.WriteFileAtomic(outputFile, jsonData, 0600); err != nil {
 				return fmt.Errorf("%s", i18n.T("error.config.file_write", err))
 			}
 			fmt.Printf("%s", i18n.T("output.account.export.exported", outputFile)+"\n")
@@ -563,11 +621,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		loadConfig := config.LoadOrCreateConfig
-		if len(args) == 0 && (localImportDryRun || localImportJSON || localImportWindows) {
-			loadConfig = config.LoadConfig
-		}
-		cfg, err := loadConfig(cfgPath)
+		cfg, err := config.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -638,7 +692,9 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 			KeyID:     auth.ExtractKeyID(entry.APIKey),
 			CreatedAt: timeNow(),
 		}
+		var restore func()
 		if p, ok := cfg.Providers[providerID]; ok {
+			before := clonePresetProvider(p)
 			if p.Accounts == nil {
 				p.Accounts = map[string]config.Account{}
 			}
@@ -647,7 +703,9 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 				p.DefaultAccount = entry.Name
 			}
 			cfg.Providers[providerID] = p
+			restore = func() { cfg.Providers[providerID] = before }
 		} else if c, ok := cfg.Custom[providerID]; ok {
+			before := cloneCustomProvider(c)
 			if c.Accounts == nil {
 				c.Accounts = map[string]config.Account{}
 			}
@@ -656,8 +714,12 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 				c.DefaultAccount = entry.Name
 			}
 			cfg.Custom[providerID] = c
+			restore = func() { cfg.Custom[providerID] = before }
 		}
 		if err := config.SaveConfig(cfg, cfgPath); err != nil {
+			if restore != nil {
+				restore()
+			}
 			_ = auth.DeleteAPIKey("token-usage", providerID+"/"+entry.Name)
 			fmt.Printf("%s", i18n.T("output.account.import.skipping_config", display.SanitizeControl(entry.Name), err)+"\n")
 			skipped++

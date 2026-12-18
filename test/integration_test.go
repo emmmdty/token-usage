@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,55 @@ func buildCLIBinary(t *testing.T) string {
 	return binary
 }
 
+// isolatedCLIEnv returns a clean environment for the compiled binary so
+// host-local agent configs, overrides, and tools cannot leak into tests.
+func isolatedCLIEnv(t *testing.T, home string) []string {
+	t.Helper()
+	env := map[string]string{}
+	for _, kv := range os.Environ() {
+		if eq := strings.IndexByte(kv, '='); eq > 0 {
+			env[kv[:eq]] = kv[eq+1:]
+		}
+	}
+	for _, key := range []string{
+		"XDG_DATA_HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+		"DSH_HOME", "KIMI_CODE_HOME", "KIMI_SHARE_DIR", "MINIMAX_DATA_DIR",
+		"ZCODE_DATA_BASE_DIR", "OPENCODE_CONFIG", "TOKEN_USAGE_AGY_BIN",
+		"TOKEN_USAGE_REFRESH", "TOKEN_USAGE_LANG", "TOKEN_USAGE_CODEX_CACHE_DIR",
+		"TOKEN_USAGE_DEBUG",
+	} {
+		delete(env, key)
+	}
+	env["HOME"] = home
+	env["USERPROFILE"] = home
+	if runtime.GOOS == "windows" {
+		sysRoot := os.Getenv("SystemRoot")
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
+		}
+		env["PATH"] = filepath.Join(sysRoot, "System32") + string(os.PathListSeparator) +
+			filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0")
+	} else {
+		env["PATH"] = t.TempDir()
+	}
+	env["LANG"] = "en_US.UTF-8"
+	env["LC_ALL"] = "en_US.UTF-8"
+	env["NO_COLOR"] = "1"
+	env["TOKEN_USAGE_MASTER_PASSWORD"] = "ci-test-master-password"
+	env["TOKEN_USAGE_KEYRING_DISABLED"] = "1"
+	env["TOKEN_USAGE_CODEX_BIN"] = "/nonexistent/codex"
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, key+"="+env[key])
+	}
+	return out
+}
+
 // cliRun executes the binary with an isolated HOME and returns stdout,
 // stderr and the exit code separately (so stream-sensitive assertions stay
 // possible).
@@ -34,19 +84,7 @@ func cliRun(t *testing.T, binary string, home string, args ...string) (string, s
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.Env = append(os.Environ(),
-		"HOME="+home,
-		"USERPROFILE="+home,
-		"LANG=en_US.UTF-8",
-		"LC_ALL=en_US.UTF-8",
-		"NO_COLOR=1",
-		"TOKEN_USAGE_MASTER_PASSWORD=ci-test-master-password",
-		"TOKEN_USAGE_KEYRING_DISABLED=1",
-		"XDG_DATA_HOME=",
-		"CLAUDE_CONFIG_DIR=",
-		"CODEX_HOME=",
-		"TOKEN_USAGE_CODEX_BIN=/nonexistent/codex",
-	)
+	cmd.Env = isolatedCLIEnv(t, home)
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
@@ -196,6 +234,16 @@ func TestCLIDoctorFreshHome(t *testing.T) {
 	}
 	if !strings.Contains(out, "Config") {
 		t.Errorf("expected config check in doctor output, got:\n%s", out)
+	}
+}
+
+// doctor is read-only: a fresh-home run must not create config.yaml.
+func TestCLIDoctorFreshHomeDoesNotCreateConfig(t *testing.T) {
+	binary := buildCLIBinary(t)
+	home := t.TempDir()
+	_, _, _ = cliRun(t, binary, home, "doctor")
+	if _, err := os.Stat(filepath.Join(home, ".config", "token-usage", "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("doctor created config.yaml: %v", err)
 	}
 }
 

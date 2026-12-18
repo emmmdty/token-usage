@@ -87,11 +87,20 @@ func resolveKimiCode(acc config.Account) (string, Kind, error) {
 		home, _ = os.UserHomeDir()
 	}
 	name := strings.TrimPrefix(acc.LocalRef, "kimi:")
+	expired := false
 	for _, kimiHome := range kimiHomes(home) {
 		token, err := readKimiToken(filepath.Join(kimiHome, "credentials", name+".json"))
-		if err == nil && token.AccessToken != "" {
-			return token.AccessToken, KindOAuth, nil
+		if err != nil || token.AccessToken == "" {
+			continue
 		}
+		if token.ExpiresAt > 0 && token.ExpiresAt < time.Now().Unix() {
+			expired = true
+			continue
+		}
+		return token.AccessToken, KindOAuth, nil
+	}
+	if expired {
+		return "", "", fmt.Errorf("kimi-code login expired; run `kimi` to refresh")
 	}
 	return "", "", fmt.Errorf("credential %q for Kimi Code no longer exists; run `kimi` to refresh", name)
 }

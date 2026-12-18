@@ -186,12 +186,18 @@ func appendSectionItem(sections []selectSection, mode providerMode, item selectI
 // user explicitly picks the "other" option.
 func resolveProviderDefinition(reader *bufio.Reader, queryType, baseURL string) (providerTemplate, error) {
 	if queryType == "" && baseURL == "" {
+		if !stdinIsTerminal() {
+			return providerTemplate{}, nonInteractiveTargetError([]string{"--query-type <type>", "--base-url <url>"})
+		}
 		return pickProviderTemplate(reader, i18n.T("prompt.provider_template"))
 	}
 
 	qt := queryType
 	if qt == "" {
 		opts := append([]string{}, provider.BuiltinKeyQueries...)
+		if !stdinIsTerminal() {
+			return providerTemplate{}, nonInteractiveTargetError(opts)
+		}
 		idx, err := promptSelect(reader, i18n.T("prompt.query_impl"), opts)
 		if err != nil {
 			return providerTemplate{}, err
@@ -222,6 +228,9 @@ func resolveProviderDefinition(reader *bufio.Reader, queryType, baseURL string) 
 			options = append(options, templateLabel(t))
 		}
 		options = append(options, customBaseURLOption())
+		if !stdinIsTerminal() {
+			return providerTemplate{}, nonInteractiveTargetError([]string{"--base-url <url>"})
+		}
 		idx, err := promptSelect(reader, i18n.T("prompt.provider_base_url"), options)
 		if err != nil {
 			return providerTemplate{}, err
@@ -231,6 +240,9 @@ func resolveProviderDefinition(reader *bufio.Reader, queryType, baseURL string) 
 		}
 	}
 
+	if !stdinIsTerminal() {
+		return providerTemplate{}, nonInteractiveTargetError([]string{"--base-url <url>"})
+	}
 	base, err := promptInput(reader, i18n.T("prompt.base_url"))
 	if err != nil {
 		return providerTemplate{}, err
@@ -372,6 +384,12 @@ func configuredProviderLabel(cfg *config.Config, id string) string {
 // promptProviderID asks for a provider id, offering the template's suggested
 // id as the default.
 func promptProviderID(reader *bufio.Reader, def string) (string, error) {
+	if !stdinIsTerminal() {
+		if def != "" {
+			return def, nil
+		}
+		return "", nonInteractiveTargetError([]string{"<provider-id>"})
+	}
 	if def == "" {
 		return promptInput(reader, i18n.T("prompt.provider_name"))
 	}

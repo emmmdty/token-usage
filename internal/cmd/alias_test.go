@@ -114,3 +114,29 @@ func TestToolAliasExists(t *testing.T) {
 		t.Error("expected the token-usage alias to be recognized")
 	}
 }
+
+func TestRemoveAliasPreservesLongLines(t *testing.T) {
+	rc := filepath.Join(t.TempDir(), ".bashrc")
+	longLine := "#" + strings.Repeat("x", 70000)
+	original := "# token-usage alias\nalias tu='token-usage'\n" + longLine + "\nexport KEEP_ME=1\n"
+	if err := os.WriteFile(rc, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !toolAliasExists(rc, "tu") || !aliasExists(rc, "tu") {
+		t.Fatal("alias detection failed with a long rc line")
+	}
+	if err := removeAlias(rc, "tu"); err != nil {
+		t.Fatalf("removeAlias failed: %v", err)
+	}
+	data, err := os.ReadFile(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, longLine) || !strings.Contains(got, "export KEEP_ME=1") {
+		t.Fatalf("long line or trailing content was dropped (len=%d)", len(got))
+	}
+	if strings.Contains(got, "alias tu='token-usage'") || strings.Contains(got, "# token-usage alias") {
+		t.Fatalf("tool alias was not removed: %q", got[:min(len(got), 80)])
+	}
+}

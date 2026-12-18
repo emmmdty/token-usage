@@ -9,12 +9,20 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/emmmdty/token-usage/internal/envutil"
 )
 
 type winProcess struct {
 	ProcessID   int    `json:"ProcessId"`
 	Name        string `json:"Name"`
 	CommandLine string `json:"CommandLine"`
+}
+
+func sanitizedCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Env = envutil.SanitizedEnv(nil)
+	return cmd
 }
 
 func listRunningCodexProcesses() ([]RunningProcess, error) {
@@ -45,7 +53,7 @@ func listWindowsCIMProcesses() ([]RunningProcess, error) {
 
 func listWindowsCIMProcessesFiltered(managedOnly bool) ([]RunningProcess, error) {
 	script := `Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress`
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd := sanitizedCommand("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	data, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -108,7 +116,7 @@ func listWindowsCIMProcessesFiltered(managedOnly bool) ([]RunningProcess, error)
 }
 
 func listWindowsTasklistProcesses() ([]RunningProcess, error) {
-	cmd := exec.Command("tasklist", "/FI", "IMAGENAME eq codex.exe", "/NH", "/FO", "CSV")
+	cmd := sanitizedCommand("tasklist", "/FI", "IMAGENAME eq codex.exe", "/NH", "/FO", "CSV")
 	data, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -141,7 +149,7 @@ func processAliveAndCodex(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	cmd := exec.Command("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/NH", "/FO", "CSV")
+	cmd := sanitizedCommand("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/NH", "/FO", "CSV")
 	out, err := cmd.Output()
 	if err != nil {
 		return false

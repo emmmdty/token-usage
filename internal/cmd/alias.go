@@ -132,21 +132,41 @@ Detects your shell from $SHELL: zsh writes to ~/.zshrc, anything else to
 	},
 }
 
+func readRCLines(rcFile string) ([]string, error) {
+	data, err := os.ReadFile(rcFile)
+	if err != nil {
+		return nil, err
+	}
+	return splitRCLines(data), nil
+}
+
+// splitRCLines splits rc content without a maximum line length. bufio.Scanner
+// silently stops on lines longer than 64KB, which previously caused alias
+// uninstall to drop the remainder of a large rc file.
+func splitRCLines(data []byte) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	if strings.HasSuffix(string(data), "\n") {
+		lines = lines[:len(lines)-1]
+	}
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
+	return lines
+}
+
 func aliasExists(rcFile, alias string) bool {
-	file, err := os.Open(rcFile)
+	lines, err := readRCLines(rcFile)
 	if err != nil {
 		return false
 	}
-	defer func() { _ = file.Close() }()
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
+	for _, line := range lines {
 		if strings.Contains(line, "alias "+alias+"=") {
 			return true
 		}
 	}
-
 	return false
 }
 
@@ -154,15 +174,11 @@ func aliasExists(rcFile, alias string) bool {
 // tool (it points at token-usage), so a user's own `alias tu=...` is never
 // overwritten.
 func toolAliasExists(rcFile, alias string) bool {
-	file, err := os.Open(rcFile)
+	lines, err := readRCLines(rcFile)
 	if err != nil {
 		return false
 	}
-	defer func() { _ = file.Close() }()
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
+	for _, line := range lines {
 		if strings.Contains(line, "alias "+alias+"=") && strings.Contains(line, "token-usage") {
 			return true
 		}
@@ -193,11 +209,7 @@ func removeAlias(rcFile, alias string) error {
 		newline = "\r\n"
 	}
 
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	var lines []string
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
-	}
+	lines := splitRCLines(data)
 
 	aliasLine := "alias " + alias + "="
 	var result []string

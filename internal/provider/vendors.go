@@ -855,21 +855,32 @@ func openAICompatibleQuery(apiKey, baseURL string) (*Usage, error) {
 		TotalUsed    float64 `json:"total_used"`
 		TotalAvail   float64 `json:"total_available"`
 	}
-	var sub billingSub
-	if _, err := getJSON(base+"/dashboard/billing/subscription", "Bearer "+apiKey, &sub); err == nil && sub.TotalGranted > 0 {
-		pct := 0
-		if sub.TotalGranted > 0 {
-			pct = int(sub.TotalUsed / sub.TotalGranted * 100)
+	// OpenAI-style billing endpoints. Compatible servers may implement
+	// either the subscription endpoint or the legacy credit-grants one.
+	for _, path := range []string{"/dashboard/billing/subscription", "/dashboard/billing/credit_grants"} {
+		var sub billingSub
+		if _, err := getJSON(base+path, "Bearer "+apiKey, &sub); err == nil && sub.TotalGranted > 0 {
+			pct := clampPercent(int(sub.TotalUsed / sub.TotalGranted * 100))
+			return &Usage{
+				Provider: "custom",
+				PlanType: "prepaid",
+				Rolling:  QuotaWindow{Status: "ok", Percent: pct},
+				Weekly:   QuotaWindow{Status: StatusUnknown},
+				Monthly:  QuotaWindow{Status: StatusUnknown},
+				Note:     fmt.Sprintf(i18n.T("provider.vendors.openai.note"), sub.TotalUsed, sub.TotalGranted),
+			}, nil
 		}
-		return &Usage{
-			Provider: "custom",
-			PlanType: "prepaid",
-			Rolling:  QuotaWindow{Status: "ok", Percent: pct},
-			Weekly:   QuotaWindow{Status: StatusUnknown},
-			Monthly:  QuotaWindow{Status: StatusUnknown},
-			Note:     fmt.Sprintf(i18n.T("provider.vendors.openai.note"), sub.TotalUsed, sub.TotalGranted),
-		}, nil
 	}
 
+	// No quota endpoint answered. Probe /models so a rejected key gets an
+	// auth error instead of being misreported as "no quota endpoint".
+	var models any
+	status, err := getJSON(base+"/models", "Bearer "+apiKey, &models)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, fmt.Errorf("%s", i18n.T("provider.vendors.openai.key_rejected", base))
+		}
+		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.openai.key_check_failed", base, truncateMsg(err.Error(), 160)))
+	}
 	return nil, fmt.Errorf("%s", i18n.T("provider.vendors.openai.no_endpoint", base))
 }

@@ -56,13 +56,9 @@ query implementation + base URL, so an older `minimax` entry is recognized as
 `MiniMax · Token Plan (China)` instead of showing up as a second provider.
 
 All providers live in one catalog grouped by **Coding Plan / Token Plan / pay-as-you-go**.
-Local agents (OpenCode, Claude Code, Codex, Antigravity, DSH, MiniMax Code,
-ZCode, Kimi Code) and API-key providers (Z.ai, Kimi, MiniMax, DeepSeek,
-Moonshot, OpenRouter, SiliconFlow) are configured through the first-run scan,
-`import`, `add`, or `provider add`. Local credential paths honor `CLAUDE_CONFIG_DIR`,
-`CODEX_HOME`, and `XDG_DATA_HOME`; on macOS the Claude Code Keychain login is
-read as well. Volcano Engine and Alibaba Bailian are explicit Coding Plan
-choices and are never auto-detected.
+Configure them through the first-run scan, `import`, `add`, or `provider add`;
+local-agent discovery details are under [First-run scan and local accounts](#first-run-scan-and-local-accounts).
+Volcano Engine and Alibaba Bailian are explicit Coding Plan choices and are never auto-detected.
 
 ### Antigravity (Google AI Pro/Ultra) quota
 
@@ -355,7 +351,7 @@ token-usage codex status
 token-usage codex remove work        # picker when omitted; confirms; --yes for scripts
 ```
 
-- `list`/`status`/`sessions status` and all `--dry-run` commands are read-only and never create config or session files. Discovery recurses
+- `list`/`status`/`sessions status` and all `--dry-run` commands are read-only, make no network requests, and never create config or session files. Discovery recurses
   under `$CODEX_HOME` (default `~/.codex`) and any configured
   `providers.codex.auth_dirs`, identifies auth files by their contents
   (`tokens.access_token`) rather than extension, skips symlinks/data dirs,
@@ -483,8 +479,9 @@ token-usage agy remove work          # picker when omitted; confirms; --yes for 
 token-usage doctor
 ```
 
-`doctor` exits non-zero when any check fails (warnings do not affect the
-exit code), so it can be used in scripts and CI.
+`doctor` is read-only and does not create config or session files. It exits
+non-zero when any check fails (warnings do not affect the exit code), so it can
+be used in scripts and CI.
 
 ### Shell alias
 
@@ -536,7 +533,7 @@ TOKEN_USAGE_LANG=zh token-usage
 1. `--lang` flag (highest)
 2. `TOKEN_USAGE_LANG` environment variable
 3. `config.yaml` `language` field (set by `tu lang`)
-4. System `LANG`/`LC_ALL` (zh* → zh, otherwise en)
+4. System locale `LC_ALL` / `LC_MESSAGES` / `LANG` (zh* → zh, otherwise en)
 5. Default: en
 
 ## Short aliases
@@ -678,8 +675,8 @@ Local-tool discovery also honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 - API keys are stored in the system keyring (Linux: Secret Service, macOS: Keychain, Windows: Credential Manager)
 - Config file only stores the last 6 characters of a key ID (`sk-...XXXXXX`); keys of 6 or fewer characters are not stored in config
 - Falls back to an AES-256-GCM encrypted secrets file (`~/.config/token-usage/secrets.enc`) if the keyring is unavailable
-- With `use_master_password` off/unset, the encrypted-file fallback uses a fixed documented password and is only obfuscation against casual inspection; set `use_master_password: true` (or `TOKEN_USAGE_MASTER_PASSWORD`) for real protection
-- Child CLIs (`agy`, `bl`, `arkcli`, `opencode`) inherit a sanitized environment without TU/provider secrets
+- With `use_master_password` off/unset, the encrypted-file fallback uses the fixed password `token-usage-default` and is only obfuscation against casual inspection; set `use_master_password: true` (or `TOKEN_USAGE_MASTER_PASSWORD`) for real protection
+- Child CLIs (`agy`, `bl`, `arkcli`, `opencode`, `codex`, `sqlite3`, `gh`, ...) inherit a sanitized environment without TU/provider secrets
 - Config and secrets files use restrictive permissions (0600); secrets file access is serialized across processes on Windows and Unix
 
 ## Exit codes
@@ -687,7 +684,7 @@ Local-tool discovery also honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Error (usage, auth, network, config, or keyring) |
+| 1 | Error (usage, auth, network, config, keyring, or doctor check failure) |
 
 ## License
 

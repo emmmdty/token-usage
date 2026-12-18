@@ -107,7 +107,7 @@ presence.`,
 		if err != nil {
 			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_path"), status: "FAIL", detail: err.Error()})
 		} else {
-			cfg, err := config.LoadOrCreateConfig(configPath)
+			cfg, err := config.LoadConfig(configPath)
 			if err != nil {
 				checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_file"), status: "FAIL", detail: err.Error()})
 			} else {

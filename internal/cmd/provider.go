@@ -129,7 +129,7 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -202,6 +202,13 @@ func runProviderAdd(cmd *cobra.Command, args []string, scanAccounts bool) error 
 			if len(items) > 0 {
 				sections = append(sections, selectSection{Mode: mode, Title: mode.heading(), Items: items})
 			}
+		}
+		if !stdinIsTerminal() {
+			labels := make([]string, len(choices))
+			for i := range choices {
+				labels[i] = choices[i].label
+			}
+			return nonInteractiveTargetError(labels)
 		}
 
 		idx, err := promptSelectSections(reader, i18n.T("prompt.provider_add_type"), sections)
@@ -569,6 +576,9 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 
 		accountName = opts.name
 		if accountName == "" {
+			if !stdinIsTerminal() {
+				return errors.New(i18n.T("error.prompt.target_required", i18n.T("prompt.account_name")))
+			}
 			name, err := promptInput(reader, i18n.T("prompt.account_name"))
 			if err != nil {
 				return err
@@ -714,7 +724,7 @@ after the impact preview.`,
 		if err != nil {
 			return err
 		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		cfg, err := config.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -764,20 +774,51 @@ after the impact preview.`,
 			for accName := range c.Accounts {
 				accountNames = append(accountNames, accName)
 			}
+			sort.Strings(accountNames)
+			// Read stored keys before mutating anything so a keyring read
+			// failure cannot leave the provider removed with orphaned keys.
+			type storedKey struct {
+				account string
+				key     string
+			}
+			var keys []storedKey
+			for _, accName := range accountNames {
+				acc := c.Accounts[accName]
+				if acc.Source != "" && acc.Source != config.SourceManual {
+					continue
+				}
+				key, err := auth.GetAPIKey("token-usage", id+"/"+accName)
+				if err != nil {
+					if errors.Is(err, auth.ErrKeyNotFound) {
+						continue
+					}
+					return fmt.Errorf("%s", i18n.T("error.provider.remove_key_cleanup", err))
+				}
+				keys = append(keys, storedKey{account: accName, key: key})
+			}
+			before := cloneCustomProvider(c)
 			delete(cfg.Custom, id)
 			if err := config.SaveConfig(cfg, cfgPath); err != nil {
 				return err
 			}
 			var cleanupErr error
-			for _, accName := range accountNames {
-				if err := auth.DeleteAPIKey("token-usage", id+"/"+accName); err != nil && cleanupErr == nil {
+			for _, item := range keys {
+				if err := auth.DeleteAPIKey("token-usage", id+"/"+item.account); err != nil && cleanupErr == nil {
 					cleanupErr = err
 				}
 			}
-			fmt.Printf("%s", i18n.T("output.provider.remove.custom_removed", display)+"\n")
 			if cleanupErr != nil {
+				cfg.Custom[id] = before
+				rollbackErr := config.SaveConfig(cfg, cfgPath)
+				for _, item := range keys {
+					_ = auth.StoreAPIKey("token-usage", id+"/"+item.account, item.key)
+				}
+				if rollbackErr != nil {
+					return fmt.Errorf("%s", i18n.T("error.rollback_failed", i18n.T("error.provider.remove_key_cleanup", cleanupErr), rollbackErr))
+				}
 				return fmt.Errorf("%s", i18n.T("error.provider.remove_key_cleanup", cleanupErr))
 			}
+			fmt.Printf("%s", i18n.T("output.provider.remove.custom_removed", display)+"\n")
 			return nil
 		}
 		if _, ok := cfg.Providers[id]; ok {
@@ -807,7 +848,7 @@ account interactively.`,
 		if err != nil {
 			return err
 		}
-		cfg, err := config.LoadOrCreateConfig(cfgPath)
+		cfg, err := config.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
@@ -884,7 +925,7 @@ func runProviderEnable(cmd *cobra.Command, args []string, enabled bool) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -936,7 +977,7 @@ func setProviderEnabled(id string, enabled bool) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}

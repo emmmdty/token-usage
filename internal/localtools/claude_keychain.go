@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+
+	"github.com/emmmdty/token-usage/internal/envutil"
 )
 
 // readClaudeKeychain is a variable so tests can disable the macOS Keychain
@@ -18,11 +20,13 @@ func readClaudeKeychainImpl() ([]byte, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, errors.New("macOS Keychain is only available on darwin")
 	}
-	out, err := exec.Command(
+	cmd := exec.Command(
 		"security", "find-generic-password",
 		"-s", "Claude Code-credentials",
 		"-w",
-	).Output()
+	)
+	cmd.Env = envutil.SanitizedEnv(nil)
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}

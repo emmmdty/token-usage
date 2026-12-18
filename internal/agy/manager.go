@@ -369,10 +369,13 @@ func (p *Profile) SyncBack() error {
 	unified, _, _ := p.tokenPaths()
 	raw, doc, err := ReadAuthFile(unified)
 	if err != nil {
-		return nil
+		return fmt.Errorf("%s", i18n.T("agy.error.profile_sync", err))
 	}
 	if doc.ID() != p.AccountID {
-		return nil
+		return errors.New(i18n.T("agy.error.profile_identity_changed"))
+	}
+	if !doc.HasRefreshToken() {
+		return errors.New(i18n.T("agy.error.missing_refresh"))
 	}
 	return p.Store.WithLock(func() error {
 		acct, err := p.Store.LoadAccountByID(p.AccountID)
