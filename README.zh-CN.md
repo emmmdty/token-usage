@@ -125,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.14.0` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.15.0` 固定版本）。
 
 ### Go install
 
@@ -345,7 +345,7 @@ token-usage codex remove work        # 省略名称进入选择器；删除前�
 
 - `list/status`/`sessions status` 以及所有 `--dry-run` 命令只读，不访问网络，也不会创建 config 或修改 `~/.codex`。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
 - TU 绝不调用 OAuth 刷新接口，也不解析后重写 auth JSON；账号快照按原始字节以 0600 存放在 `~/.config/token-usage/codex/accounts/`。
-- `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。
+- `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。交互选择器会在每个托管账号名后显示剩余额度百分比；指定名称切换也会打印目标账号的额度摘要（额度查询复用现有账号缓存，快照无法查询时显示不可用）。`list` 和 `status` 仍然只读且不联网。
 - Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。
 
 #### 跨账号会话共享
@@ -404,6 +404,7 @@ token-usage agy remove work          # 省略名称进入选择器；删除前�
   `antigravity-oauth-token-unified-session` 标记。
 - `list/status` 只读且不访问网络；`DiscoverAccounts` 只读扫描
   `~/.gemini/antigravity-cli/accounts/`，按邮箱去重并提示 refresh token 链冲突。
+- `agy switch` 的交互选择器会显示每个托管账号的剩余额度百分比，指定名称切换也会打印目标账号的额度摘要（复用现有账号级缓存；官方 CLI 查询失败时显示不可用）。
 - 托管快照按原始字节以 0600 存放在 `~/.config/token-usage/agy/accounts/`。查询使用
   每个账号独立的持久化隔离 HOME（`~/.config/token-usage/agy/homes/<id>/`），运行未修改的
   官方 `agy usage --json`，不直接调用 Google 内部接口；`agy` 在隔离 HOME 内自动刷新后的

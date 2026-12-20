@@ -27,17 +27,26 @@ var newCodexManager = func(cfg *config.Config) (*codex.Manager, error) {
 	return codex.NewManager(cfg)
 }
 
-func loadCodexManager() (*codex.Manager, error) {
+func loadCodexConfigAndManager() (*config.Config, *codex.Manager, error) {
 	cfgPath, err := getConfigPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	configureAuthFromConfig(cfg)
-	return newCodexManager(cfg)
+	mgr, err := newCodexManager(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, mgr, nil
+}
+
+func loadCodexManager() (*codex.Manager, error) {
+	_, mgr, err := loadCodexConfigAndManager()
+	return mgr, err
 }
 
 func commandContext(cmd *cobra.Command) context.Context {
@@ -253,25 +262,41 @@ app-server daemon when it is active (restarting it afterwards if it was
 running before). OAuth tokens are copied as raw bytes and never refreshed.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		mgr, err := loadCodexManager()
+		cfg, mgr, err := loadCodexConfigAndManager()
 		if err != nil {
 			return err
 		}
 		name := ""
+		var pickedBrief *quotaBrief
 		if len(args) == 1 {
 			name = args[0]
 		} else {
-			ref, err := pickManagedCodexRef(mgr, i18n.T("prompt.codex.select_switch"))
+			var briefs map[string]quotaBrief
+			if stdinIsTerminal() {
+				briefs = managedCodexQuotaBriefs(cfg, mgr)
+			}
+			ref, err := pickManagedCodexRefWithQuota(mgr, i18n.T("prompt.codex.select_switch"), briefs)
 			if err != nil {
 				return err
 			}
 			name = ref.Account
+			if briefs != nil {
+				brief := briefs[ref.Account]
+				pickedBrief = &brief
+			}
 		}
 		res, err := mgr.Switch(commandContext(cmd), name)
 		if err != nil {
 			return err
 		}
 		res.Identity = display.MaskAccount(res.Identity)
+		var brief quotaBrief
+		if pickedBrief != nil {
+			brief = *pickedBrief
+		} else {
+			briefs := managedCodexQuotaBriefs(cfg, mgr, res.AccountName)
+			brief = briefs[res.AccountName]
+		}
 		var warnings []string
 		if res.Warning != "" {
 			warnings = append(warnings, res.Warning)
@@ -283,9 +308,20 @@ running before). OAuth tokens are copied as raw bytes and never refreshed.`,
 			if len(warnings) > 0 {
 				res.Warning = strings.Join(warnings, "; ")
 			}
-			return printJSON(res)
+			payload := struct {
+				codex.SwitchResult
+				Quota      string `json:"quota,omitempty"`
+				QuotaError string `json:"quota_error,omitempty"`
+			}{SwitchResult: res, Quota: brief.Summary}
+			if brief.Summary == "" && brief.Err != nil {
+				payload.QuotaError = shortQuotaError(brief.Err)
+			}
+			return printJSON(payload)
 		}
 		var out strings.Builder
+		if line := quotaBriefLine(brief); line != "" {
+			fmt.Fprintf(&out, "%s\n", line)
+		}
 		switch {
 		case res.AlreadyActive:
 			fmt.Fprintf(&out, "%s\n", i18n.T("output.codex.switch.already_active", res.AccountName))
@@ -421,13 +457,21 @@ func managedCodexRefs(mgr *codex.Manager) []accountRef {
 }
 
 func pickManagedCodexRef(mgr *codex.Manager, title string) (accountRef, error) {
+	return pickManagedCodexRefWithQuota(mgr, title, nil)
+}
+
+func pickManagedCodexRefWithQuota(mgr *codex.Manager, title string, briefs map[string]quotaBrief) (accountRef, error) {
 	refs := managedCodexRefs(mgr)
 	if len(refs) == 0 {
 		return accountRef{}, errors.New(i18n.T("error.codex.no_managed_accounts"))
 	}
 	labels := make([]string, len(refs))
 	for i, r := range refs {
-		labels[i] = codexRefLabel(r)
+		if briefs == nil {
+			labels[i] = codexRefLabel(r)
+		} else {
+			labels[i] = codexRefLabelWithQuota(r, quotaBriefMeta(briefs, r.Account))
+		}
 	}
 	if !stdinIsTerminal() {
 		return accountRef{}, nonInteractiveTargetError(labels)
@@ -440,21 +484,11 @@ func pickManagedCodexRef(mgr *codex.Manager, title string) (accountRef, error) {
 }
 
 func codexRefLabel(r accountRef) string {
-	label := display.SanitizeControl(r.Account)
-	if r.Identity != "" && !strings.EqualFold(r.Identity, display.MaskAccount(r.Account)) {
-		label += " · " + display.SanitizeControl(r.Identity)
-	}
-	var meta []string
-	if r.Status != "" {
-		meta = append(meta, display.SanitizeControl(r.Status))
-	}
-	if r.Active {
-		meta = append(meta, i18n.T("output.account.list.active"))
-	}
-	if len(meta) > 0 {
-		label += " [" + strings.Join(meta, ", ") + "]"
-	}
-	return label
+	return codexRefLabelWithQuota(r, "")
+}
+
+func codexRefLabelWithQuota(r accountRef, quota string) string {
+	return managedPickerLabel(r, quota)
 }
 
 func pickCodexAdoptPath(mgr *codex.Manager) (string, error) {

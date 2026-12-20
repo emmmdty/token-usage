@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.14.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.15.0`).
 
 ### Go install
 
@@ -369,7 +369,12 @@ token-usage codex remove work        # picker when omitted; confirms; --yes for 
   `~/.config/token-usage/codex/accounts/`.
 - `switch` saves the current active auth bytes first, refuses to run while a
   Codex process is active, stops/restarts the official app-server daemon
-  when needed, and atomically replaces `$CODEX_HOME/auth.json`.
+  when needed, and atomically replaces `$CODEX_HOME/auth.json`. The
+  interactive picker shows each managed account's remaining quota
+  percentages next to its name; a named switch prints the target account's
+  quota summary too (quota queries reuse the existing account caches and
+  show unavailable when a snapshot cannot be queried). `list` and `status`
+  stay offline and read-only.
 - Codex quota queries use a per-account cache, serial requests with cooldown,
   local JWT expiry prechecks, and no retry on 401/403/429. `--refresh` still
   respects a per-account minimum request interval.
@@ -467,6 +472,10 @@ token-usage agy remove work          # picker when omitted; confirms; --yes for 
 - `list/status` are read-only and make no network requests; discovery scans
   `~/.gemini/antigravity-cli/accounts/` read-only, deduplicates by email, and
   reports conflicting refresh-token chains.
+- `agy switch`'s interactive picker shows each managed account's remaining
+  quota percentages, and a named switch prints the target account's quota
+  summary too (reusing the existing per-account caches; unavailable when the
+  official CLI query fails).
 - Managed snapshots are stored as raw bytes (0600) under
   `~/.config/token-usage/agy/accounts/`. Queries use a persistent isolated HOME
   per account (`~/.config/token-usage/agy/homes/<id>/`), run the unmodified

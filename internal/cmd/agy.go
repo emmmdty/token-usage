@@ -23,17 +23,26 @@ var newAgyManager = func(cfg *config.Config) (*agy.Manager, error) {
 	return agy.NewManager(cfg)
 }
 
-func loadAgyManager() (*agy.Manager, error) {
+func loadAgyConfigAndManager() (*config.Config, *agy.Manager, error) {
 	cfgPath, err := getConfigPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	configureAuthFromConfig(cfg)
-	return newAgyManager(cfg)
+	mgr, err := newAgyManager(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, mgr, nil
+}
+
+func loadAgyManager() (*agy.Manager, error) {
+	_, mgr, err := loadAgyConfigAndManager()
+	return mgr, err
 }
 
 var agyCmd = &cobra.Command{
@@ -133,25 +142,41 @@ var agySwitchCmd = &cobra.Command{
 	Long:  i18n.T("cmd.agy.switch.long"),
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		mgr, err := loadAgyManager()
+		cfg, mgr, err := loadAgyConfigAndManager()
 		if err != nil {
 			return err
 		}
 		name := ""
+		var pickedBrief *quotaBrief
 		if len(args) == 1 {
 			name = args[0]
 		} else {
-			ref, err := pickManagedAgyRef(mgr, i18n.T("prompt.agy.select_switch"))
+			var briefs map[string]quotaBrief
+			if stdinIsTerminal() {
+				briefs = managedAgyQuotaBriefs(cfg, mgr)
+			}
+			ref, err := pickManagedAgyRefWithQuota(mgr, i18n.T("prompt.agy.select_switch"), briefs)
 			if err != nil {
 				return err
 			}
 			name = ref.Account
+			if briefs != nil {
+				brief := briefs[ref.Account]
+				pickedBrief = &brief
+			}
 		}
 		res, err := mgr.Switch(commandContext(cmd), name)
 		if err != nil {
 			return err
 		}
 		res.Identity = display.MaskAccount(res.Identity)
+		var brief quotaBrief
+		if pickedBrief != nil {
+			brief = *pickedBrief
+		} else {
+			briefs := managedAgyQuotaBriefs(cfg, mgr, res.AccountName)
+			brief = briefs[res.AccountName]
+		}
 		var warnings []string
 		if res.ServerRestartError != "" {
 			warnings = append(warnings, i18n.T("output.agy.switch.server_restart_failed", res.ServerRestartError))
@@ -163,9 +188,20 @@ var agySwitchCmd = &cobra.Command{
 			if len(warnings) > 0 {
 				res.Warning = strings.Join(warnings, "; ")
 			}
-			return printJSON(res)
+			payload := struct {
+				agy.SwitchResult
+				Quota      string `json:"quota,omitempty"`
+				QuotaError string `json:"quota_error,omitempty"`
+			}{SwitchResult: res, Quota: brief.Summary}
+			if brief.Summary == "" && brief.Err != nil {
+				payload.QuotaError = shortQuotaError(brief.Err)
+			}
+			return printJSON(payload)
 		}
 		var out strings.Builder
+		if line := quotaBriefLine(brief); line != "" {
+			fmt.Fprintf(&out, "%s\n", line)
+		}
 		if res.AlreadyActive {
 			fmt.Fprintf(&out, "%s\n", i18n.T("output.agy.switch.already_active", res.AccountName))
 		} else {
@@ -351,13 +387,21 @@ func managedAgyRefs(mgr *agy.Manager) []accountRef {
 }
 
 func pickManagedAgyRef(mgr *agy.Manager, title string) (accountRef, error) {
+	return pickManagedAgyRefWithQuota(mgr, title, nil)
+}
+
+func pickManagedAgyRefWithQuota(mgr *agy.Manager, title string, briefs map[string]quotaBrief) (accountRef, error) {
 	refs := managedAgyRefs(mgr)
 	if len(refs) == 0 {
 		return accountRef{}, errors.New(i18n.T("error.agy.no_managed_accounts"))
 	}
 	labels := make([]string, len(refs))
 	for i, r := range refs {
-		labels[i] = agyRefLabel(r)
+		if briefs == nil {
+			labels[i] = agyRefLabel(r)
+		} else {
+			labels[i] = agyRefLabelWithQuota(r, quotaBriefMeta(briefs, r.Account))
+		}
 	}
 	if !stdinIsTerminal() {
 		return accountRef{}, nonInteractiveTargetError(labels)
@@ -370,21 +414,11 @@ func pickManagedAgyRef(mgr *agy.Manager, title string) (accountRef, error) {
 }
 
 func agyRefLabel(r accountRef) string {
-	label := display.SanitizeControl(r.Account)
-	if r.Identity != "" && !strings.EqualFold(r.Identity, display.MaskAccount(r.Account)) {
-		label += " · " + display.SanitizeControl(r.Identity)
-	}
-	var meta []string
-	if r.Status != "" {
-		meta = append(meta, display.SanitizeControl(r.Status))
-	}
-	if r.Active {
-		meta = append(meta, i18n.T("output.account.list.active"))
-	}
-	if len(meta) > 0 {
-		label += " [" + strings.Join(meta, ", ") + "]"
-	}
-	return label
+	return agyRefLabelWithQuota(r, "")
+}
+
+func agyRefLabelWithQuota(r accountRef, quota string) string {
+	return managedPickerLabel(r, quota)
 }
 
 func pickAgyAdoptPath(mgr *agy.Manager) (string, error) {

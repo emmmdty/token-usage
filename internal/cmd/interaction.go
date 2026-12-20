@@ -81,6 +81,32 @@ func tokenStatusLabel(status string) string {
 	}
 }
 
+// managedPickerLabel renders a managed Codex/agy picker option. quota is empty
+// when quota lookup was not requested; otherwise it replaces the generic
+// "ok" token status so the picker shows quota instead of listing every
+// account as healthy. Non-ok token statuses stay visible alongside quota.
+func managedPickerLabel(r accountRef, quota string) string {
+	label := display.SanitizeControl(r.Account)
+	if r.Identity != "" && !strings.EqualFold(r.Identity, display.MaskAccount(r.Account)) {
+		label += " · " + display.SanitizeControl(r.Identity)
+	}
+	var meta []string
+	okStatus := i18n.T("output.account.list.ok")
+	if r.Status != "" && (quota == "" || r.Status != okStatus) {
+		meta = append(meta, display.SanitizeControl(r.Status))
+	}
+	if quota != "" {
+		meta = append(meta, display.SanitizeControl(quota))
+	}
+	if r.Active {
+		meta = append(meta, i18n.T("output.account.list.active"))
+	}
+	if len(meta) > 0 {
+		label += " [" + strings.Join(meta, ", ") + "]"
+	}
+	return label
+}
+
 func configAccountVerification(acc config.Account) (status, lastVerified string) {
 	status = i18n.T("output.account.list.unverified")
 	lastVerified = i18n.T("output.account.list.never")
