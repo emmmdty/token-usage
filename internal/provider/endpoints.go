@@ -9,6 +9,11 @@ const (
 	EndpointCodex    = "https://chatgpt.com"
 	EndpointArk      = "https://ark.cn-beijing.volces.com"
 
+	// EndpointCodexResponsesPath is the official Codex Responses API path
+	// used by the explicit `codex eval` diagnostic command. Quota queries use
+	// the same base endpoint with /backend-api/wham/usage.
+	EndpointCodexResponsesPath = "/backend-api/codex/responses"
+
 	EndpointDeepSeek          = "https://api.deepseek.com"
 	EndpointDeepSeekPlatform  = "https://platform.deepseek.com"
 	EndpointKimi              = "https://api.kimi.com"

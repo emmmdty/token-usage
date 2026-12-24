@@ -357,9 +357,14 @@ token-usage codex switch work
 
 token-usage codex status
 token-usage codex remove work        # picker when omitted; confirms; --yes for scripts
+
+# Low-token degradation check against the active login (explicit network probes,
+# consumes a small amount of quota; read-only auth; --yes for scripts)
+token-usage codex eval --yes
+token-usage codex eval --deep --json --yes
 ```
 
-- `list`/`status`/`sessions status` and all `--dry-run` commands are read-only, make no network requests, and never create config or session files. Discovery recurses
+- `list`/`status`/`sessions status` and all `--dry-run` commands are read-only, make no network requests, and never create config or session files. `codex eval` is the explicit network/consuming exception: it requires an active ChatGPT OAuth login, sends a few minimal Responses API probes (audio-input capability, model/engine routing, six short capability questions; `--deep` adds persistent-mode compatibility plus an always-run Luna control), reads auth tokens without refreshing/rewriting/printing them, and reports a community heuristic snapshot with raw evidence and token usage — not an official OpenAI verdict. Discovery recurses
   under `$CODEX_HOME` (default `~/.codex`) and any configured
   `providers.codex.auth_dirs`, identifies auth files by their contents
   (`tokens.access_token`) rather than extension, skips symlinks/data dirs,

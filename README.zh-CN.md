@@ -341,9 +341,13 @@ token-usage codex switch work
 
 token-usage codex status
 token-usage codex remove work        # 省略名称进入选择器；删除前确认，脚本加 --yes
+
+# 对当前活跃登录做低 Token 降智检测（显式联网探测，会消耗少量额度；认证只读；脚本加 --yes）
+token-usage codex eval --yes
+token-usage codex eval --deep --json --yes
 ```
 
-- `list/status`/`sessions status` 以及所有 `--dry-run` 命令只读，不访问网络，也不会创建 config 或修改 `~/.codex`。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
+- `list/status`/`sessions status` 以及所有 `--dry-run` 命令只读，不访问网络，也不会创建 config 或修改 `~/.codex`。`codex eval` 是显式联网/消耗额度的例外：需要已登录的 ChatGPT OAuth 账号，发送少量极简 Responses API 探针（音频输入能力、模型/引擎路由、6 道短能力题；`--deep` 追加持久化模式兼容性与始终运行的 Luna 对照），只读 token 绝不刷新、改写或打印，输出社区经验性的多视角快照与原始证据/token 用量，不是 OpenAI 官方结论。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
 - TU 绝不调用 OAuth 刷新接口，也不解析后重写 auth JSON；账号快照按原始字节以 0600 存放在 `~/.config/token-usage/codex/accounts/`。
 - `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。交互选择器会在每个托管账号名后显示剩余额度百分比；指定名称切换也会打印目标账号的额度摘要（额度查询复用现有账号缓存，快照无法查询时显示不可用）。`list` 和 `status` 仍然只读且不联网。
 - Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。

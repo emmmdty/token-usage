@@ -14,7 +14,7 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 | `internal/config/` | Versioned YAML config, defaults, path/env resolution. |
 | `internal/auth/` | Keyring storage with AES-256-GCM encrypted fallback, locks. |
 | `internal/localtools/` | Read-only discovery and live re-resolution of local agent logins. |
-| `internal/provider/` | Quota query implementations, caches, shared provider endpoints. |
+| `internal/provider/` | Quota query implementations, caches, shared provider endpoints, explicit minimal Codex Responses probes. |
 | `internal/codex/` | Codex auth snapshots, login/switch/daemon checks, session metadata repair. |
 | `internal/agy/` | Antigravity token snapshots, isolated query homes, safe switching. |
 | `internal/display/` | Account masking and terminal-control sanitization. |
@@ -34,8 +34,12 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   writes another tool's files.
 - **Official CLI providers** (Antigravity `agy`, Volcano `arkcli`, Bailian
   `bl`, Codex) use the CLI's own login state or isolated `HOME` /
-  `$CODEX_HOME`. TU never calls private quota APIs or OAuth refresh endpoints
-  and never rewrites token JSON fields.
+  `$CODEX_HOME`. TU never calls OAuth refresh endpoints and never rewrites
+  token JSON fields. Explicit `codex eval` may send minimal, user-confirmed
+  probe requests to the official Codex Responses endpoint using the active
+  access token read-only; it stores only whitelisted/truncated evidence and
+  never refreshes or persists credentials. All other Codex list/status/doctor
+  paths remain offline and read-only.
 - **Managed snapshots** (Codex and agy) store raw file bytes with mode 0600
   under `~/.config/token-usage/{codex,agy}/accounts/`; names in metadata are
   user-facing labels, paths use opaque hashed IDs.
@@ -86,6 +90,10 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 
 - Provider base URLs are centralized in `internal/provider/endpoints.go` and
   used by catalog templates, local discovery, and default query clients.
+  `EndpointCodexResponsesPath` is the explicit probe path used only by
+  `codex eval`; probe requests follow the Codex client headers
+  (`ChatGPT-Account-ID`, `originator: codex_cli_rs`, sanitized UA) and treat
+  `timing_metrics.engine_ids` / `openai-model` as optional routing evidence.
 - Config defaults (concurrency 5, color thresholds 50/80, cache TTLs,
   request cooldowns) live near their consumers. Provider-version pins such as
   `codexClientUA = "codex-cli/0.177.4"`, Codex session schema assumptions
