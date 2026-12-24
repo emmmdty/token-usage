@@ -25,6 +25,15 @@ func PadRight(s string, width int) string {
 	return s + strings.Repeat(" ", width-sw)
 }
 
+// PadLeft pads s with leading spaces to at least width display columns.
+func PadLeft(s string, width int) string {
+	sw := DisplayWidth(s)
+	if sw >= width {
+		return s
+	}
+	return strings.Repeat(" ", width-sw) + s
+}
+
 // Truncate shortens s to at most width display columns, appending ellipsis
 // when truncation is needed. Wide CJK characters are never split.
 func Truncate(s string, width int, ellipsis string) string {

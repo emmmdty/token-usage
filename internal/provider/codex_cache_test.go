@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emmmdty/token-usage/internal/codex"
 )
 
 func providerTestJWT(claims map[string]any) string {
@@ -117,6 +119,48 @@ func TestCodexProviderCacheAndForceRefreshMinInterval(t *testing.T) {
 				t.Errorf("cache file %s appears to contain a raw token", e.Name())
 			}
 		}
+	}
+}
+
+func TestCodexProviderLegacyCacheFullWindowNormalizesToExhausted(t *testing.T) {
+	isolateCodexCache(t)
+	now := withFakeCodexClock(t, time.Now())
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":1},"secondary_window":{"used_percent":1}}}`)
+	}))
+	defer server.Close()
+	authPath := writeProviderAuth(t, t.TempDir(), now.Add(time.Hour), "acct-legacy")
+	_, doc, err := codex.ReadAuthFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := server.URL + "|" + doc.IdentityKey()
+	statePath, _, _, _, ok := codexCachePaths(key)
+	if !ok {
+		t.Fatal("codex cache path unavailable")
+	}
+	if err := saveCodexCache(statePath, codexCacheState{
+		CachedAt:    *now,
+		LastAttempt: *now,
+		Usage: &Usage{
+			Rolling: QuotaWindow{Status: "ok", Percent: 100},
+			Weekly:  QuotaWindow{Status: "ok", Percent: 100},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := NewCodexProviderWithEndpoint(authPath, server.URL)
+	usage, err := p.GetUsage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Fatalf("cached usage triggered a request: %d", requests)
+	}
+	if usage.Rolling.Status != StatusExhausted || usage.Weekly.Status != StatusExhausted {
+		t.Fatalf("legacy cached windows = %+v / %+v, want exhausted", usage.Rolling, usage.Weekly)
 	}
 }
 

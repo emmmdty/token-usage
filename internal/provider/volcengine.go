@@ -402,7 +402,8 @@ func (p *VolcengineProvider) usageViaArkcli(profile string) (*Usage, error) {
 
 	// Label mapping: coding plan uses "session", agent plan uses "5h".
 	for _, period := range best.Periods {
-		window := QuotaWindow{Status: "ok", Percent: int(period.Percent + 0.5)}
+		window := QuotaWindow{Status: "ok", Percent: clampPercent(period.Percent)}
+		markFullExhausted(&window)
 		if t, err := time.Parse(time.RFC3339, period.ResetAt); err == nil {
 			window.ResetAt = t
 		}
@@ -530,8 +531,9 @@ func (p *VolcengineProvider) usageViaProbe() (*Usage, error) {
 	if limit > 0 && remaining >= 0 {
 		usage.Rolling = QuotaWindow{
 			Status:  "ok",
-			Percent: 100 - (remaining*100)/limit,
+			Percent: 100 - float64(remaining)*100/float64(limit),
 		}
+		markFullExhausted(&usage.Rolling)
 		// X-Ratelimit-Reset-Requests reports an interval, not a point in
 		// time, so no ResetAt can be derived from the headers.
 		usage.Note = i18n.T("provider.volcengine.note_rate_limit")

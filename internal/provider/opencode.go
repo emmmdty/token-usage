@@ -76,19 +76,19 @@ func (p *OpenCodeProvider) GetUsage() (*Usage, error) {
 	var result struct {
 		Usage struct {
 			Rolling struct {
-				Status   string `json:"status"`
-				Percent  int    `json:"percent"`
-				ResetsAt string `json:"resetsAt"`
+				Status   string  `json:"status"`
+				Percent  float64 `json:"percent"`
+				ResetsAt string  `json:"resetsAt"`
 			} `json:"rolling"`
 			Weekly struct {
-				Status   string `json:"status"`
-				Percent  int    `json:"percent"`
-				ResetsAt string `json:"resetsAt"`
+				Status   string  `json:"status"`
+				Percent  float64 `json:"percent"`
+				ResetsAt string  `json:"resetsAt"`
 			} `json:"weekly"`
 			Monthly struct {
-				Status   string `json:"status"`
-				Percent  int    `json:"percent"`
-				ResetsAt string `json:"resetsAt"`
+				Status   string  `json:"status"`
+				Percent  float64 `json:"percent"`
+				ResetsAt string  `json:"resetsAt"`
 			} `json:"monthly"`
 		} `json:"usage"`
 	}
@@ -110,25 +110,28 @@ func (p *OpenCodeProvider) GetUsage() (*Usage, error) {
 	resetAt, _ := time.Parse(time.RFC3339, result.Usage.Rolling.ResetsAt)
 	usage.Rolling = QuotaWindow{
 		Status:  normalizeWindowStatus(result.Usage.Rolling.Status),
-		Percent: result.Usage.Rolling.Percent,
+		Percent: clampPercent(result.Usage.Rolling.Percent),
 		ResetAt: resetAt,
 	}
+	markFullExhausted(&usage.Rolling)
 
 	// Parse weekly
 	resetAt, _ = time.Parse(time.RFC3339, result.Usage.Weekly.ResetsAt)
 	usage.Weekly = QuotaWindow{
 		Status:  normalizeWindowStatus(result.Usage.Weekly.Status),
-		Percent: result.Usage.Weekly.Percent,
+		Percent: clampPercent(result.Usage.Weekly.Percent),
 		ResetAt: resetAt,
 	}
+	markFullExhausted(&usage.Weekly)
 
 	// Parse monthly
 	resetAt, _ = time.Parse(time.RFC3339, result.Usage.Monthly.ResetsAt)
 	usage.Monthly = QuotaWindow{
 		Status:  normalizeWindowStatus(result.Usage.Monthly.Status),
-		Percent: result.Usage.Monthly.Percent,
+		Percent: clampPercent(result.Usage.Monthly.Percent),
 		ResetAt: resetAt,
 	}
+	markFullExhausted(&usage.Monthly)
 
 	return usage, nil
 }

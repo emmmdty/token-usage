@@ -3,10 +3,12 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/models"
 	"github.com/emmmdty/token-usage/internal/provider"
@@ -35,11 +37,13 @@ type AccountResult struct {
 }
 
 const (
-	// cell overhead = bar + " " + pct("%3d%%", 4 wide) [+ " " + reset(7 wide)]
-	quotaCellPctOverhead  = 5
-	quotaCellFullOverhead = 13
+	// percentTextWidth holds values such as "100%", "99.64%" and "<0.01%".
+	percentTextWidth = 6
+	// cell overhead = bar + " " + pct(6 wide) [+ " " + reset(7 wide)]
+	quotaCellPctOverhead  = 1 + percentTextWidth
+	quotaCellFullOverhead = quotaCellPctOverhead + 1 + 7
 	minBarWidth           = 3
-	minTableColWidth      = 9
+	minTableColWidth      = quotaCellPctOverhead + minBarWidth
 	// Row = indent(2) + code + gap(2) + account + gap(2) + 3 columns with
 	// two 2-space gaps between them = 10 fixed columns plus content.
 	tableFixedColumns = 10
@@ -576,7 +580,7 @@ func plainCompactPercent(window models.QuotaWindow) string {
 	case provider.StatusNone:
 		return i18n.T("tui.none")
 	case "ok":
-		return fmt.Sprintf("%d%%", remainingPercent(window.Percent))
+		return display.Percent(remainingPercent(window.Percent))
 	default:
 		return "n/a"
 	}
@@ -595,7 +599,7 @@ func formatPercentCompact(window models.QuotaWindow, style QuotaStyle, theme The
 	if window.Status != "ok" {
 		return theme.Muted.Render("n/a")
 	}
-	return formatRemainingPercent(window.Percent, style, theme)
+	return styleRemainingPercent(window.Percent, display.Percent(remainingPercent(window.Percent)), style, theme)
 }
 
 func formatErrorRow(result AccountResult, layout tableLayout, theme Theme) string {
@@ -696,12 +700,12 @@ func formatExhaustedQuotaRow(result AccountResult, layout tableLayout, theme The
 func plainQuotaCellText(window models.QuotaWindow, barWidth int, showReset bool, theme Theme) string {
 	cellWidth := barWidth + quotaCellPctOverhead
 	if showReset {
-		cellWidth += 7
+		cellWidth = barWidth + quotaCellFullOverhead
 	}
 	switch window.Status {
 	case provider.StatusExhausted:
 		bar := strings.Repeat(theme.Glyphs.BarEmpty, barWidth)
-		pct := fmt.Sprintf("%3d%%", 0)
+		pct := padPercent("0%")
 		if showReset {
 			return bar + " " + pct + " " + formatResetTimeFixed(window.ResetsAt)
 		}
@@ -712,16 +716,10 @@ func plainQuotaCellText(window models.QuotaWindow, barWidth int, showReset bool,
 		return PadRight("  "+i18n.T("tui.idle"), cellWidth)
 	case "ok":
 		remaining := remainingPercent(window.Percent)
-		filled := (remaining * barWidth) / 100
-		if filled > barWidth {
-			filled = barWidth
-		}
-		if filled < 0 {
-			filled = 0
-		}
+		filled := barFillCount(remaining, barWidth)
 		bar := strings.Repeat(theme.Glyphs.BarFilled, filled) +
 			strings.Repeat(theme.Glyphs.BarEmpty, barWidth-filled)
-		pct := fmt.Sprintf("%3d%%", remaining)
+		pct := padPercent(display.Percent(remaining))
 		if showReset {
 			return bar + " " + pct + " " + formatResetTimeFixed(window.ResetsAt)
 		}
@@ -748,11 +746,11 @@ func formatQuotaCell(window models.QuotaWindow, barWidth int, style QuotaStyle, 
 func renderQuotaCell(window models.QuotaWindow, barWidth int, showReset bool, style QuotaStyle, theme Theme) string {
 	cellWidth := barWidth + quotaCellPctOverhead
 	if showReset {
-		cellWidth += 7
+		cellWidth = barWidth + quotaCellFullOverhead
 	}
 	if window.Status == provider.StatusExhausted {
 		bar := renderBar(0, barWidth, style, theme)
-		pctStr := theme.Danger.Render(fmt.Sprintf("%3d%%", 0))
+		pctStr := theme.Danger.Render(padPercent("0%"))
 		if showReset {
 			return bar + " " + pctStr + " " + theme.Muted.Render(formatResetTimeFixed(window.ResetsAt))
 		}
@@ -785,8 +783,18 @@ func formatResetTimeFixed(resetsAt time.Time) string {
 // renderBar fills the bar with the remaining percentage. Color still
 // follows consumed usage, so a nearly empty bar is red and a full one is
 // green.
-func renderBar(remaining, width int, style QuotaStyle, theme Theme) string {
-	filled := (remaining * width) / 100
+func padPercent(s string) string {
+	return PadLeft(s, percentTextWidth)
+}
+
+func barFillCount(remaining float64, width int) int {
+	if math.IsNaN(remaining) || remaining <= 0 || width <= 0 {
+		return 0
+	}
+	if remaining >= 100 {
+		return width
+	}
+	filled := int(math.Round(remaining * float64(width) / 100))
 	// Provider data is unvalidated; clamp on both sides so a negative or
 	// oversized percent can never reach strings.Repeat with a bad count.
 	if filled > width {
@@ -795,14 +803,22 @@ func renderBar(remaining, width int, style QuotaStyle, theme Theme) string {
 	if filled < 0 {
 		filled = 0
 	}
+	return filled
+}
+
+func renderBar(remaining float64, width int, style QuotaStyle, theme Theme) string {
+	filled := barFillCount(remaining, width)
 	empty := width - filled
 
 	used := 100 - remaining
+	if math.IsNaN(used) {
+		used = 100
+	}
 	barStyle := theme.Success
 	switch {
-	case used >= style.DangerThreshold:
+	case used >= float64(style.DangerThreshold):
 		barStyle = theme.Danger
-	case used >= style.WarningThreshold:
+	case used >= float64(style.WarningThreshold):
 		barStyle = theme.Warning
 	}
 
@@ -812,7 +828,10 @@ func renderBar(remaining, width int, style QuotaStyle, theme Theme) string {
 	return barStyle.Render(filledStr) + theme.BarEmpty.Render(emptyStr)
 }
 
-func remainingPercent(used int) int {
+func remainingPercent(used float64) float64 {
+	if math.IsNaN(used) {
+		return 0
+	}
 	if used < 0 {
 		return 100
 	}
@@ -822,16 +841,22 @@ func remainingPercent(used int) int {
 	return 100 - used
 }
 
-func formatRemainingPercent(used int, style QuotaStyle, theme Theme) string {
-	s := fmt.Sprintf("%3d%%", remainingPercent(used))
-	switch {
-	case used >= style.DangerThreshold:
+func styleRemainingPercent(used float64, s string, style QuotaStyle, theme Theme) string {
+	if math.IsNaN(used) {
 		return theme.Danger.Render(s)
-	case used >= style.WarningThreshold:
+	}
+	switch {
+	case used >= float64(style.DangerThreshold):
+		return theme.Danger.Render(s)
+	case used >= float64(style.WarningThreshold):
 		return theme.Warning.Render(s)
 	default:
 		return theme.Success.Render(s)
 	}
+}
+
+func formatRemainingPercent(used float64, style QuotaStyle, theme Theme) string {
+	return styleRemainingPercent(used, padPercent(display.Percent(remainingPercent(used))), style, theme)
 }
 
 func formatResetTime(resetsAt time.Time) string {
@@ -887,9 +912,9 @@ func countSummary(results []AccountResult, style QuotaStyle) summaryCounts {
 			c.unknowns++
 			continue
 		}
-		if maxPercent >= style.DangerThreshold {
+		if maxPercent >= float64(style.DangerThreshold) {
 			c.criticals++
-		} else if maxPercent >= style.WarningThreshold {
+		} else if maxPercent >= float64(style.WarningThreshold) {
 			c.warnings++
 		} else {
 			c.healthy++
@@ -1041,18 +1066,13 @@ func renderSummaryLines(results []AccountResult, style QuotaStyle, theme Theme, 
 // real data. Exhausted windows always count as (at least) 100% so an
 // exhausted account classifies as critical. Other windows with status != "ok"
 // (none/idle/unknown) are ignored; hasData is false when no window resolved.
-func maxKnownPercent(u *models.Usage) (int, bool) {
-	maxPercent := 0
+func maxKnownPercent(u *models.Usage) (float64, bool) {
+	maxPercent := 0.0
 	hasData := false
 	for _, w := range []models.QuotaWindow{u.Rolling, u.Weekly, u.Monthly} {
 		if w.Status == provider.StatusExhausted {
 			hasData = true
-			if w.Percent > maxPercent {
-				maxPercent = w.Percent
-			}
-			if maxPercent < 100 {
-				maxPercent = 100
-			}
+			maxPercent = 100
 			continue
 		}
 		if w.Status != "ok" {

@@ -93,11 +93,11 @@ func TestClaudeProvider_GetUsage(t *testing.T) {
 	}
 
 	if usage.Rolling.Percent != 35 {
-		t.Errorf("expected rolling percent 35, got %d", usage.Rolling.Percent)
+		t.Errorf("expected rolling percent 35, got %v", usage.Rolling.Percent)
 	}
 
 	if usage.Weekly.Percent != 12 {
-		t.Errorf("expected weekly percent 12, got %d", usage.Weekly.Percent)
+		t.Errorf("expected weekly percent 12, got %v", usage.Weekly.Percent)
 	}
 }
 
@@ -141,7 +141,7 @@ func TestClaudeProvider_HeaderFallback(t *testing.T) {
 
 	// 5h 应来自响应头（0.42 -> 42%）
 	if usage.Rolling.Percent != 42 {
-		t.Errorf("expected rolling percent 42 from header fallback, got %d", usage.Rolling.Percent)
+		t.Errorf("expected rolling percent 42 from header fallback, got %v", usage.Rolling.Percent)
 	}
 	if usage.Rolling.ResetAt.IsZero() {
 		t.Error("expected rolling resetAt to be parsed from header, got zero time")
@@ -149,7 +149,7 @@ func TestClaudeProvider_HeaderFallback(t *testing.T) {
 
 	// 7d 应来自 JSON body
 	if usage.Weekly.Percent != 12 {
-		t.Errorf("expected weekly percent 12 from body, got %d", usage.Weekly.Percent)
+		t.Errorf("expected weekly percent 12 from body, got %v", usage.Weekly.Percent)
 	}
 }
 
@@ -253,11 +253,11 @@ func TestCodexProvider_GetUsage(t *testing.T) {
 	}
 
 	if usage.Rolling.Percent != 45 {
-		t.Errorf("expected rolling percent 45, got %d", usage.Rolling.Percent)
+		t.Errorf("expected rolling percent 45, got %v", usage.Rolling.Percent)
 	}
 
 	if usage.Weekly.Percent != 24 {
-		t.Errorf("expected weekly percent 24, got %d", usage.Weekly.Percent)
+		t.Errorf("expected weekly percent 24, got %v", usage.Weekly.Percent)
 	}
 }
 
@@ -302,7 +302,7 @@ func TestOpenCodeProvider_GetUsage(t *testing.T) {
 	}
 
 	if usage.Rolling.Percent != 60 {
-		t.Errorf("expected rolling percent 60, got %d", usage.Rolling.Percent)
+		t.Errorf("expected rolling percent 60, got %v", usage.Rolling.Percent)
 	}
 }
 
@@ -459,7 +459,7 @@ func TestClaudeProvider_IdleWindowStatus(t *testing.T) {
 		name       string
 		body       string
 		wantStatus string
-		wantPct    int
+		wantPct    float64
 		wantReset  bool
 	}{
 		{
@@ -502,7 +502,7 @@ func TestClaudeProvider_IdleWindowStatus(t *testing.T) {
 				t.Errorf("rolling status = %q, want %q", usage.Rolling.Status, tt.wantStatus)
 			}
 			if usage.Rolling.Percent != tt.wantPct {
-				t.Errorf("rolling percent = %d, want %d", usage.Rolling.Percent, tt.wantPct)
+				t.Errorf("rolling percent = %v, want %v", usage.Rolling.Percent, tt.wantPct)
 			}
 			if tt.wantReset && usage.Rolling.ResetAt.IsZero() {
 				t.Error("rolling ResetAt should be set")
@@ -514,16 +514,65 @@ func TestClaudeProvider_IdleWindowStatus(t *testing.T) {
 func TestCodexQuotaWindowFallbackAndClamp(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	window := codexQuotaWindow(99.6, 120, nil, now)
-	if window.Percent != 100 || !window.ResetAt.Equal(now.Add(2*time.Minute)) {
+	if window.Percent != 99.6 || window.Status != "ok" || !window.ResetAt.Equal(now.Add(2*time.Minute)) {
 		t.Fatalf("fallback/clamp window = %+v", window)
 	}
 	window = codexQuotaWindow(-5, 0, nil, now)
-	if window.Percent != 0 || !window.ResetAt.IsZero() {
+	if window.Percent != 0 || window.Status != "ok" || !window.ResetAt.IsZero() {
 		t.Fatalf("negative percent window = %+v", window)
 	}
 	resetAt := now.Add(time.Hour).Unix()
 	window = codexQuotaWindow(12.4, 120, &resetAt, now)
-	if window.Percent != 12 || !window.ResetAt.Equal(time.Unix(resetAt, 0)) {
+	if window.Percent != 12.4 || window.Status != "ok" || !window.ResetAt.Equal(time.Unix(resetAt, 0)) {
 		t.Fatalf("reset_at preference window = %+v", window)
+	}
+}
+
+func TestClaudeProviderFullUtilizationIsExhausted(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"five_hour": map[string]interface{}{
+				"utilization": 100.0,
+				"resets_at":   time.Now().Add(2 * time.Hour).Format(time.RFC3339),
+			},
+			"seven_day": map[string]interface{}{
+				"utilization": 99.6,
+				"resets_at":   time.Now().Add(3 * 24 * time.Hour).Format(time.RFC3339),
+			},
+		})
+	}))
+	defer server.Close()
+
+	p := NewClaudeProviderWithToken("test-token", server.URL)
+	p.cachePath = filepath.Join(t.TempDir(), "claude_cache.json")
+	usage, err := p.GetUsage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Rolling.Status != StatusExhausted || usage.Rolling.Percent != 100 {
+		t.Errorf("rolling = %+v, want exhausted/100", usage.Rolling)
+	}
+	// 99.6% used is not truly exhausted and must keep its decimal value.
+	if usage.Weekly.Status != "ok" || usage.Weekly.Percent != 99.6 {
+		t.Errorf("weekly = %+v, want ok/99.6", usage.Weekly)
+	}
+}
+
+func TestCodexQuotaWindowExhaustedAtFullUse(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, used := range []float64{100, 100.4, 150} {
+		window := codexQuotaWindow(used, 60, nil, now)
+		if window.Status != StatusExhausted || window.Percent != 100 {
+			t.Errorf("codexQuotaWindow(%v) = %+v, want exhausted/100", used, window)
+		}
+	}
+	// Nearly-full windows stay usable until the raw percentage truly
+	// reaches 100; their decimals must survive.
+	for _, used := range []float64{99.4, 99.5, 99.6, 99.9} {
+		window := codexQuotaWindow(used, 60, nil, now)
+		if window.Status != "ok" || window.Percent != used {
+			t.Errorf("codexQuotaWindow(%v) = %+v, want ok/%v", used, window, used)
+		}
 	}
 }

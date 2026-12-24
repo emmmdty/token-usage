@@ -62,7 +62,7 @@ func TestVolcengineProbe_WithRateLimitHeaders(t *testing.T) {
 		t.Fatalf("probe failed: %v", err)
 	}
 	if usage.Rolling.Percent != 45 {
-		t.Errorf("expected rolling percent 45 (100-55), got %d", usage.Rolling.Percent)
+		t.Errorf("expected rolling percent 45 (100-55), got %v", usage.Rolling.Percent)
 	}
 }
 
@@ -111,7 +111,7 @@ echo '{"items":[{"product":"coding-plan","edition":"personal","subscribed":true,
 	if usage.PlanType != "coding-plan (personal)" {
 		t.Errorf("unexpected plan type %q", usage.PlanType)
 	}
-	if usage.Rolling.Percent != 43 || usage.Weekly.Percent != 10 || usage.Monthly.Percent != 5 {
+	if usage.Rolling.Percent != 42.5 || usage.Weekly.Percent != 10.42 || usage.Monthly.Percent != 5.21 {
 		t.Errorf("unexpected windows: %+v", usage)
 	}
 }

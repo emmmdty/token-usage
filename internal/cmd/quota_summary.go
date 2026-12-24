@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/agy"
@@ -39,7 +40,7 @@ func quotaPercentSummary(usage *provider.Usage) string {
 	for _, item := range windows {
 		switch item.window.Status {
 		case "ok":
-			parts = append(parts, fmt.Sprintf("%s %d%%", i18n.T(item.labelKey), quotaRemainingPercent(item.window.Percent)))
+			parts = append(parts, fmt.Sprintf("%s %s", i18n.T(item.labelKey), display.Percent(quotaRemainingPercent(item.window.Percent))))
 		case provider.StatusExhausted:
 			parts = append(parts, fmt.Sprintf("%s 0%%", i18n.T(item.labelKey)))
 		}
@@ -47,7 +48,10 @@ func quotaPercentSummary(usage *provider.Usage) string {
 	return strings.Join(parts, " · ")
 }
 
-func quotaRemainingPercent(used int) int {
+func quotaRemainingPercent(used float64) float64 {
+	if math.IsNaN(used) {
+		return 0
+	}
 	if used < 0 {
 		return 100
 	}

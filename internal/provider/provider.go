@@ -9,8 +9,20 @@ import (
 // QuotaWindow 表示一个配额窗口
 type QuotaWindow struct {
 	Status  string    `json:"status"`
-	Percent int       `json:"percent"`
+	Percent float64   `json:"percent"`
 	ResetAt time.Time `json:"resetAt"`
+}
+
+// markFullExhausted clamps the consumed percentage and turns an "ok" window
+// whose raw consumed percentage actually reached 100 into the canonical
+// exhausted status. It must run before any display rounding so 99.6% stays
+// usable (0.4% left) while real 100% use moves to the exhausted section.
+func markFullExhausted(w *QuotaWindow) {
+	w.Percent = clampPercent(w.Percent)
+	if w.Status == "ok" && w.Percent >= 100 {
+		w.Status = StatusExhausted
+		w.Percent = 100
+	}
 }
 
 // StatusUnknown marks a window whose usage cannot be determined (e.g. the

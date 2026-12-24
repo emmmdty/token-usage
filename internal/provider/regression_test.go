@@ -34,7 +34,7 @@ func TestOpenAICompatibleUsesCreditGrantsFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if usage.Rolling.Percent != 25 {
-		t.Fatalf("percent = %d, want 25", usage.Rolling.Percent)
+		t.Fatalf("percent = %v, want 25", usage.Rolling.Percent)
 	}
 }
 

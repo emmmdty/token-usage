@@ -117,12 +117,13 @@ func blWindow(q *blQuota) QuotaWindow {
 		if pct <= 1 {
 			pct *= 100
 		}
-		window.Percent = clampPercent(int(pct + 0.5))
+		window.Percent = clampPercent(pct)
 		window.Status = "ok"
 	} else if q.UsedQuota != nil && q.TotalQuota != nil && *q.TotalQuota > 0 {
-		window.Percent = clampPercent(int(*q.UsedQuota / *q.TotalQuota * 100))
+		window.Percent = clampPercent(*q.UsedQuota / *q.TotalQuota * 100)
 		window.Status = "ok"
 	}
+	markFullExhausted(&window)
 	if f, ok := rawFloat(q.ResetTime); ok && f > 0 {
 		if f > 1e12 {
 			f /= 1000

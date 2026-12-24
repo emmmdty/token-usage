@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -151,6 +152,7 @@ func zaiGLMQuery(apiKey, baseURL string) (*Usage, error) {
 			continue
 		}
 		window := QuotaWindow{Status: "ok", Percent: pct}
+		markFullExhausted(&window)
 		switch limit.Type {
 		case "TOKENS_LIMIT":
 			usage.Rolling = window
@@ -167,8 +169,8 @@ func zaiGLMQuery(apiKey, baseURL string) (*Usage, error) {
 }
 
 // clampPercent confines an unvalidated provider percentage to 0..100.
-func clampPercent(p int) int {
-	if p < 0 {
+func clampPercent(p float64) float64 {
+	if math.IsNaN(p) || p < 0 {
 		return 0
 	}
 	if p > 100 {
@@ -177,14 +179,17 @@ func clampPercent(p int) int {
 	return p
 }
 
-func rawToPercent(raw json.RawMessage) (int, bool) {
+func rawToPercent(raw json.RawMessage) (float64, bool) {
 	s := strings.TrimSpace(strings.Trim(string(raw), `"`))
 	s = strings.TrimSuffix(s, "%")
 	if s == "" || s == "null" {
 		return 0, false
 	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return int(f), true
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
 	}
 	return 0, false
 }
@@ -197,7 +202,7 @@ func rawFloat(raw json.RawMessage) (float64, bool) {
 		return 0, false
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
 	return f, true
@@ -298,7 +303,8 @@ func kimiCodeWindow(q *kimiCodeQuota) QuotaWindow {
 	if !ok {
 		return QuotaWindow{Status: StatusUnknown}
 	}
-	w := QuotaWindow{Status: "ok", Percent: clampPercent(int(ratio*100 + 0.5))}
+	w := QuotaWindow{Status: "ok", Percent: clampPercent(ratio * 100)}
+	markFullExhausted(&w)
 	if t, err := time.Parse(time.RFC3339Nano, q.ResetTime); err == nil {
 		w.ResetAt = t
 	}
@@ -321,8 +327,9 @@ func kimiWindowFromDetail(d kimiDetail) *QuotaWindow {
 	}
 	w := &QuotaWindow{Status: "ok"}
 	if hasLimit && limit > 0 {
-		w.Percent = clampPercent(int(used / limit * 100))
+		w.Percent = clampPercent(used / limit * 100)
 	}
+	markFullExhausted(w)
 	if t, err := time.Parse(time.RFC3339Nano, d.ResetTime); err == nil {
 		w.ResetAt = t
 	}
@@ -507,10 +514,10 @@ func minimaxWindows(m *miniMaxRemain) (rolling, weekly QuotaWindow) {
 func minimaxWindow(remainingRaw, usedRaw json.RawMessage, total, usage *float64, status *int, reset time.Time) QuotaWindow {
 	remaining, hasRemaining := rawToPercent(remainingRaw)
 	if hasRemaining {
-		return minimaxWindowFromRemaining(float64(remaining), status, reset)
+		return minimaxWindowFromRemaining(remaining, status, reset)
 	}
 	if used, ok := rawToPercent(usedRaw); ok {
-		return minimaxWindowFromUsed(float64(used), status, reset)
+		return minimaxWindowFromUsed(used, status, reset)
 	}
 	return minimaxWindowFromCounts(total, usage, status, reset)
 }
@@ -521,10 +528,8 @@ func minimaxWindowFromRemaining(remaining float64, status *int, reset time.Time)
 		w.Percent = 100
 		return w
 	}
-	w.Percent = clampPercent(int((100 - remaining) + 0.5))
-	if w.Percent >= 100 {
-		w.Status = StatusExhausted
-	}
+	w.Percent = clampPercent(100 - remaining)
+	markFullExhausted(&w)
 	return w
 }
 
@@ -534,10 +539,8 @@ func minimaxWindowFromUsed(used float64, status *int, reset time.Time) QuotaWind
 		w.Percent = 100
 		return w
 	}
-	w.Percent = clampPercent(int(used + 0.5))
-	if w.Percent >= 100 {
-		w.Status = StatusExhausted
-	}
+	w.Percent = clampPercent(used)
+	markFullExhausted(&w)
 	return w
 }
 
@@ -860,11 +863,12 @@ func openAICompatibleQuery(apiKey, baseURL string) (*Usage, error) {
 	for _, path := range []string{"/dashboard/billing/subscription", "/dashboard/billing/credit_grants"} {
 		var sub billingSub
 		if _, err := getJSON(base+path, "Bearer "+apiKey, &sub); err == nil && sub.TotalGranted > 0 {
-			pct := clampPercent(int(sub.TotalUsed / sub.TotalGranted * 100))
+			rolling := QuotaWindow{Status: "ok", Percent: clampPercent(sub.TotalUsed / sub.TotalGranted * 100)}
+			markFullExhausted(&rolling)
 			return &Usage{
 				Provider: "custom",
 				PlanType: "prepaid",
-				Rolling:  QuotaWindow{Status: "ok", Percent: pct},
+				Rolling:  rolling,
 				Weekly:   QuotaWindow{Status: StatusUnknown},
 				Monthly:  QuotaWindow{Status: StatusUnknown},
 				Note:     fmt.Sprintf(i18n.T("provider.vendors.openai.note"), sub.TotalUsed, sub.TotalGranted),

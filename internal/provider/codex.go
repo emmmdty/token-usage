@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -205,10 +204,27 @@ func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Dura
 	return usage, resp.StatusCode, retryAfter, false, nil
 }
 
+func normalizeCodexUsageExhaustion(usage *Usage) {
+	if usage == nil {
+		return
+	}
+	for _, window := range []*QuotaWindow{&usage.Rolling, &usage.Weekly, &usage.Monthly} {
+		markFullExhausted(window)
+	}
+}
+
 func codexQuotaWindow(usedPercent float64, resetAfterSecs int, resetAt *int64, now time.Time) QuotaWindow {
 	window := QuotaWindow{
-		Percent: clampPercent(int(math.Round(usedPercent))),
+		Percent: clampPercent(usedPercent),
 		Status:  "ok",
+	}
+	// The wham/usage endpoint reports used_percent as a float and never
+	// sends an explicit exhausted status. Only a raw 100%+ value is
+	// genuinely exhausted; 99.6% stays "ok" with 0.4% left so rounding can
+	// never move a still-usable account into the exhausted section.
+	if usedPercent >= 100 {
+		window.Status = StatusExhausted
+		window.Percent = 100
 	}
 	switch {
 	case resetAt != nil && *resetAt > 0:

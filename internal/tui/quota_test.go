@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -355,7 +356,7 @@ func TestProgressBars(t *testing.T) {
 	theme := NewTheme()
 
 	tests := []struct {
-		percent int
+		percent float64
 		filled  int
 		empty   int
 	}{
@@ -369,10 +370,10 @@ func TestProgressBars(t *testing.T) {
 		filledCount := strings.Count(bar, "█")
 		emptyCount := strings.Count(bar, "░")
 		if filledCount != tt.filled {
-			t.Errorf("renderBar(%d): expected %d filled, got %d", tt.percent, tt.filled, filledCount)
+			t.Errorf("renderBar(%v): expected %d filled, got %d", tt.percent, tt.filled, filledCount)
 		}
 		if emptyCount != tt.empty {
-			t.Errorf("renderBar(%d): expected %d empty, got %d", tt.percent, tt.empty, emptyCount)
+			t.Errorf("renderBar(%v): expected %d empty, got %d", tt.percent, tt.empty, emptyCount)
 		}
 	}
 }
@@ -458,12 +459,12 @@ func TestRenderBarNegativePercentDoesNotPanic(t *testing.T) {
 	theme := NewTheme()
 	style := DefaultQuotaStyle()
 
-	for _, pct := range []int{-1, -5, -50, -999} {
+	for _, pct := range []float64{-1, -5, -50, -999} {
 		bar := renderBar(pct, 10, style, theme)
 		filled := strings.Count(bar, "█")
 		empty := strings.Count(bar, "░")
 		if filled != 0 || empty != 10 {
-			t.Errorf("renderBar(%d, 10) = %d filled/%d empty cells, want 0/10", pct, filled, empty)
+			t.Errorf("renderBar(%v, 10) = %d filled/%d empty cells, want 0/10", pct, filled, empty)
 		}
 	}
 }
@@ -646,7 +647,7 @@ func TestExhaustedAccountIsCritical(t *testing.T) {
 		Monthly: models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100},
 	}
 	if pct, ok := maxKnownPercent(exhausted); !ok || pct != 100 {
-		t.Errorf("maxKnownPercent(exhausted) = %d, %v; want 100, true", pct, ok)
+		t.Errorf("maxKnownPercent(exhausted) = %v, %v; want 100, true", pct, ok)
 	}
 
 	results := []AccountResult{
@@ -855,5 +856,79 @@ func TestFormatQuotaCellShowsRemaining(t *testing.T) {
 	none := formatQuotaCell(models.QuotaWindow{Status: provider.StatusNone}, 8, style, theme)
 	if !strings.Contains(none, "—") {
 		t.Errorf("not-applicable window should render a dash, got %q", none)
+	}
+}
+
+func TestFormatQuotaCellDecimalPercent(t *testing.T) {
+	DisableColor()
+	theme := NewTheme()
+	style := DefaultQuotaStyle()
+
+	cell := stripANSI(formatQuotaCell(models.QuotaWindow{Status: "ok", Percent: 99.6}, 8, style, theme))
+	if !strings.Contains(cell, "0.4%") {
+		t.Errorf("99.6%% used should render 0.4%% left, got %q", cell)
+	}
+	cell = stripANSI(formatQuotaCell(models.QuotaWindow{Status: "ok", Percent: 42.35}, 8, style, theme))
+	if !strings.Contains(cell, "57.65%") {
+		t.Errorf("42.35%% used should render 57.65%% left, got %q", cell)
+	}
+}
+
+func TestGroupResultsKeepsNearlyFullWindowInNormalSection(t *testing.T) {
+	results := []AccountResult{
+		{
+			Name: "nearly-full",
+			Mode: "token-plan",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 99.6},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 50},
+				Monthly: models.QuotaWindow{Status: provider.StatusNone},
+			},
+		},
+		{
+			Name: "truly-exhausted",
+			Mode: "token-plan",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 50},
+				Monthly: models.QuotaWindow{Status: provider.StatusNone},
+			},
+		},
+	}
+	groups, ok := groupResultsByMode(results)
+	if !ok {
+		t.Fatal("expected grouped results")
+	}
+	for _, g := range groups {
+		switch g.mode {
+		case "token-plan":
+			if len(g.items) != 1 || g.items[0].Name != "nearly-full" {
+				t.Errorf("token-plan group = %+v, want only nearly-full", g.items)
+			}
+		case "exhausted":
+			if len(g.items) != 1 || g.items[0].Name != "truly-exhausted" {
+				t.Errorf("exhausted group = %+v, want only truly-exhausted", g.items)
+			}
+		}
+	}
+}
+
+func TestCompactPercentUnpaddedAndNaNSafe(t *testing.T) {
+	DisableColor()
+	theme := NewTheme()
+	style := DefaultQuotaStyle()
+
+	got := stripANSI(formatPercentCompact(models.QuotaWindow{Status: "ok", Percent: 35}, style, theme))
+	if got != "65%" {
+		t.Errorf("formatPercentCompact(35) = %q, want unpadded 65%%", got)
+	}
+	if filled := barFillCount(math.NaN(), 10); filled != 0 {
+		t.Errorf("barFillCount(NaN, 10) = %d, want 0", filled)
+	}
+	if filled := barFillCount(math.Inf(1), 10); filled != 10 {
+		t.Errorf("barFillCount(+Inf, 10) = %d, want 10", filled)
+	}
+	if rem := remainingPercent(math.NaN()); rem != 0 {
+		t.Errorf("remainingPercent(NaN) = %v, want 0", rem)
 	}
 }

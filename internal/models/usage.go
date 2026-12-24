@@ -2,6 +2,7 @@
 package models
 
 import (
+	"math"
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/provider"
@@ -9,11 +10,11 @@ import (
 
 // QuotaWindow 表示一个配额窗口
 type QuotaWindow struct {
-	Status  string `json:"status"`
-	Percent int    `json:"percent"` // percentage consumed
+	Status  string  `json:"status"`
+	Percent float64 `json:"percent"` // percentage consumed
 	// Remaining is the percentage left. It is present for resolved and
 	// exhausted windows; none/idle/unknown windows omit it.
-	Remaining *int      `json:"remaining,omitempty"`
+	Remaining *float64  `json:"remaining,omitempty"`
 	ResetsAt  time.Time `json:"resetsAt"`
 }
 
@@ -39,24 +40,52 @@ func FromProviderUsage(p *provider.Usage) *Usage {
 }
 
 func fromProviderWindow(w provider.QuotaWindow) QuotaWindow {
+	status := w.Status
+	// An "ok" window at or above 100% is genuinely exhausted. Keep this as a
+	// boundary guard for providers whose raw API has no status field.
+	if status == "ok" && !math.IsNaN(w.Percent) && w.Percent >= 100 {
+		status = provider.StatusExhausted
+	}
+	rawPct := clamp(w.Percent)
+	pct := cleanPercent(rawPct)
+	if status == "ok" && pct >= 100 {
+		// Never round a genuinely non-exhausted (<100%) window up to 100.
+		pct = rawPct
+	}
 	out := QuotaWindow{
-		Status:   w.Status,
-		Percent:  w.Percent,
+		Status:   status,
+		Percent:  pct,
 		ResetsAt: w.ResetAt,
 	}
-	switch w.Status {
+	switch status {
 	case "ok":
-		remaining := 100 - clamp(w.Percent)
+		rawRem := 100 - rawPct
+		remaining := cleanPercent(rawRem)
+		if rawRem > 0 && remaining == 0 {
+			// Keep a strictly positive remainder so consumers show "<0.01%"
+			// rather than "0%" for an almost-full non-exhausted window.
+			remaining = rawRem
+		}
 		out.Remaining = &remaining
 	case provider.StatusExhausted:
-		remaining := 0
+		remaining := 0.0
 		out.Remaining = &remaining
 	}
 	return out
 }
 
-func clamp(p int) int {
-	if p < 0 {
+// cleanPercent removes binary floating-point noise (for example
+// 100 - 99.6 = 0.4000000000000057) while keeping six decimal places of real
+// precision.
+func cleanPercent(p float64) float64 {
+	if math.IsNaN(p) || math.IsInf(p, 0) {
+		return 0
+	}
+	return math.Round(p*1e6) / 1e6
+}
+
+func clamp(p float64) float64 {
+	if math.IsNaN(p) || p < 0 {
 		return 0
 	}
 	if p > 100 {

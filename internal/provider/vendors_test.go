@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ func TestMinimaxQueryClampsPercent(t *testing.T) {
 	tests := []struct {
 		name         string
 		remainingPct float64
-		wantUsedPct  int
+		wantUsedPct  float64
 	}{
 		{"normal", 70, 30},
 		{"negative remaining percent clamps to 100", -10, 100},
@@ -40,7 +41,7 @@ func TestMinimaxQueryClampsPercent(t *testing.T) {
 				t.Fatalf("rolling status = %q, want %q", usage.Rolling.Status, wantStatus)
 			}
 			if usage.Rolling.Percent != tt.wantUsedPct {
-				t.Errorf("used percent = %d, want %d", usage.Rolling.Percent, tt.wantUsedPct)
+				t.Errorf("used percent = %v, want %v", usage.Rolling.Percent, tt.wantUsedPct)
 			}
 		})
 	}
@@ -58,7 +59,7 @@ func TestMinimaxQueryClampsPercentFromTotals(t *testing.T) {
 		t.Fatalf("minimaxQuery failed: %v", err)
 	}
 	if usage.Rolling.Percent != 0 {
-		t.Errorf("used percent = %d, want 0 (remaining above total must not produce a negative percent)", usage.Rolling.Percent)
+		t.Errorf("used percent = %v, want 0 (remaining above total must not produce a negative percent)", usage.Rolling.Percent)
 	}
 }
 
@@ -120,7 +121,7 @@ func TestMinimaxQueryFallsBackToLegacyEndpoint(t *testing.T) {
 		t.Fatalf("minimaxQuery failed: %v", err)
 	}
 	if usage.Rolling.Percent != 75 {
-		t.Errorf("rolling percent = %d, want 75", usage.Rolling.Percent)
+		t.Errorf("rolling percent = %v, want 75", usage.Rolling.Percent)
 	}
 }
 
@@ -165,10 +166,10 @@ func TestMinimaxQueryUsedPercentString(t *testing.T) {
 		t.Fatalf("minimaxQuery failed: %v", err)
 	}
 	if usage.Rolling.Percent != 19 {
-		t.Errorf("rolling percent = %d, want 19", usage.Rolling.Percent)
+		t.Errorf("rolling percent = %v, want 19", usage.Rolling.Percent)
 	}
 	if usage.Weekly.Percent != 29 {
-		t.Errorf("weekly percent = %d, want 29", usage.Weekly.Percent)
+		t.Errorf("weekly percent = %v, want 29", usage.Weekly.Percent)
 	}
 }
 
@@ -227,11 +228,11 @@ func TestZaiGLMQueryInvalidPercentageNotFakeZero(t *testing.T) {
 func TestZaiGLMQueryPercentageVariants(t *testing.T) {
 	tests := []struct {
 		raw  string
-		want int
+		want float64
 	}{
 		{`"50"`, 50},
 		{`50`, 50},
-		{`50.7`, 50},
+		{`50.7`, 50.7},
 	}
 	for _, tt := range tests {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +244,15 @@ func TestZaiGLMQueryPercentageVariants(t *testing.T) {
 			t.Fatalf("raw %s: zaiGLMQuery failed: %v", tt.raw, err)
 		}
 		if usage.Rolling.Percent != tt.want {
-			t.Errorf("raw %s: percent = %d, want %d", tt.raw, usage.Rolling.Percent, tt.want)
+			t.Errorf("raw %s: percent = %v, want %v", tt.raw, usage.Rolling.Percent, tt.want)
+		}
+	}
+}
+
+func TestRawFloatRejectsNonFiniteStrings(t *testing.T) {
+	for _, raw := range []string{`"NaN"`, `"Inf"`, `"-Inf"`, `"+Inf"`, `"Infinity"`, `"-Infinity"`} {
+		if v, ok := rawFloat(json.RawMessage(raw)); ok {
+			t.Errorf("rawFloat(%s) = (%v, true), want (_, false)", raw, v)
 		}
 	}
 }

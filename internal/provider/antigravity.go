@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"errors"
 	agyacct "github.com/emmmdty/token-usage/internal/agy"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/envutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 )
@@ -253,10 +255,10 @@ func parseAgyUsageAccount(data []byte, account string) (*Usage, error) {
 		rolling, weekly := antigravityGroupWindows(shared)
 		var parts []string
 		if rolling.Status == "ok" || rolling.Status == StatusExhausted {
-			parts = append(parts, fmt.Sprintf(i18n.T("provider.antigravity.note_rolling"), antigravityRemaining(rolling.Percent)))
+			parts = append(parts, fmt.Sprintf(i18n.T("provider.antigravity.note_rolling"), display.Percent(antigravityRemaining(rolling.Percent))))
 		}
 		if weekly.Status == "ok" || weekly.Status == StatusExhausted {
-			parts = append(parts, fmt.Sprintf(i18n.T("provider.antigravity.note_weekly"), antigravityRemaining(weekly.Percent)))
+			parts = append(parts, fmt.Sprintf(i18n.T("provider.antigravity.note_weekly"), display.Percent(antigravityRemaining(weekly.Percent))))
 		}
 		if len(parts) > 0 {
 			usage.Note = fmt.Sprintf(i18n.T("provider.antigravity.note_shared"), shared.Name, strings.Join(parts, " · "))
@@ -315,7 +317,10 @@ func groupHasBucketPrefix(group *agyGroup, prefix string) bool {
 	return false
 }
 
-func antigravityRemaining(used int) int {
+func antigravityRemaining(used float64) float64 {
+	if math.IsNaN(used) {
+		return 0
+	}
 	if used < 0 {
 		return 100
 	}
@@ -347,8 +352,8 @@ func antigravityWindow(bucket agyBucket) QuotaWindow {
 	if remaining > 1 {
 		remaining = 1
 	}
-	used := int((1-remaining)*100 + 0.5)
-	w := QuotaWindow{Status: "ok", Percent: clampPercent(used)}
+	w := QuotaWindow{Status: "ok", Percent: clampPercent((1 - remaining) * 100)}
+	markFullExhausted(&w)
 
 	if bucket.ResetTime != "" {
 		if t, err := time.Parse(time.RFC3339, bucket.ResetTime); err == nil {
@@ -358,9 +363,6 @@ func antigravityWindow(bucket agyBucket) QuotaWindow {
 				w.ResetAt = t
 			}
 		}
-	}
-	if w.Percent >= 100 {
-		w.Status = StatusExhausted
 	}
 	return w
 }

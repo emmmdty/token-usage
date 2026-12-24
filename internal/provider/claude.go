@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -188,12 +187,12 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 		Provider: "claude",
 		PlanType: "subscription",
 		Rolling: QuotaWindow{
-			Percent: clampPercent(int(math.Round(result.FiveHour.Utilization))),
+			Percent: clampPercent(result.FiveHour.Utilization),
 			Status:  "ok",
 			ResetAt: parseClaudeTime(result.FiveHour.ResetsAt),
 		},
 		Weekly: QuotaWindow{
-			Percent: clampPercent(int(math.Round(result.SevenDay.Utilization))),
+			Percent: clampPercent(result.SevenDay.Utilization),
 			Status:  "ok",
 			ResetAt: parseClaudeTime(result.SevenDay.ResetsAt),
 		},
@@ -220,6 +219,13 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 		} else if result.SevenDay.Utilization == 0 {
 			usage.Weekly.Status = "idle"
 		}
+	}
+
+	// A truly full window is exhausted even though Claude's JSON body only
+	// reports utilization and no explicit exhausted status. Fractional
+	// values below 100 stay "ok" and keep their decimals for display.
+	for _, window := range []*QuotaWindow{&usage.Rolling, &usage.Weekly} {
+		markFullExhausted(window)
 	}
 
 	// 缓存结果
@@ -279,7 +285,7 @@ func parseClaudeHeaderWindow(header http.Header, window string) *QuotaWindow {
 		status = "ok"
 	}
 	return &QuotaWindow{
-		Percent: clampPercent(int(math.Round(percent * 100))),
+		Percent: clampPercent(percent * 100),
 		Status:  status,
 		ResetAt: resetAt,
 	}
@@ -361,6 +367,8 @@ func (p *ClaudeProvider) loadCachedUsage() *Usage {
 		return nil
 	}
 
+	markFullExhausted(&cached.Usage.Rolling)
+	markFullExhausted(&cached.Usage.Weekly)
 	return cached.Usage
 }
 

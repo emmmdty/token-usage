@@ -137,6 +137,8 @@ func mmOAuthWindow(usedRaw, _ json.RawMessage, remainingRaw json.RawMessage, sta
 	w.ResetAt = minimaxReset(end, nil)
 	if w.Status == StatusExhausted {
 		w.Percent = 100
+		return w
 	}
+	markFullExhausted(&w)
 	return w
 }

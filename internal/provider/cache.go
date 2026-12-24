@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,20 +15,20 @@ type cachedUsage struct {
 	Usage    *Usage    `json:"usage"`
 }
 
-var forceRefresh bool
+var forceRefresh atomic.Bool
 
 // SetForceRefresh bypasses short-lived CLI caches for one process.
-func SetForceRefresh(v bool) { forceRefresh = v }
+func SetForceRefresh(v bool) { forceRefresh.Store(v) }
 
 // IsForceRefresh reports whether --refresh or TOKEN_USAGE_REFRESH was set.
-func IsForceRefresh() bool { return forceRefresh || os.Getenv("TOKEN_USAGE_REFRESH") != "" }
+func IsForceRefresh() bool { return forceRefresh.Load() || os.Getenv("TOKEN_USAGE_REFRESH") != "" }
 
 // cachedQuery keeps slow official-CLI calls (agy, arkcli, bl) from running
 // on every refresh. Credential pointers are still re-read by the calling
 // provider before this cache is consulted; local HTTP providers are not
 // cached so key rotation stays visible.
 func cachedQuery(key string, ttl time.Duration, fetch func() (*Usage, error)) (*Usage, error) {
-	if forceRefresh || os.Getenv("TOKEN_USAGE_REFRESH") != "" {
+	if IsForceRefresh() {
 		return fetch()
 	}
 	path, cacheable := usageCachePath(key)

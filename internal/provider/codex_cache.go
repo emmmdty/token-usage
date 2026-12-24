@@ -228,6 +228,10 @@ func (p *CodexProvider) getUsageCached(doc *codex.AuthDoc) (*Usage, error) {
 	defer func() { _ = lock.Release() }()
 
 	state := loadCodexCache(statePath)
+	// Older cache entries stored 100%-used windows as status "ok". Normalize
+	// at read time so the exhausted section updates without waiting for TTL
+	// expiry or another network request.
+	normalizeCodexUsageExhaustion(state.Usage)
 	now = codexNow()
 	if !state.CooldownUntil.IsZero() && now.Before(state.CooldownUntil) {
 		return nil, fmt.Errorf("%s", i18n.T("provider.codex.cooldown", formatCooldown(state.CooldownUntil.Sub(now))))

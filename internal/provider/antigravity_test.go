@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,11 +79,11 @@ func TestParseAgyUsage(t *testing.T) {
 	if usage.Provider != "antigravity" {
 		t.Errorf("provider = %q, want antigravity", usage.Provider)
 	}
-	if usage.Rolling.Status != "ok" || usage.Rolling.Percent != 13 {
-		t.Errorf("rolling = %+v, want ok/13", usage.Rolling)
+	if usage.Rolling.Status != "ok" || !almostPercent(usage.Rolling.Percent, 13.10232281684875) {
+		t.Errorf("rolling = %+v, want ok/13.1023...", usage.Rolling)
 	}
-	if usage.Weekly.Status != "ok" || usage.Weekly.Percent != 4 {
-		t.Errorf("weekly = %+v, want ok/4", usage.Weekly)
+	if usage.Weekly.Status != "ok" || !almostPercent(usage.Weekly.Percent, 4.0570080280304) {
+		t.Errorf("weekly = %+v, want ok/4.0570...", usage.Weekly)
 	}
 	if usage.Monthly.Status != StatusNone {
 		t.Errorf("monthly = %+v, want none", usage.Monthly)
@@ -106,7 +107,7 @@ func TestAntigravityWindowEpochReset(t *testing.T) {
 		ResetTime:         "1970-01-01T00:00:00Z",
 	})
 	if w.Percent != 50 {
-		t.Errorf("percent = %d, want 50", w.Percent)
+		t.Errorf("percent = %v, want 50", w.Percent)
 	}
 	if !w.ResetAt.IsZero() {
 		t.Errorf("epoch reset must render as no reset time, got %v", w.ResetAt)
@@ -174,8 +175,8 @@ func TestAntigravityProviderRunsCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUsage failed: %v", err)
 	}
-	if usage.Rolling.Percent != 13 || usage.Weekly.Percent != 4 {
-		t.Errorf("windows = 5h %d%% / weekly %d%%, want 13/4", usage.Rolling.Percent, usage.Weekly.Percent)
+	if !almostPercent(usage.Rolling.Percent, 13.10232281684875) || !almostPercent(usage.Weekly.Percent, 4.0570080280304) {
+		t.Errorf("windows = 5h %v%% / weekly %v%%, want 13.1023.../4.0570...", usage.Rolling.Percent, usage.Weekly.Percent)
 	}
 }
 
@@ -232,7 +233,7 @@ func TestAntigravityProviderProfileIsolatesHome(t *testing.T) {
 	if usage.Provider != "antigravity" || usage.Account != "bob@example.com" {
 		t.Fatalf("usage = %+v", usage)
 	}
-	if usage.Rolling.Percent != 13 || usage.Weekly.Percent != 4 {
+	if !almostPercent(usage.Rolling.Percent, 13.10232281684875) || !almostPercent(usage.Weekly.Percent, 4.0570080280304) {
 		t.Fatalf("unexpected windows: %+v %+v", usage.Rolling, usage.Weekly)
 	}
 	// The snapshot must still be readable after query sync-back.
@@ -258,4 +259,8 @@ func TestAntigravityProviderCLIError(t *testing.T) {
 	if !strings.Contains(err.Error(), "Please sign in") {
 		t.Errorf("error should carry the CLI message, got %q", err.Error())
 	}
+}
+
+func almostPercent(got, want float64) bool {
+	return math.Abs(got-want) < 1e-9
 }
