@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/agy"
@@ -198,12 +199,23 @@ func managedAgyQuotaBriefs(cfg *config.Config, mgr *agy.Manager, only ...string)
 		if !quotaNameAllowed(filter, sa.Name) {
 			continue
 		}
+		isActive := activeDoc != nil && sa.Doc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey()
+		if isActive && runtime.GOOS == "windows" {
+			targets = append(targets, queryTarget{
+				ProviderID: "antigravity",
+				Account:    sa.Name,
+				query: func() (*provider.Usage, error) {
+					return provider.NewAntigravityProvider().GetUsage()
+				},
+			})
+			continue
+		}
 		profile, err := mgr.ProfileForAccount(sa)
 		if err != nil {
 			out[sa.Name] = quotaBrief{Err: err}
 			continue
 		}
-		if activeDoc != nil && sa.Doc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
+		if isActive {
 			profile.SeedRaw = activeRaw
 		}
 		prof := profile

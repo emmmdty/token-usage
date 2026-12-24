@@ -237,10 +237,11 @@ external fonts, styles, scripts, or images.
   detected environment and Settings shows the full config path (also available
   as the header chip tooltip). WSL import scanning offers an explicit
   `include_windows` toggle (defaulting to the configured `scan_windows`
-  behavior, which is off under WSL unless set). Native Windows `agy` keeps its
-  active login in Credential Manager, so managed agy switch/query remains
-  unsupported there (`list/status/adopt/remove` still work) and the GUI shows
-  a clear hint.
+  behavior, which is off under WSL unless set). Native Windows `agy` reads and
+  switches its active login through Windows Credential Manager (mirroring the
+  on-disk token file with rollback); isolated quota queries for non-active
+  managed accounts remain WSL/Linux-only and the GUI shows an informational
+  hint.
 
 ## HTTP API reference
 

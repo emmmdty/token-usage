@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 	"unicode"
 
@@ -349,8 +350,9 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	// antigravity provider is enabled. The active identity is skipped when a
 	// config local antigravity account already queries the active login.
 	type managedAgyEntry struct {
-		acct    agy.StoredAccount
-		seedRaw []byte
+		acct     agy.StoredAccount
+		seedRaw  []byte
+		isActive bool
 	}
 	var agyManager *agy.Manager
 	var managedAgy []managedAgyEntry
@@ -385,6 +387,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 						if coveredByConfig {
 							continue
 						}
+						entry.isActive = true
 						entry.seedRaw = activeRaw
 					}
 					managedAgy = append(managedAgy, entry)
@@ -539,22 +542,29 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		short := presetShortName("antigravity", "")
 		for _, entry := range managedAgy {
 			sa := entry.acct
-			prof, err := agyManager.ProfileForAccount(sa)
-			if err != nil {
-				notes = append(notes, fmt.Sprintf("agy/%s: %v", display.MaskAccount(sa.Name), err))
-				continue
-			}
-			if len(entry.seedRaw) > 0 {
-				prof.SeedRaw = entry.seedRaw
-			}
 			name := short
 			if accountCount["antigravity"] > 1 {
 				name = short + " · " + display.MaskAccount(sa.Name)
 			}
-			profile := prof
-			query := func() (*provider.Usage, error) {
-				p := provider.NewAntigravityProviderWithProfile(profile)
-				return p.GetUsage()
+			var query func() (*provider.Usage, error)
+			if entry.isActive && runtime.GOOS == "windows" {
+				query = func() (*provider.Usage, error) {
+					return provider.NewAntigravityProvider().GetUsage()
+				}
+			} else {
+				prof, err := agyManager.ProfileForAccount(sa)
+				if err != nil {
+					notes = append(notes, fmt.Sprintf("agy/%s: %v", display.MaskAccount(sa.Name), err))
+					continue
+				}
+				if len(entry.seedRaw) > 0 {
+					prof.SeedRaw = entry.seedRaw
+				}
+				profile := prof
+				query = func() (*provider.Usage, error) {
+					p := provider.NewAntigravityProviderWithProfile(profile)
+					return p.GetUsage()
+				}
 			}
 			targets = append(targets, queryTarget{
 				ProviderID:   "antigravity",

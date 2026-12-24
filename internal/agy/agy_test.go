@@ -1,11 +1,12 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -226,9 +227,6 @@ func TestManagerAdoptListAndDiscovery(t *testing.T) {
 }
 
 func TestManagerSwitchSavesActiveAndRestartsServer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file-based agy switching is WSL/Linux only")
-	}
 	root := t.TempDir()
 	m := newTestManager(t, root)
 	rawA := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
@@ -295,9 +293,6 @@ func TestManagerSwitchSavesActiveAndRestartsServer(t *testing.T) {
 }
 
 func TestSwitchRejectsSymlinkedActiveToken(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file-based agy switching is WSL/Linux only")
-	}
 	root := t.TempDir()
 	m := newTestManager(t, root)
 	rawA := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
@@ -396,5 +391,237 @@ func TestAdoptRejectsSymlinkAndMissingRefresh(t *testing.T) {
 	}
 	if _, err := m.Adopt(noRefreshPath, "norefresh"); err == nil {
 		t.Fatal("expected missing refresh token error")
+	}
+}
+
+type fakeCredEntry struct {
+	username string
+	raw      []byte
+}
+
+type fakeCredStore struct {
+	entries      map[string]fakeCredEntry
+	failWrite    map[string]error
+	readOverride func(target string) ([]byte, error, bool)
+}
+
+func newFakeCredStore() *fakeCredStore {
+	return &fakeCredStore{
+		entries:   map[string]fakeCredEntry{},
+		failWrite: map[string]error{},
+	}
+}
+
+func (f *fakeCredStore) Read(target string) ([]byte, error) {
+	if f.readOverride != nil {
+		if raw, err, handled := f.readOverride(target); handled {
+			return raw, err
+		}
+	}
+	e, ok := f.entries[target]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), e.raw...), nil
+}
+
+func (f *fakeCredStore) Write(target, username string, raw []byte) error {
+	if err := f.failWrite[target]; err != nil {
+		return err
+	}
+	f.entries[target] = fakeCredEntry{
+		username: username,
+		raw:      append([]byte(nil), raw...),
+	}
+	return nil
+}
+
+func (f *fakeCredStore) Delete(target string) error {
+	delete(f.entries, target)
+	return nil
+}
+
+func TestManagerCredentialStoreReadAdoptSwitchAndMirror(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	m.ActiveCreds = creds
+
+	rawAliceNew := testToken(t, "alice@example.com", "ra-new", time.Now().Add(time.Hour), true)
+	rawAliceOld := testToken(t, "alice@example.com", "ra-old", time.Now().Add(time.Hour), false)
+	rawBob := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), false)
+
+	// Seed Credential Manager with newer unified token and disk with stale legacy mirror.
+	_ = creds.Write(WinCredUnifiedTarget, WinCredUnifiedUser, rawAliceNew)
+	_ = creds.Write(WinCredLegacyTarget, WinCredLegacyUser, rawAliceOld)
+	if err := os.MkdirAll(filepath.Dir(m.LegacyPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.LegacyPath, rawAliceOld, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, doc, path, err := m.ReadActive()
+	if err != nil {
+		t.Fatalf("ReadActive: %v", err)
+	}
+	if path != winCredPathPrefix+WinCredUnifiedTarget || doc.RefreshToken != "ra-new" || !bytes.Equal(raw, rawAliceNew) {
+		t.Fatalf("ReadActive = path=%q refresh=%q", path, doc.RefreshToken)
+	}
+
+	status := m.Status(context.Background())
+	if !status.ActiveExists || status.ActivePath != winCredPathPrefix+WinCredUnifiedTarget || status.ActiveStatus != "ok" {
+		t.Fatalf("Status = %+v", status)
+	}
+
+	// Adopting active wincred entry works; arbitrary targets are rejected.
+	adopted, err := m.Adopt(winCredPathPrefix+WinCredUnifiedTarget, "alice-adopted")
+	if err != nil {
+		t.Fatalf("Adopt wincred: %v", err)
+	}
+	if adopted.Doc.RefreshToken != "ra-new" {
+		t.Fatalf("adopted refresh = %q, want ra-new", adopted.Doc.RefreshToken)
+	}
+	if _, err := m.Adopt(winCredPathPrefix+"other:secret", "bad"); err == nil {
+		t.Fatal("expected arbitrary wincred target to be rejected")
+	}
+
+	if _, err := m.Store.SaveAccount(rawBob, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	var stops, starts int
+	m.ServerStatus = func(context.Context) (ServerState, int, error) { return ServerRunning, 0, nil }
+	m.ServerStop = func(context.Context) error { stops++; return nil }
+	m.ServerStart = func(context.Context) error { starts++; return nil }
+
+	res, err := m.Switch(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if !res.Switched || !res.SavedActive || !res.ServerWasRunning || stops != 1 || starts != 1 {
+		t.Fatalf("Switch result = %+v stops=%d starts=%d", res, stops, starts)
+	}
+
+	// Both Credential Manager targets and legacy disk mirror must contain bob's unified token.
+	for _, target := range []string{WinCredUnifiedTarget, WinCredLegacyTarget} {
+		gotRaw, readErr := creds.Read(target)
+		if readErr != nil {
+			t.Fatalf("creds.Read(%s): %v", target, readErr)
+		}
+		gotDoc, parseErr := ParseAuth(gotRaw)
+		if parseErr != nil || gotDoc.Email != "bob@example.com" || !gotDoc.Unified {
+			t.Fatalf("cred %s = %+v err=%v", target, gotDoc, parseErr)
+		}
+	}
+	if _, diskDoc, err := ReadAuthFile(m.LegacyPath); err != nil || diskDoc.Email != "bob@example.com" || !diskDoc.Unified {
+		t.Fatalf("disk legacy mirror = %+v err=%v", diskDoc, err)
+	}
+	if _, err := os.Stat(m.ActivePath); !os.IsNotExist(err) {
+		t.Fatalf("unexpected on-disk unified file created on credential-store switch: %v", err)
+	}
+	if _, err := os.Stat(m.SessionPath); !os.IsNotExist(err) {
+		t.Fatalf("unexpected session marker created on credential-store switch: %v", err)
+	}
+
+	// Switching again to the active account is a no-op.
+	res, err = m.Switch(context.Background(), "bob")
+	if err != nil || !res.AlreadyActive || stops != 1 || starts != 1 {
+		t.Fatalf("already active switch = %+v err=%v stops=%d starts=%d", res, err, stops, starts)
+	}
+}
+
+func TestManagerCredentialStoreSwitchRollbackOnWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	m.ActiveCreds = creds
+
+	rawAlice := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
+	rawBob := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), true)
+	_ = creds.Write(WinCredUnifiedTarget, WinCredUnifiedUser, rawAlice)
+	if _, err := m.Store.SaveAccount(rawBob, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail when writing the legacy target after the unified target succeeded.
+	creds.failWrite[WinCredLegacyTarget] = errors.New("simulated cred write failure")
+	var starts int
+	m.ServerStatus = func(context.Context) (ServerState, int, error) { return ServerRunning, 0, nil }
+	m.ServerStop = func(context.Context) error { return nil }
+	m.ServerStart = func(context.Context) error { starts++; return nil }
+
+	if _, err := m.Switch(context.Background(), "bob"); err == nil {
+		t.Fatal("expected Switch to fail on cred write error")
+	}
+	if starts != 1 {
+		t.Fatalf("server restart count = %d, want 1", starts)
+	}
+	gotUnified, err := creds.Read(WinCredUnifiedTarget)
+	if err != nil || !bytes.Equal(gotUnified, rawAlice) {
+		t.Fatalf("unified cred was not rolled back: err=%v raw=%s", err, gotUnified)
+	}
+	if _, err := creds.Read(WinCredLegacyTarget); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy cred should remain absent after rollback, got err=%v", err)
+	}
+	if _, err := os.Stat(m.LegacyPath); !os.IsNotExist(err) {
+		t.Fatalf("disk legacy file should remain absent after rollback, got err=%v", err)
+	}
+}
+
+func TestManagerCredentialStoreSwitchRollbackOnVerifyMismatch(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	m.ActiveCreds = creds
+
+	rawAlice := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
+	rawBob := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), true)
+	_ = creds.Write(WinCredUnifiedTarget, WinCredUnifiedUser, rawAlice)
+	_ = creds.Write(WinCredLegacyTarget, WinCredLegacyUser, rawAlice)
+	if err := os.MkdirAll(filepath.Dir(m.LegacyPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.LegacyPath, rawAlice, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawBob, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Return stale alice bytes once bob has been written to trigger verification rollback.
+	creds.readOverride = func(target string) ([]byte, error, bool) {
+		if target == WinCredUnifiedTarget {
+			if e, ok := creds.entries[target]; ok && strings.Contains(string(e.raw), "bob@example.com") {
+				return rawAlice, nil, true
+			}
+		}
+		return nil, nil, false
+	}
+
+	if _, err := m.Switch(context.Background(), "bob"); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+		t.Fatalf("Switch err = %v, want identity mismatch", err)
+	}
+	creds.readOverride = nil
+	for _, target := range []string{WinCredUnifiedTarget, WinCredLegacyTarget} {
+		got, err := creds.Read(target)
+		if err != nil || !bytes.Equal(got, rawAlice) {
+			t.Fatalf("cred %s was not rolled back: err=%v", target, err)
+		}
+	}
+	if got, err := os.ReadFile(m.LegacyPath); err != nil || !bytes.Equal(got, rawAlice) {
+		t.Fatalf("disk legacy mirror was not rolled back: err=%v", err)
+	}
+}
+
+func TestIsAgyProcessName(t *testing.T) {
+	for _, name := range []string{"agy", "agy.exe", "AGY.EXE", "/usr/local/bin/agy"} {
+		if !isAgyProcessName(name) {
+			t.Errorf("isAgyProcessName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "codex", "codex.exe", "agy-helper.exe", "myagy.exe"} {
+		if isAgyProcessName(name) {
+			t.Errorf("isAgyProcessName(%q) = true, want false", name)
+		}
 	}
 }

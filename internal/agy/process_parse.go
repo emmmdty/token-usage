@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+// isAgyProcessName reports whether an executable base name belongs to the agy
+// CLI (Unix "agy" or Windows "agy.exe").
+func isAgyProcessName(name string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
+	return base == "agy" || base == "agy.exe"
+}
+
 // parseAgyProcessList parses the output of
 // `ps -axo uid=,pid=,comm=,args=` and keeps current-user agy processes.
 func parseAgyProcessList(out string, uid, self int) []RunningProcess {
@@ -23,8 +30,7 @@ func parseAgyProcessList(out string, uid, self int) []RunningProcess {
 		if err != nil || pid <= 0 || pid == self {
 			continue
 		}
-		name := strings.ToLower(filepath.Base(fields[2]))
-		if name != "agy" {
+		if !isAgyProcessName(fields[2]) {
 			continue
 		}
 		command := ""

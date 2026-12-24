@@ -367,10 +367,14 @@ func antigravityWindow(bucket agyBucket) QuotaWindow {
 	return w
 }
 
-// antigravityAccountEmail reads the signed-in account email from the CLI's
-// token file for display only. Missing files, keyring-only installs and
-// malformed JSON simply leave the account label blank.
+// antigravityAccountEmail reads the signed-in account email for display only,
+// checking Windows Credential Manager first on Windows and falling back to
+// the CLI's on-disk token files. Missing files and malformed JSON leave the
+// account label blank.
 func antigravityAccountEmail() string {
+	if email := agyacct.CurrentActiveEmail(); email != "" {
+		return email
+	}
 	path := AntigravityTokenPath()
 	if path == "" {
 		return ""

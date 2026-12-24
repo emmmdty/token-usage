@@ -131,7 +131,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.17.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.17.1`).
 
 ### Go install
 
@@ -230,10 +230,10 @@ token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
   the low-token degradation check with an explicit quota-consumption warning
   and confirmation, and read a masked report with raw JSON details.
 - **Gemini (Agy) page** — active token/account/server status, managed,
-  discovered, and conflicting accounts; adopt an existing token file; and
-  switch, rename, or remove managed accounts. On native Windows, agy stores
-  its active login in Credential Manager, so managed switch/query is
-  unsupported while list/status/adopt/remove still work.
+  discovered, and conflicting accounts; adopt an existing token file or active
+  login; and switch, rename, or remove managed accounts. On native Windows,
+  switching and active-account quota use Credential Manager; isolated quota
+  queries for non-active managed accounts remain WSL/Linux-only.
 - **Settings** — language; software update check and install (SHA-256
   verified; the binary is replaced and a restart is required, never
   automatic); `tu` shell-alias install/uninstall with confirmation and
@@ -577,12 +577,14 @@ token-usage agy status
 token-usage agy remove work          # picker when omitted; confirms; --yes for scripts
 ```
 
-- The first version supports file-based WSL/Linux auth only. Native Windows agy
-  stores its active login in Credential Manager, so `agy switch` and managed
-  account queries return an explicit error on Windows; `list/status/adopt/remove`
-  still work. Reads prefer `antigravity-oauth-token-unified` and fall back to
-  the legacy `antigravity-oauth-token`; install/switch updates unified, the
-  legacy mirror, and the `antigravity-oauth-token-unified-session` marker.
+- On WSL/Linux, reads prefer `antigravity-oauth-token-unified` and fall back to
+  the legacy `antigravity-oauth-token`; switching updates unified, the legacy
+  mirror, and the `antigravity-oauth-token-unified-session` marker. On native
+  Windows, `list/status/adopt/switch/remove` read and update Windows Credential
+  Manager (`gemini:antigravity-unified` and `gemini:antigravity`) together with
+  the on-disk mirror (`antigravity-oauth-token`) and rollback on failure;
+  isolated per-account quota queries for non-active managed accounts remain
+  WSL/Linux-only because Credential Manager is user-session global.
 - `list/status` are read-only and make no network requests; discovery scans
   `~/.gemini/antigravity-cli/accounts/` read-only, deduplicates by email, and
   reports conflicting refresh-token chains.

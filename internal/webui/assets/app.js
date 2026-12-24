@@ -2225,7 +2225,7 @@
       body = errorStateHtml(t('gui.ui.gemini.error_title'), g.error, 'refresh-gemini');
     } else if (data) {
       if (g.error) body += inlineErrorHtml(t('gui.ui.gemini.error_title'), g.error, 'refresh-gemini', t('gui.ui.error.retry'));
-      if (nativeWindows) body += noticeBoxHtml('warn', t('gui.ui.gemini.windows_limit'));
+      if (nativeWindows) body += noticeBoxHtml('info', t('gui.ui.gemini.windows_limit'));
       body += geminiStatusCardHtml(data);
       body += tokenAccountsSectionHtml({
         providerId: 'antigravity',

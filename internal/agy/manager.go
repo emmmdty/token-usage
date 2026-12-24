@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,7 +25,23 @@ import (
 const (
 	serverTimeout = 15 * time.Second
 	expirySkew    = 60 * time.Second
+
+	// WinCredUnifiedTarget and WinCredLegacyTarget are the Windows Credential
+	// Manager target names used by the official Antigravity CLI.
+	WinCredUnifiedTarget = "gemini:antigravity-unified"
+	WinCredUnifiedUser   = "antigravity-unified"
+	WinCredLegacyTarget  = "gemini:antigravity"
+	WinCredLegacyUser    = "antigravity"
+	winCredPathPrefix    = "wincred:"
 )
+
+// CredentialStore reads, writes, and deletes raw OAuth token blobs in a
+// platform credential vault (Windows Credential Manager on native Windows).
+type CredentialStore interface {
+	Read(target string) ([]byte, error)
+	Write(target, username string, raw []byte) error
+	Delete(target string) error
+}
 
 // ServerState describes the optional shared agy local CLI server.
 type ServerState string
@@ -59,6 +74,7 @@ type Manager struct {
 	ExtraDirs   []string
 
 	// Injectable hooks for tests.
+	ActiveCreds  CredentialStore
 	ServerStatus func(context.Context) (ServerState, int, error)
 	ServerStop   func(context.Context) error
 	ServerStart  func(context.Context) error
@@ -139,6 +155,7 @@ func NewManager(_ *config.Config) (*Manager, error) {
 		LegacyPath:  legacy,
 		SessionPath: session,
 		AgyBin:      ResolveBinary(),
+		ActiveCreds: defaultActiveCredStore(),
 	}, nil
 }
 
@@ -188,27 +205,92 @@ func (m *Manager) ensureDefaults() {
 	}
 }
 
-// CurrentActiveIdentity returns an opaque fingerprint of the active agy
-// login for cache separation, or "" when no readable token file exists.
-func CurrentActiveIdentity() string {
+func readCredDoc(creds CredentialStore, target string) ([]byte, *AuthDoc, error) {
+	raw, err := creds.Read(target)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(raw) > maxAuthFileSize {
+		return nil, nil, fmt.Errorf("%s", i18n.T("agy.error.file_too_large", winCredPathPrefix+target))
+	}
+	doc, err := ParseAuth(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, doc, nil
+}
+
+func readActiveFromCreds(creds CredentialStore) ([]byte, *AuthDoc, string, error) {
+	if creds == nil {
+		return nil, nil, "", os.ErrNotExist
+	}
+	var firstErr error
+	for _, target := range []string{WinCredUnifiedTarget, WinCredLegacyTarget} {
+		raw, doc, err := readCredDoc(creds, target)
+		if err == nil {
+			return raw, doc, winCredPathPrefix + target, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return nil, nil, "", firstErr
+	}
+	return nil, nil, "", os.ErrNotExist
+}
+
+func readDefaultActiveDoc() *AuthDoc {
+	if _, doc, _, err := readActiveFromCreds(defaultActiveCredStore()); err == nil {
+		return doc
+	}
 	home, err := DefaultHome()
 	if err != nil {
-		return ""
+		return nil
 	}
 	unified, legacy, _ := tokenPathsInDir(home)
 	for _, path := range []string{unified, legacy} {
 		if _, doc, err := ReadAuthFile(path); err == nil {
-			return doc.ID()
+			return doc
 		}
+	}
+	return nil
+}
+
+// CurrentActiveIdentity returns an opaque fingerprint of the active agy
+// login for cache separation, or "" when no readable token exists.
+func CurrentActiveIdentity() string {
+	if doc := readDefaultActiveDoc(); doc != nil {
+		return doc.ID()
 	}
 	return ""
 }
 
-// ReadActive reads the current active token, preferring the unified file
-// over the legacy mirror.
+// CurrentActiveEmail returns the signed-in account email for display only,
+// reading the platform credential store first on Windows and falling back to
+// the on-disk token files.
+func CurrentActiveEmail() string {
+	if doc := readDefaultActiveDoc(); doc != nil {
+		return doc.Email
+	}
+	return ""
+}
+
+// ReadActive reads the current active token, preferring the platform
+// credential store (Windows Credential Manager) when configured, then the
+// on-disk unified file, then the legacy mirror.
 func (m *Manager) ReadActive() ([]byte, *AuthDoc, string, error) {
 	m.ensureDefaults()
 	var firstErr error
+	if m.ActiveCreds != nil {
+		raw, doc, path, err := readActiveFromCreds(m.ActiveCreds)
+		if err == nil {
+			return raw, doc, path, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			firstErr = err
+		}
+	}
 	for _, path := range []string{m.ActivePath, m.LegacyPath} {
 		if path == "" {
 			continue
@@ -403,12 +485,27 @@ func (p *Profile) SyncBack() error {
 	})
 }
 
-// Adopt copies an existing token file into the managed store without
-// modifying the source.
+// Adopt copies an existing token file (or a known Windows Credential Manager
+// agy entry) into the managed store without modifying the source.
 func (m *Manager) Adopt(path, name string) (StoredAccount, error) {
 	m.ensureDefaults()
 	if m.Store == nil {
 		return StoredAccount{}, errors.New(i18n.T("agy.error.store_unavailable"))
+	}
+	trimmed := strings.TrimSpace(path)
+	if strings.HasPrefix(trimmed, winCredPathPrefix) {
+		target := strings.TrimPrefix(trimmed, winCredPathPrefix)
+		if m.ActiveCreds == nil || (target != WinCredUnifiedTarget && target != WinCredLegacyTarget) {
+			return StoredAccount{}, fmt.Errorf("%s", i18n.T("agy.error.invalid_cred_target", trimmed))
+		}
+		raw, doc, err := readCredDoc(m.ActiveCreds, target)
+		if err != nil {
+			return StoredAccount{}, err
+		}
+		if !doc.HasRefreshToken() {
+			return StoredAccount{}, errors.New(i18n.T("agy.error.missing_refresh"))
+		}
+		return m.Store.SaveAccount(raw, name)
 	}
 	path = ExpandPath(path)
 	info, err := os.Lstat(path)
@@ -736,8 +833,11 @@ func (m *Manager) Status(ctx context.Context) StatusReport {
 			rep.Warnings = append(rep.Warnings, err.Error())
 		}
 	}
-	if _, doc, _, err := m.ReadActive(); err == nil {
+	if _, doc, activePath, err := m.ReadActive(); err == nil {
 		rep.ActiveExists = true
+		if activePath != "" {
+			rep.ActivePath = activePath
+		}
 		rep.ActiveAccount = display.MaskAccount(doc.DisplayIdentity())
 		rep.ActiveStatus = entryStatus(doc, now)
 	} else if errors.Is(err, os.ErrNotExist) {
@@ -966,14 +1066,105 @@ func (m *Manager) saveActiveSnapshotLocked(meta *storeMeta, raw []byte, doc *Aut
 	return err
 }
 
+type activeCredTarget struct {
+	target   string
+	username string
+}
+
+var winCredTargets = []activeCredTarget{
+	{target: WinCredUnifiedTarget, username: WinCredUnifiedUser},
+	{target: WinCredLegacyTarget, username: WinCredLegacyUser},
+}
+
+type activeCredSnapshot struct {
+	target   string
+	username string
+	existed  bool
+	raw      []byte
+}
+
+func snapshotActiveCreds(creds CredentialStore) ([]activeCredSnapshot, error) {
+	if creds == nil {
+		return nil, nil
+	}
+	snaps := make([]activeCredSnapshot, 0, len(winCredTargets))
+	for _, ct := range winCredTargets {
+		raw, err := creds.Read(ct.target)
+		if err == nil {
+			snaps = append(snaps, activeCredSnapshot{
+				target:   ct.target,
+				username: ct.username,
+				existed:  true,
+				raw:      append([]byte(nil), raw...),
+			})
+			continue
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			snaps = append(snaps, activeCredSnapshot{
+				target:   ct.target,
+				username: ct.username,
+				existed:  false,
+			})
+			continue
+		}
+		return nil, err
+	}
+	return snaps, nil
+}
+
+func restoreActiveCreds(creds CredentialStore, snaps []activeCredSnapshot) error {
+	if creds == nil {
+		return nil
+	}
+	var firstErr error
+	for _, s := range snaps {
+		if !s.existed {
+			if err := creds.Delete(s.target); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := creds.Write(s.target, s.username, s.raw); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func writeActiveCreds(creds CredentialStore, unified []byte) error {
+	for _, ct := range winCredTargets {
+		if err := creds.Write(ct.target, ct.username, unified); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) switchDiskPaths() ([]string, error) {
+	if m.ActiveCreds == nil {
+		return []string{m.ActivePath, m.LegacyPath}, nil
+	}
+	var paths []string
+	if m.ActivePath != "" {
+		exists, err := validateRegularOrMissing(m.ActivePath)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			paths = append(paths, m.ActivePath)
+		}
+	}
+	if m.LegacyPath != "" {
+		paths = append(paths, m.LegacyPath)
+	}
+	return paths, nil
+}
+
 // Switch atomically replaces the active agy login with a managed snapshot.
 // It saves the current active login first and stops/restarts the official
 // shared server when it is running.
 func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error) {
 	m.ensureDefaults()
-	if runtime.GOOS == "windows" {
-		return SwitchResult{}, errors.New(i18n.T("agy.error.windows_unsupported"))
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1036,7 +1227,7 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		if err := validateActiveTokenPaths([]string{m.ActivePath, m.LegacyPath}); err != nil {
 			return err
 		}
-		if m.SessionPath != "" {
+		if m.ActiveCreds == nil && m.SessionPath != "" {
 			if _, err := validateRegularOrMissing(m.SessionPath); err != nil {
 				return err
 			}
@@ -1070,7 +1261,7 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			}
 		}
 
-		// Re-read the active file after stopping the optional shared server
+		// Re-read the active login after stopping the optional shared server
 		// so a token refreshed just before shutdown is not lost.
 		if wasRunning {
 			if raw, doc, _, err := m.ReadActive(); err == nil {
@@ -1105,33 +1296,85 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			restartServer()
 			return err
 		}
-		activePaths := []string{m.ActivePath, m.LegacyPath}
+		activePaths, err := m.switchDiskPaths()
+		if err != nil {
+			restartServer()
+			return err
+		}
 		if err := validateActiveTokenPaths(activePaths); err != nil {
 			restartServer()
 			return err
 		}
-		if m.SessionPath != "" {
+		if m.ActiveCreds == nil && m.SessionPath != "" {
 			if _, err := validateRegularOrMissing(m.SessionPath); err != nil {
 				restartServer()
 				return err
 			}
 		}
-		backup := snapshotActiveFiles(append(activePaths, m.SessionPath)...)
-		if err := writeActiveToken(activePaths, unifiedBytes); err != nil {
-			_ = restoreActiveFiles(backup)
+		credBackup, err := snapshotActiveCreds(m.ActiveCreds)
+		if err != nil {
 			restartServer()
 			return err
 		}
-		if m.SessionPath != "" {
-			if err := writeMarker(m.SessionPath); err != nil {
-				_ = restoreActiveFiles(backup)
+		backupPaths := append([]string(nil), activePaths...)
+		if m.ActiveCreds == nil && m.SessionPath != "" {
+			backupPaths = append(backupPaths, m.SessionPath)
+		}
+		backup := snapshotActiveFiles(backupPaths...)
+
+		rollback := func() error {
+			fileErr := restoreActiveFiles(backup)
+			credErr := restoreActiveCreds(m.ActiveCreds, credBackup)
+			if credErr != nil {
+				return credErr
+			}
+			return fileErr
+		}
+
+		if m.ActiveCreds != nil {
+			if err := writeActiveCreds(m.ActiveCreds, unifiedBytes); err != nil {
+				rollbackErr := rollback()
 				restartServer()
+				if rollbackErr != nil {
+					return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", err.Error(), rollbackErr.Error()))
+				}
 				return err
 			}
 		}
-		_, checkDoc, checkErr := ReadAuthFile(m.ActivePath)
+		if err := writeActiveToken(activePaths, unifiedBytes); err != nil {
+			rollbackErr := rollback()
+			restartServer()
+			if rollbackErr != nil {
+				return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", err.Error(), rollbackErr.Error()))
+			}
+			return err
+		}
+		if m.ActiveCreds == nil && m.SessionPath != "" {
+			if err := writeMarker(m.SessionPath); err != nil {
+				rollbackErr := rollback()
+				restartServer()
+				if rollbackErr != nil {
+					return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", err.Error(), rollbackErr.Error()))
+				}
+				return err
+			}
+		}
+
+		var (
+			checkDoc *AuthDoc
+			checkErr error
+		)
+		if m.ActiveCreds != nil {
+			var checkPath string
+			_, checkDoc, checkPath, checkErr = m.ReadActive()
+			if checkErr == nil && checkPath != winCredPathPrefix+WinCredUnifiedTarget {
+				checkErr = errors.New("credential store did not return unified target")
+			}
+		} else {
+			_, checkDoc, checkErr = ReadAuthFile(m.ActivePath)
+		}
 		if checkErr != nil || checkDoc.ID() != targetDoc.ID() {
-			rollbackErr := restoreActiveFiles(backup)
+			rollbackErr := rollback()
 			restartServer()
 			if checkErr != nil {
 				if rollbackErr != nil {
