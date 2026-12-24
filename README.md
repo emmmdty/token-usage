@@ -582,9 +582,13 @@ token-usage agy remove work          # picker when omitted; confirms; --yes for 
   mirror, and the `antigravity-oauth-token-unified-session` marker. On native
   Windows, `list/status/adopt/switch/remove` read and update Windows Credential
   Manager (`gemini:antigravity-unified` and `gemini:antigravity`) together with
-  the on-disk mirror (`antigravity-oauth-token`) and rollback on failure;
-  isolated per-account quota queries for non-active managed accounts remain
-  WSL/Linux-only because Credential Manager is user-session global.
+  the on-disk mirror (`antigravity-oauth-token`) and rollback on failure; over
+  an SSH session (`SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` set), `tu`
+  matches `agy` and uses the on-disk token files instead of Credential Manager.
+  Isolated per-account quota queries for non-active managed accounts remain
+  WSL/Linux-only because Credential Manager is user-session global. Windows and
+  WSL keep separate active logins, managed stores, and process checks, so
+  independent logins and switches on one side do not affect the other.
 - `list/status` are read-only and make no network requests; discovery scans
   `~/.gemini/antigravity-cli/accounts/` read-only, deduplicates by email, and
   reports conflicting refresh-token chains.

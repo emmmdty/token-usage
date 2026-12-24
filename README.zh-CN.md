@@ -442,8 +442,11 @@ token-usage agy remove work          # 省略名称进入选择器；删除前�
   `antigravity-oauth-token-unified-session` 标记。Windows 原生环境下
   `list/status/adopt/switch/remove` 均可用，读写 Windows Credential Manager
   （`gemini:antigravity-unified` 与 `gemini:antigravity`）并同步更新磁盘镜像
-  `antigravity-oauth-token`（失败时一并回滚）；因凭据管理器为当前用户会话全局存储，
-  非活跃托管账号的独立配额查询仍仅支持 WSL/Linux。
+  `antigravity-oauth-token`（失败时一并回滚）；在 Windows SSH 会话中（检测到
+  `SSH_CONNECTION`、`SSH_CLIENT` 或 `SSH_TTY`）会自动改用磁盘 token 文件，与
+  `agy` 保持一致。因凭据管理器为当前用户会话全局存储，非活跃托管账号的独立配额
+  查询仍仅支持 WSL/Linux。Windows 与 WSL 各自维护独立的登录态、托管存储和进程
+  检查，两边分别登录并切换多账号时互不影响。
 - `list/status` 只读且不访问网络；`DiscoverAccounts` 只读扫描
   `~/.gemini/antigravity-cli/accounts/`，按邮箱去重并提示 refresh token 链冲突。
 - `agy switch` 的交互选择器会显示每个托管账号的剩余额度百分比，指定名称切换也会打印目标账号的额度摘要（复用现有账号级缓存；官方 CLI 查询失败时显示不可用）。

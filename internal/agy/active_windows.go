@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -42,8 +43,20 @@ type winCredential struct {
 
 type winCredStore struct{}
 
+// isSSHSession reports whether the process is running inside an SSH session.
+// Over SSH on Windows, the official agy CLI switches from Windows Credential
+// Manager to file-backed token storage (~/.gemini/antigravity-cli/).
+func isSSHSession() bool {
+	for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func defaultActiveCredStore() CredentialStore {
-	if os.Getenv("TOKEN_USAGE_KEYRING_DISABLED") != "" {
+	if os.Getenv("TOKEN_USAGE_KEYRING_DISABLED") != "" || isSSHSession() {
 		return nil
 	}
 	return winCredStore{}
