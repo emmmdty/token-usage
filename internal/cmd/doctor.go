@@ -101,82 +101,8 @@ and Antigravity quota windows), network reachability, and opencode's auth.json
 presence.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		checks := []doctorCheck{}
-
-		configPath, err := getConfigPath()
-		if err != nil {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_path"), status: "FAIL", detail: err.Error()})
-		} else {
-			cfg, err := config.LoadConfig(configPath)
-			if err != nil {
-				checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_file"), status: "FAIL", detail: err.Error()})
-			} else {
-				configureAuthFromConfig(cfg)
-				checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_file"), status: "OK", detail: configPath})
-				accounts := cfg.AllAccounts()
-				checks = append(checks, doctorCheck{
-					name:   i18n.T("output.doctor.accounts"),
-					status: "OK",
-					detail: i18n.T("output.doctor.accounts_detail", len(accounts), countProviders(cfg)),
-				})
-				// arkcli availability only matters when a Volcano account
-				// is configured; don't warn users who never enabled it.
-				if volc, ok := cfg.Providers["volcengine"]; ok && volc.Enabled && len(volc.Accounts) > 0 {
-					if doctorArkcliAvailable() {
-						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.arkcli"), status: "OK", detail: i18n.T("output.doctor.arkcli_ok")})
-					} else {
-						checks = append(checks, doctorCheck{
-							name:   i18n.T("output.doctor.arkcli"),
-							status: "WARN",
-							detail: i18n.T("output.doctor.arkcli_warn"),
-						})
-					}
-				}
-				checks = checkArkcliSso(cfg, checks)
-				// Antigravity needs its official CLI on PATH; only warn
-				// when an account actually depends on it.
-				if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && len(ag.Accounts) > 0 {
-					if antigravityAvailable() {
-						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "OK", detail: i18n.T("output.doctor.agy_ok")})
-					} else {
-						checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "WARN", detail: i18n.T("output.doctor.agy_warn")})
-					}
-				}
-				checks = checkCodexStatus(cfg, checks)
-			}
-		}
-
-		if auth.IsKeyringAvailable() {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.keyring"), status: "OK", detail: i18n.T("output.doctor.keyring_ok")})
-		} else {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.keyring"), status: "WARN", detail: i18n.T("output.doctor.keyring_warn")})
-		}
-
-		if doctorNetworkProbe() != nil {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.network"), status: "FAIL", detail: i18n.T("output.doctor.network_fail")})
-		} else {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.network"), status: "OK", detail: i18n.T("output.doctor.network_ok")})
-		}
-
-		// OpenCode 2 keeps credentials in opencode.db; the scanner also
-		// falls back to legacy auth.json.
-		_, opencodeOK := detectOpenCodeCandidate()
-		if !opencodeOK {
-			_, authErr := opencodeAuthKey("opencode-go")
-			opencodeOK = authErr == nil
-		}
-		if opencodeOK {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "OK", detail: i18n.T("output.doctor.opencode_auth_ok")})
-		} else {
-			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: i18n.T("output.doctor.opencode_auth_warn")})
-		}
-
-		failCount := 0
-		for _, c := range checks {
-			if c.status == "FAIL" {
-				failCount++
-			}
-		}
+		checks := collectDoctorChecks()
+		failCount := doctorFailCount(checks)
 		if err := writeOutput(renderDoctorReport(checks, tui.CurrentOptions())); err != nil {
 			return err
 		}
@@ -187,6 +113,92 @@ presence.`,
 		}
 		return nil
 	},
+}
+
+// collectDoctorChecks runs every read-only diagnostic check. The CLI doctor
+// command and the GUI /doctor endpoint share it so their results stay aligned.
+func collectDoctorChecks() []doctorCheck {
+	checks := []doctorCheck{}
+
+	configPath, err := getConfigPath()
+	if err != nil {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_path"), status: "FAIL", detail: err.Error()})
+	} else {
+		cfg, err := config.LoadConfig(configPath)
+		if err != nil {
+			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_file"), status: "FAIL", detail: err.Error()})
+		} else {
+			configureAuthFromConfig(cfg)
+			checks = append(checks, doctorCheck{name: i18n.T("output.doctor.config_file"), status: "OK", detail: configPath})
+			accounts := cfg.AllAccounts()
+			checks = append(checks, doctorCheck{
+				name:   i18n.T("output.doctor.accounts"),
+				status: "OK",
+				detail: i18n.T("output.doctor.accounts_detail", len(accounts), countProviders(cfg)),
+			})
+			// arkcli availability only matters when a Volcano account
+			// is configured; don't warn users who never enabled it.
+			if volc, ok := cfg.Providers["volcengine"]; ok && volc.Enabled && len(volc.Accounts) > 0 {
+				if doctorArkcliAvailable() {
+					checks = append(checks, doctorCheck{name: i18n.T("output.doctor.arkcli"), status: "OK", detail: i18n.T("output.doctor.arkcli_ok")})
+				} else {
+					checks = append(checks, doctorCheck{
+						name:   i18n.T("output.doctor.arkcli"),
+						status: "WARN",
+						detail: i18n.T("output.doctor.arkcli_warn"),
+					})
+				}
+			}
+			checks = checkArkcliSso(cfg, checks)
+			// Antigravity needs its official CLI on PATH; only warn
+			// when an account actually depends on it.
+			if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && len(ag.Accounts) > 0 {
+				if antigravityAvailable() {
+					checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "OK", detail: i18n.T("output.doctor.agy_ok")})
+				} else {
+					checks = append(checks, doctorCheck{name: i18n.T("output.doctor.agy"), status: "WARN", detail: i18n.T("output.doctor.agy_warn")})
+				}
+			}
+			checks = checkCodexStatus(cfg, checks)
+		}
+	}
+
+	if auth.IsKeyringAvailable() {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.keyring"), status: "OK", detail: i18n.T("output.doctor.keyring_ok")})
+	} else {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.keyring"), status: "WARN", detail: i18n.T("output.doctor.keyring_warn")})
+	}
+
+	if doctorNetworkProbe() != nil {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.network"), status: "FAIL", detail: i18n.T("output.doctor.network_fail")})
+	} else {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.network"), status: "OK", detail: i18n.T("output.doctor.network_ok")})
+	}
+
+	// OpenCode 2 keeps credentials in opencode.db; the scanner also
+	// falls back to legacy auth.json.
+	_, opencodeOK := detectOpenCodeCandidate()
+	if !opencodeOK {
+		_, authErr := opencodeAuthKey("opencode-go")
+		opencodeOK = authErr == nil
+	}
+	if opencodeOK {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "OK", detail: i18n.T("output.doctor.opencode_auth_ok")})
+	} else {
+		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.opencode_auth"), status: "WARN", detail: i18n.T("output.doctor.opencode_auth_warn")})
+	}
+
+	return checks
+}
+
+func doctorFailCount(checks []doctorCheck) int {
+	failCount := 0
+	for _, c := range checks {
+		if c.status == "FAIL" {
+			failCount++
+		}
+	}
+	return failCount
 }
 
 // renderDoctorReport renders checks with the shared TUI theme and display-width

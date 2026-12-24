@@ -128,6 +128,110 @@ type githubRelease struct {
 	} `json:"assets"`
 }
 
+// updateInfo is the shared result of checking for a newer release, used by
+// both the CLI updater and the GUI update endpoints.
+type updateInfo struct {
+	Current         string
+	Latest          string
+	ReleaseTag      string
+	UpdateAvailable bool
+	UpToDate        bool
+	SkippedNewer    bool
+	release         *githubRelease
+}
+
+func checkForUpdate() (updateInfo, error) {
+	release, err := getLatestRelease()
+	if err != nil {
+		return updateInfo{}, err
+	}
+	info := updateInfo{
+		Current:    strings.TrimPrefix(version.Version, "v"),
+		Latest:     strings.TrimPrefix(release.TagName, "v"),
+		ReleaseTag: release.TagName,
+		release:    release,
+	}
+	switch {
+	case info.Latest == info.Current:
+		info.UpToDate = true
+	case !isNewerVersion(info.Latest, info.Current):
+		info.SkippedNewer = true
+	default:
+		info.UpdateAvailable = true
+	}
+	return info, nil
+}
+
+func installUpdate(info updateInfo, out io.Writer) error {
+	if out == nil {
+		out = io.Discard
+	}
+	release := info.release
+	if release == nil {
+		return fmt.Errorf("%s", i18n.T("error.update.failed_check", "missing release metadata"))
+	}
+
+	// A previous Windows update may have left the old binary behind
+	// because it was still running at the time; remove it only when
+	// actually installing (never during `update --check`).
+	if exe, err := os.Executable(); err == nil {
+		_ = os.Remove(exe + ".old")
+	}
+
+	binaryURL, err := getBinaryURL(release)
+	if err != nil {
+		if len(release.Assets) == 0 {
+			return fmt.Errorf("%s", i18n.T("error.update.no_assets", release.TagName))
+		}
+		return fmt.Errorf("%s", i18n.T("error.update.no_binary", runtime.GOOS, runtime.GOARCH, err))
+	}
+
+	checksumURL, err := getChecksumURL(release)
+	if err != nil {
+		return err
+	}
+	expected, err := downloadChecksum(checksumURL, filepath.Base(binaryURL))
+	if err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.checksum_download", err))
+	}
+
+	fmt.Fprintf(out, "%s", i18n.T("output.update.downloading", filepath.Base(binaryURL))+"\n")
+
+	tmpFile, err := downloadBinary(binaryURL)
+	if err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.download_failed", err))
+	}
+	defer func() { _ = os.Remove(tmpFile) }()
+
+	actual, err := fileSHA256(tmpFile)
+	if err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
+	}
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
+	}
+
+	execPath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.no_executable", err))
+	}
+	// Resolve symlinks so we replace the real binary, not the link.
+	if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
+		execPath = resolved
+	}
+
+	if err := os.Chmod(tmpFile, 0755); err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.perm_failed", err))
+	}
+
+	if err := replaceBinary(tmpFile, execPath); err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.replace_failed", err))
+	}
+
+	fmt.Fprintf(out, "%s", i18n.T("output.update.success", info.Latest)+"\n")
+	return nil
+}
+
 var updateCmd = &cobra.Command{
 	Use:   "update",
 	Short: "Check for and install updates",
@@ -142,88 +246,25 @@ GITHUB_TOKEN, or wait for the limit to reset.`,
 		fmt.Printf("%s", i18n.T("output.update.current_version", version.Version)+"\n")
 		fmt.Println(i18n.T("output.update.checking"))
 
-		release, err := getLatestRelease()
+		info, err := checkForUpdate()
 		if err != nil {
 			return fmt.Errorf("%s", i18n.T("error.update.failed_check", err))
 		}
 
-		latestVersion := strings.TrimPrefix(release.TagName, "v")
-		currentVersion := strings.TrimPrefix(version.Version, "v")
-
-		if latestVersion == currentVersion {
+		if info.UpToDate {
 			fmt.Println(i18n.T("output.update.up_to_date"))
 			return nil
 		}
-
-		if !isNewerVersion(latestVersion, currentVersion) {
-			fmt.Printf("%s", i18n.T("output.update.newer_skip", currentVersion, latestVersion)+"\n")
+		if info.SkippedNewer {
+			fmt.Printf("%s", i18n.T("output.update.newer_skip", info.Current, info.Latest)+"\n")
 			return nil
 		}
 
-		fmt.Printf("%s", i18n.T("output.update.available", latestVersion, currentVersion)+"\n")
+		fmt.Printf("%s", i18n.T("output.update.available", info.Latest, info.Current)+"\n")
 		if updateCheckOnly {
 			return nil
 		}
-
-		// A previous Windows update may have left the old binary behind
-		// because it was still running at the time; remove it only when
-		// actually installing (never during `update --check`).
-		if exe, err := os.Executable(); err == nil {
-			_ = os.Remove(exe + ".old")
-		}
-
-		binaryURL, err := getBinaryURL(release)
-		if err != nil {
-			if len(release.Assets) == 0 {
-				return fmt.Errorf("%s", i18n.T("error.update.no_assets", release.TagName))
-			}
-			return fmt.Errorf("%s", i18n.T("error.update.no_binary", runtime.GOOS, runtime.GOARCH, err))
-		}
-
-		checksumURL, err := getChecksumURL(release)
-		if err != nil {
-			return err
-		}
-		expected, err := downloadChecksum(checksumURL, filepath.Base(binaryURL))
-		if err != nil {
-			return fmt.Errorf("%s", i18n.T("error.update.checksum_download", err))
-		}
-
-		fmt.Printf("%s", i18n.T("output.update.downloading", filepath.Base(binaryURL))+"\n")
-
-		tmpFile, err := downloadBinary(binaryURL)
-		if err != nil {
-			return fmt.Errorf("%s", i18n.T("error.update.download_failed", err))
-		}
-		defer func() { _ = os.Remove(tmpFile) }()
-
-		actual, err := fileSHA256(tmpFile)
-		if err != nil {
-			return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
-		}
-		if !strings.EqualFold(actual, expected) {
-			return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
-		}
-
-		execPath, err := os.Executable()
-		if err != nil {
-			return fmt.Errorf("%s", i18n.T("error.update.no_executable", err))
-		}
-		// Resolve symlinks so we replace the real binary, not the link.
-		if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
-			execPath = resolved
-		}
-
-		if err := os.Chmod(tmpFile, 0755); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.update.perm_failed", err))
-		}
-
-		if err := replaceBinary(tmpFile, execPath); err != nil {
-			return fmt.Errorf("%s", i18n.T("error.update.replace_failed", err))
-		}
-
-		fmt.Printf("%s", i18n.T("output.update.success", latestVersion)+"\n")
-		return nil
+		return installUpdate(info, os.Stdout)
 	},
 }
 

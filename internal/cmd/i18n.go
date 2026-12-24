@@ -154,6 +154,7 @@ var globalFlagAllowlist = map[string]map[string]bool{
 	"token-usage export":           {"output": true, "lang": true, "no-color": true},
 	"token-usage import":           {"output": true, "lang": true, "no-color": true},
 	"token-usage doctor":           {"output": true, "lang": true, "no-color": true},
+	"token-usage gui":              {"lang": true, "no-color": true},
 	"token-usage version":          {"lang": true, "no-color": true},
 	"token-usage update":           {"lang": true, "no-color": true},
 	"token-usage lang":             {"lang": true, "no-color": true},

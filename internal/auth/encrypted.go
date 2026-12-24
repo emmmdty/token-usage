@@ -25,12 +25,53 @@ var (
 	cachedMasterPassword string
 	useMasterPassword    *bool
 	passwordMu           sync.RWMutex
+
+	masterPasswordPromptMu sync.RWMutex
+	masterPasswordPrompt   = doPromptMasterPassword
+
+	submitMasterPasswordMu sync.Mutex
 )
+
+// ErrMasterPasswordLocked reports that master-password mode requires an unlock
+// but no password is available from the environment or cache. GUI servers
+// return it from their prompt seam so prompting never reads the process stdin.
+var ErrMasterPasswordLocked = errors.New("master password locked")
 
 const defaultPassword = "token-usage-default"
 
 func SetUseMasterPassword(enabled *bool) {
-	useMasterPassword = enabled
+	passwordMu.Lock()
+	defer passwordMu.Unlock()
+	if enabled == nil {
+		useMasterPassword = nil
+		return
+	}
+	v := *enabled
+	useMasterPassword = &v
+	// If the default (non-master) password was cached earlier, clear it when
+	// master-password mode is turned on so the vault properly locks.
+	if v && cachedMasterPassword == defaultPassword {
+		cachedMasterPassword = ""
+	}
+}
+
+// SetMasterPasswordPrompt overrides the interactive master-password prompt.
+// Passing nil restores the default terminal prompt.
+func SetMasterPasswordPrompt(fn func() (string, error)) {
+	masterPasswordPromptMu.Lock()
+	defer masterPasswordPromptMu.Unlock()
+	if fn == nil {
+		masterPasswordPrompt = doPromptMasterPassword
+		return
+	}
+	masterPasswordPrompt = fn
+}
+
+func promptMasterPassword() (string, error) {
+	masterPasswordPromptMu.RLock()
+	fn := masterPasswordPrompt
+	masterPasswordPromptMu.RUnlock()
+	return fn()
 }
 
 const (
@@ -108,12 +149,52 @@ func getMasterPassword() (string, error) {
 	// Interactive prompt. Failures are deliberately not cached: a later
 	// call (or a newly set TOKEN_USAGE_MASTER_PASSWORD) must be able to
 	// recover.
-	pwd, err := doPromptMasterPassword()
+	pwd, err := promptMasterPassword()
 	if err != nil {
 		return "", err
 	}
+	if pwd == "" {
+		return "", errors.New(i18n.T("error.auth.master_password_empty"))
+	}
 	cachedMasterPassword = pwd
 	return pwd, nil
+}
+
+// IsMasterPasswordLocked reports whether an operation that needs the master
+// password would have to prompt the user. An environment password, disabled
+// master-password mode, or a cached password all count as unlocked.
+func IsMasterPasswordLocked() bool {
+	if os.Getenv("TOKEN_USAGE_MASTER_PASSWORD") != "" {
+		return false
+	}
+	passwordMu.RLock()
+	defer passwordMu.RUnlock()
+	if useMasterPassword == nil || !*useMasterPassword {
+		return false
+	}
+	return cachedMasterPassword == ""
+}
+
+// SubmitMasterPassword verifies a password supplied by a GUI unlock form
+// against the existing encrypted secrets file (if any) before caching it in
+// process memory. A failed attempt never exposes the unverified password to
+// concurrent callers and never clears an already-unlocked vault.
+func SubmitMasterPassword(password string) error {
+	if password == "" {
+		return errors.New(i18n.T("error.auth.master_password_empty"))
+	}
+
+	submitMasterPasswordMu.Lock()
+	defer submitMasterPasswordMu.Unlock()
+
+	if _, err := loadEncryptedWithPassword(password); err != nil {
+		return err
+	}
+
+	passwordMu.Lock()
+	cachedMasterPassword = password
+	passwordMu.Unlock()
+	return nil
 }
 
 func deriveKey(password string, salt []byte) []byte {
@@ -227,26 +308,51 @@ func validateAccountName(account string) error {
 	return nil
 }
 
-// loadEncrypted reads and decrypts the secrets file. Returns (nil, nil) when
-// the file does not exist. Any other read/parse/decrypt error is returned:
-// callers must NOT silently overwrite the file in that case.
-func loadEncrypted() (map[string]string, error) {
+func readEncryptedPayload() ([]byte, bool, error) {
 	path, err := getEncryptedPath()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
 
 	decoded, err := base64.StdEncoding.DecodeString(string(data))
 	if err != nil {
-		return nil, fmt.Errorf("%s", i18n.T("error.auth.secrets_corrupted", err))
+		return nil, false, fmt.Errorf("%s", i18n.T("error.auth.secrets_corrupted", err))
+	}
+	return decoded, true, nil
+}
+
+// loadEncryptedWithPassword decrypts the existing secrets file directly with
+// password without consulting or mutating cachedMasterPassword or
+// TOKEN_USAGE_MASTER_PASSWORD.
+func loadEncryptedWithPassword(password string) (map[string]string, error) {
+	decoded, exists, err := readEncryptedPayload()
+	if err != nil || !exists {
+		return nil, err
+	}
+
+	decrypted, err := decrypt(decoded, password)
+	if err != nil {
+		return nil, fmt.Errorf("%s", i18n.T("error.auth.decrypt_failed", err))
+	}
+
+	return parseSecrets(string(decrypted)), nil
+}
+
+// loadEncrypted reads and decrypts the secrets file. Returns (nil, nil) when
+// the file does not exist. Any other read/parse/decrypt error is returned:
+// callers must NOT silently overwrite the file in that case.
+func loadEncrypted() (map[string]string, error) {
+	decoded, exists, err := readEncryptedPayload()
+	if err != nil || !exists {
+		return nil, err
 	}
 
 	pwd, err := getMasterPassword()

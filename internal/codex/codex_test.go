@@ -759,20 +759,24 @@ func TestDefaultDaemonStatusReadsControlFilesWithoutExecutingCLI(t *testing.T) {
 }
 
 func TestSanitizedEnvFiltersSecrets(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "sk-test")
-	t.Setenv("openai_api_key", "lower")
-	t.Setenv("TOKEN_USAGE_KEYRING_PASSWORD", "secret")
-	t.Setenv("TOKEN_USAGE_MASTER_PASSWORD", "master")
-	t.Setenv("GITHUB_TOKEN", "gh")
-	t.Setenv("CUSTOM_PASSWORD", "pw")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
-	t.Setenv("NPM_TOKEN", "npm-secret")
-	t.Setenv("SSH_PRIVATE_KEY", "ssh-secret")
+	t.Setenv("OPENAI_API_KEY", "sk-tu-sentinel-test")
+	t.Setenv("openai_api_key", "tu-sentinel-lower")
+	t.Setenv("TOKEN_USAGE_KEYRING_PASSWORD", "tu-sentinel-keyring-secret")
+	t.Setenv("TOKEN_USAGE_MASTER_PASSWORD", "tu-sentinel-master-secret")
+	t.Setenv("GITHUB_TOKEN", "tu-sentinel-gh")
+	t.Setenv("CUSTOM_PASSWORD", "tu-sentinel-pw")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "tu-sentinel-aws-secret")
+	t.Setenv("NPM_TOKEN", "tu-sentinel-npm-secret")
+	t.Setenv("SSH_PRIVATE_KEY", "tu-sentinel-ssh-secret")
 	t.Setenv("HTTPS_PROXY", "http://proxy.local")
 	t.Setenv("CODEX_SQLITE_HOME", "/tmp/sqlite-home")
 	env := sanitizedEnv(map[string]string{"CODEX_HOME": "/tmp/staging"})
 	joined := strings.Join(env, "\n")
-	for _, leaked := range []string{"sk-test", "lower", "secret", "master", "GITHUB_TOKEN=gh", "CUSTOM_PASSWORD=pw", "aws-secret", "npm-secret", "ssh-secret"} {
+	for _, leaked := range []string{
+		"sk-tu-sentinel-test", "tu-sentinel-lower", "tu-sentinel-keyring-secret",
+		"tu-sentinel-master-secret", "GITHUB_TOKEN=tu-sentinel-gh", "CUSTOM_PASSWORD=tu-sentinel-pw",
+		"tu-sentinel-aws-secret", "tu-sentinel-npm-secret", "tu-sentinel-ssh-secret",
+	} {
 		if strings.Contains(joined, leaked) {
 			t.Errorf("sanitized env leaked %q:\n%s", leaked, joined)
 		}

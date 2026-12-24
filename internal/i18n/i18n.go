@@ -85,6 +85,27 @@ func T(key string, args ...any) string {
 	return val
 }
 
+// Messages returns a copy of all catalog entries for lang whose key starts
+// with prefix. Languages other than "zh" use the English catalog. The result
+// is a fresh map, so callers may modify it freely.
+func Messages(lang, prefix string) map[string]string {
+	loadDictionaries()
+	mu.RLock()
+	defer mu.RUnlock()
+
+	dict := enDict
+	if lang == "zh" {
+		dict = zhDict
+	}
+	out := make(map[string]string)
+	for key, value := range dict {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = value
+		}
+	}
+	return out
+}
+
 // DetectLanguage resolves the language from the priority chain:
 //
 //	flag > env > config > systemLang > default "en"

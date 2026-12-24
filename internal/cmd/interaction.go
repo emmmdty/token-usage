@@ -59,6 +59,7 @@ type accountRef struct {
 	Identity        string // masked email/identity, if known
 	Source          string // localized source label
 	Status          string // localized status label
+	Plan            string // managed account plan, if known
 	Active          bool
 	Default         bool
 	Managed         bool
@@ -195,6 +196,7 @@ func managedAccountRefs(cfg *config.Config, providerFilter string) []accountRef 
 						Identity:        display.MaskAccount(e.DisplayID),
 						Source:          i18n.T("output.account.list.source_managed"),
 						Status:          tokenStatusLabel(e.Status),
+						Plan:            e.Plan,
 						Active:          e.Active,
 						Managed:         true,
 						ManagedProvider: "codex",
