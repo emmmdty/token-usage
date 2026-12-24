@@ -22,10 +22,11 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins and are not auto-detected
 - **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
-- **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**, and exhausted subscriptions collect in a muted section sorted by recovery time
+- **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; percentages keep provider decimals (shown to 2 decimal places), the table shows how much is **left**, and truly exhausted subscriptions (raw used ≥100% or explicit exhausted status) collect in a muted section sorted by recovery time
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
+- **Graphical local web UI** — `token-usage gui` (alias `web`) opens an iOS-inspired modern interface in your browser covering every CLI workflow (quota, accounts/providers, import/export, Codex login/adopt/sessions/eval, Gemini/agy, updates, alias/completion, diagnostics); loopback-only with a per-process token, never sends secrets to the browser, and works on Windows, Linux, and WSL
 - **Account masking** — names, phone numbers and emails keep their first and last characters; generic labels such as main/local stay intact
 - **Secure storage** — API keys stored in system keyring, with fallback to an encrypted secrets file
 - **Concurrent queries with short-lived caches** — parallel quota fetching; slow official CLIs (agy/arkcli/bl) are cached briefly for faster warm runs; `--refresh` bypasses them
@@ -130,7 +131,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.16.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.17.0`).
 
 ### Go install
 
@@ -182,9 +183,88 @@ tu rename opencode/local work
 
 # Remove an account interactively (no need to remember long names)
 tu rm
+
+# Open the embedded local web UI in your browser (alias: web)
+tu gui
 ```
 
 ## Usage
+
+### Graphical interface (GUI)
+
+`token-usage gui` (alias `tu web`) starts an embedded local web interface from
+the same binary — no extra runtime, Node build step, or external CDN assets.
+It works on Windows, Linux, and WSL.
+
+```bash
+tu gui                                  # auto-select a free port and open browser
+token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
+```
+
+- **Modern interface** — responsive iOS/iPadOS-inspired layout with light and
+  dark themes, grouped rounded cards, sheets, and a desktop sidebar that
+  becomes bottom tabs on narrow screens. Navigation has six pages: Overview,
+  Accounts, Import, Codex, Gemini, and Settings.
+- **Localhost + token security** — listens only on `127.0.0.1` (automatic
+  free port by default; `--port` overrides). The printed URL carries a
+  per-process random token in its fragment (`#token=...`), which the browser
+  sends as a bearer header; Host/Origin checks, no CORS, and a strict CSP block
+  cross-site access. Keep the URL private. API keys and raw secrets are never
+  sent to the browser (only the key suffix and masked identities), and the
+  server does not log access or request bodies.
+- **Overview** — quota cards with decimal percentages, search, mode filters,
+  and the exhausted section.
+- **Accounts** — add API keys or CLI logins, create a custom provider
+  definition without an account, reuse a custom provider key from OpenCode's
+  auth.json entry, enable/disable or remove providers, rename/remove/set
+  default accounts, and switch/remove/rename managed Codex and agy accounts.
+- **Import** — scan local logins, WSL include-Windows toggle, multi-select
+  apply.
+- **Codex page** — status card with active login/plan/status, daemon state,
+  running processes, managed/discovered/conflict counts, paths, and warnings.
+  Sign in with the official `codex login` (including an optional device-auth
+  toggle) in an isolated home while watching live output and canceling if
+  needed; adopt a discovered auth file as a managed account; switch, rename,
+  or remove managed accounts; audit session metadata and preview with a dry
+  run before confirming unscope, restore-from-backup, or legacy repair; run
+  the low-token degradation check with an explicit quota-consumption warning
+  and confirmation, and read a masked report with raw JSON details.
+- **Gemini (Agy) page** — active token/account/server status, managed,
+  discovered, and conflicting accounts; adopt an existing token file; and
+  switch, rename, or remove managed accounts. On native Windows, agy stores
+  its active login in Credential Manager, so managed switch/query is
+  unsupported while list/status/adopt/remove still work.
+- **Settings** — language; software update check and install (SHA-256
+  verified; the binary is replaced and a restart is required, never
+  automatic); `tu` shell-alias install/uninstall with confirmation and
+  rc-file backup (Windows unsupported); shell completion script generation
+  for bash/zsh/fish/powershell (shown in a copyable sheet); account JSON export
+  (metadata only, no keys), export usage JSON (same shape as `--json`), and
+  import (the file may contain API keys — the UI warns and confirms, and
+  results never echo keys); `doctor` checks;
+  environment/config path; master-password unlock; quit server.
+- **Same safety rules** — destructive and high-risk actions confirm in the UI
+  and require explicit `confirm` in the API: account/provider removal, alias
+  edits, update install, `codex eval` probes, and session writes (which are
+  previewed with a dry run first). Read-only pages and GET endpoints never
+  create config or session files or mutate credentials; quota, update-check,
+  and doctor GETs perform their normal network checks/caches. Writes keep the
+  CLI's locks, atomic writes, rollbacks, and process/daemon checks.
+- **Beginner workflow** — run `tu gui`, open the printed URL, check
+  **Overview**, use **Import** to pull in detected logins or **Accounts** to
+  add keys/CLI logins, manage Codex/agy accounts and sessions on the **Codex**
+  and **Gemini** pages, and use **Settings** for updates, language,
+  alias/completion, backup/import, and diagnostics.
+- **Master password** — when encrypted storage is locked, the UI opens an
+  unlock sheet (`POST /session/unlock`); the password stays in server memory
+  only and is never persisted or read from terminal stdin in server mode.
+- **Environment-aware** — the native Windows binary uses the Windows profile
+  and Credential Manager; the WSL/Linux binary uses the WSL/Linux environment
+  (no cross-environment config/file access). The UI header shows the detected
+  environment (hover for the config path), and Settings shows the full config
+  path; WSL's Import page can optionally include Windows profiles when scanning.
+
+Architecture, HTTP API, and security details: [`docs/gui.md`](docs/gui.md).
 
 ### First-run scan and local accounts
 
@@ -302,7 +382,11 @@ token-usage provider default opencode/local  # set -> default; omit target to pi
 preset is only disabled. Removal previews the impact and requires confirmation;
 non-interactive use requires `--yes`.
 
-`export` / `import` still work for backup and migration (no secrets):
+`export` writes account metadata only (provider, account name, and the masked
+key suffix — no secrets). `import accounts.json` reads entries containing
+`provider`, `name`, and `api_key`, so the import file may contain API keys —
+keep it private. Both are also available in the GUI Settings page (with a
+key-file warning and per-row results).
 
 ```bash
 token-usage export
@@ -322,9 +406,18 @@ token-usage volcengine
 token-usage -n work
 token-usage -n opencode/work
 
-# JSON output (percent = consumed, remaining = left)
+# JSON output (percent = consumed, remaining = left; values may be fractional)
 token-usage --json
 ```
+
+Percentages preserve provider precision and display with up to two decimal
+places (trailing zeros trimmed; a positive value that rounds to `0.00%` shows
+`<0.01%`). For example, 99.6% used leaves 0.4%, shown as remaining `0.4%` in
+the table and cards. JSON `percent` and `remaining` are numbers that may be
+fractional (`99.6`, `0.4`); whole-number values such as `35` still serialize
+as `35`. Only truly exhausted windows — a provider-explicit exhausted status
+or raw used ≥ 100% — are classified as exhausted: 99.5% used (0.5% left) is
+not exhausted and stays in its normal group.
 
 The human-readable table groups rows by **Coding Plan / Token Plan / Quota
 exhausted / pay-as-you-go**, sorting subscriptions by provider name inside
@@ -350,7 +443,9 @@ output omit ANSI styling while keeping distinct status glyphs readable.
 ### Codex multi-account
 
 Bare `token-usage codex` still shows the Codex quota; subcommands manage
-Codex authorizations:
+Codex authorizations (the GUI **Codex** page covers the same workflows:
+login with device auth, adopt, status/list, switch/remove, session maintenance,
+and eval):
 
 ```bash
 # Sign in with the official codex login in an isolated CODEX_HOME
@@ -462,7 +557,9 @@ token-usage codex sessions repair --yes
 ### agy (Gemini / Antigravity) multi-account
 
 Bare `token-usage agy` behaves like the `token-usage antigravity` quota filter;
-subcommands manage Antigravity CLI (`agy`) token snapshots:
+subcommands manage Antigravity CLI (`agy`) token snapshots (the GUI **Gemini**
+page covers list/status, adopt, switch, rename, and remove; the native Windows
+limitation below still applies):
 
 ```bash
 # Read-only view: active token, TU-managed snapshots, agy accounts backups
@@ -522,7 +619,12 @@ be used in scripts and CI.
 ```bash
 token-usage alias install     # install the 'tu' alias
 token-usage alias uninstall
+token-usage completion zsh    # print completion script (bash|zsh|fish|powershell)
 ```
+
+Alias install/uninstall and completion script generation are also in the GUI
+**Settings** page under CLI integration (shell completion scripts can be copied
+or downloaded).
 
 ### Version & updates
 
@@ -533,7 +635,9 @@ token-usage update
 ```
 
 `update` installs the raw release binary only after verifying the SHA-256
-entry from the release's `checksums.txt`.
+entry from the release's `checksums.txt`. The GUI **Settings** page offers the
+same check and install flow with a confirmation sheet and a restart notice
+(the server never restarts itself).
 
 ## Internationalization (i18n)
 
@@ -580,6 +684,7 @@ TOKEN_USAGE_LANG=zh token-usage
 | `export` | `ae` |
 | `import` | `ai` |
 | `provider` | `pr` |
+| `gui` | `web` |
 | `token-usage` | `tu` (shell alias) |
 
 ## Global flags

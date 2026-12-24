@@ -110,14 +110,16 @@ run_windows_tests() {
     rsync -a --delete \
         --exclude=.git \
         --exclude=/token-usage \
+        --exclude=/token-usage.exe \
         --exclude=/dist \
         --exclude=.superpowers \
+        --exclude=.playwright-cli \
         ./ "$dest"/
 
     # cmd.exe mangles escaped quotes passed from WSL; PowerShell handles
     # Windows paths with spaces correctly.
     if ! powershell.exe -NoProfile -NonInteractive -Command \
-        "Set-Location -LiteralPath \"$win_temp_win\\$dest_name\"; \$env:GOTOOLCHAIN='local'; \$env:GOPROXY='${TU_WINDOWS_GOPROXY:-https://proxy.golang.org,direct}'; \$env:TOKEN_USAGE_KEYRING_DISABLED='1'; \$env:TOKEN_USAGE_MASTER_PASSWORD='ci-test-master-password'; go test -count=1 ./...; exit \$LASTEXITCODE"; then
+        "Set-Location -LiteralPath \"$win_temp_win\\$dest_name\"; \$env:GOTOOLCHAIN='local'; \$env:GOPROXY='${TU_WINDOWS_GOPROXY:-https://proxy.golang.org,direct}'; \$env:TOKEN_USAGE_KEYRING_DISABLED='1'; \$env:TOKEN_USAGE_MASTER_PASSWORD='ci-test-master-password'; go test -count=1 ./...; exit \$LASTEXITCODE" < /dev/null; then
         fail "Windows test suite failed"
     fi
 }

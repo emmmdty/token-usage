@@ -22,10 +22,11 @@
 - **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询，不自动探测
 - **内置服务商目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义服务商实时校验** —— 只有配额查询真正可用的自定义服务商才会被保存
-- **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度；额度耗尽的订阅账号集中在置灰的「额度耗尽」栏目并按恢复时间排序
+- **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；百分比保留服务商小数（最多显示两位），表格显示**剩余**额度；真正耗尽的订阅账号（原始已用 ≥100% 或显式耗尽状态）集中在置灰的「额度耗尽」栏目并按恢复时间排序
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
+- **本地图形界面** —— `token-usage gui`（别名 `web`）在浏览器打开 iOS 风格的现代界面，覆盖全部 CLI 工作流（配额、账户/服务商、导入导出、Codex 登录/收养/会话/检测、Gemini/agy、更新、别名/补全、诊断）；仅监听本机回环地址并使用进程级令牌，不向浏览器发送密钥，支持 Windows、Linux 和 WSL
 - **账户掩码** —— 账户名、手机号、邮箱首尾可见、中间隐藏；main、local 等通用标签保持原样
 - **安全存储** —— API 密钥存入系统 keyring，不可用时回退到加密的 secrets 文件
 - **并发查询与短时缓存** —— 并行拉取配额；慢速官方 CLI（agy/arkcli/bl）结果短时缓存，热启动更快，`--refresh` 强制刷新
@@ -125,7 +126,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.16.0` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.17.0` 固定版本）。
 
 ### Go install
 
@@ -177,9 +178,36 @@ tu rename opencode/local work
 
 # 交互式删除账号（不需要记长用户名）
 tu rm
+
+# 打开内置本地网页界面（别名 web）
+tu gui
 ```
 
 ## 使用方法
+
+### 图形界面（GUI）
+
+`token-usage gui`（别名 `tu web`）用同一个二进制启动内置本地网页界面，无需额外运行时、Node 构建步骤或外部 CDN 资源，支持 Windows、Linux 和 WSL。
+
+```bash
+tu gui                                  # 自动选择空闲端口并打开浏览器
+token-usage gui --port 8080 --no-open   # 指定端口，不自动打开浏览器
+```
+
+- **现代界面** —— 响应式 iOS/iPadOS 风格布局，支持浅色与深色主题、圆角分组卡片、弹出面板，桌面侧边栏在窄屏切换为底部标签栏。导航包含 6 个页面：概览、账户、导入、Codex、Gemini、设置。
+- **仅本机 + 令牌安全** —— 只监听 `127.0.0.1`（默认自动选择空闲端口，可用 `--port` 指定）。启动时打印的 URL 在 fragment 中携带进程级随机令牌（`#token=...`），页面通过 Bearer 请求头发送；Host/Origin 校验、无 CORS、严格 CSP 阻止跨站访问，请勿公开分享该 URL。浏览器不会收到 API Key 或原始密钥（只返回密钥后缀与掩码身份），服务端也不记录请求体或访问日志。
+- **概览** —— 配额卡片、小数百分比、搜索、计费模式筛选与额度耗尽分组。
+- **账户** —— 添加 API Key 或 CLI 登录，只创建自定义服务商定义（稍后再加账号），从 OpenCode auth.json 条目复用自定义服务商 Key，启用/停用/移除服务商，重命名/删除/设默认账户，切换/删除/重命名托管的 Codex 与 agy 账号。
+- **导入** —— 扫描本地登录，WSL 下可切换是否包含 Windows 侧，多选导入。
+- **Codex 页面** —— 状态卡片显示当前活跃登录/套餐/状态、daemon 状态、运行进程、托管/发现/冲突数量、路径与警告。通过官方 `codex login` 登录（含可选的设备码 device-auth 开关，在隔离 home 中运行，不改变当前活跃登录），实时查看输出并可取消；把发现的 auth 文件导入为托管账号；切换、重命名或删除托管账号；审计会话元数据，解除隔离/从备份恢复/修复旧改动前先用 dry-run 预览影响再确认；运行低 Token 降智检测（明确提示会消耗少量额度并要求确认），查看掩码后的报告与原始 JSON 详情。
+- **Gemini（Agy）页面** —— 当前 token/账户/server 状态，托管、发现与冲突账号；把已有 token 文件导入为托管账号；切换、重命名或删除托管账号。Windows 原生环境下 agy 仍把活跃登录放在凭据管理器（Credential Manager），托管切换/查询仍不受支持，但列表/状态/收养/删除可用。
+- **设置** —— 语言；软件更新检查与安装（校验 SHA-256；会替换二进制并需要重启，绝不自动重启）；`tu` 命令别名安装/卸载，带确认与 rc 文件备份（Windows 不支持）；生成 bash/zsh/fish/powershell 补全脚本（在可复制的面板中显示）；账号 JSON 导出（仅元数据，不含密钥）、用量 JSON 导出（与 `--json` 同结构）与导入（文件可能包含 API Key，界面会警告并确认，结果绝不回显密钥）；`doctor` 检查；环境与配置路径；主密码解锁；退出服务。
+- **保留同样的安全约束** —— 删除与高风险操作在界面中确认，接口要求显式 `confirm`：删除账户/服务商、修改别名、安装更新、`codex eval` 探测与会话写入（会话写入先用 dry-run 预览再确认）。只读页面与 GET 接口不会创建配置或会话文件，也不会修改凭据（配额、更新检查与 doctor GET 会执行正常的联网检查/缓存）。写操作保留 CLI 的跨进程锁、原子写入、回滚以及进程/daemon 检查。
+- **新手流程** —— 运行 `tu gui` 并打开打印的 URL；先看**概览**，用**导入**拉取检测到的本地登录，或在**账户**添加 Key/CLI 登录；在 **Codex** 与 **Gemini** 页面管理对应账号与会话；在**设置**里处理更新、语言、别名/补全、备份导入与诊断。
+- **主密码** —— 加密存储处于锁定状态时，界面弹出解锁面板（`POST /session/unlock`）；密码只保留在服务进程内存中，不持久化，服务端模式也不会从终端 stdin 读取密码。
+- **运行环境感知** —— Windows 原生二进制使用 Windows 用户目录与 Windows 凭据管理器；WSL/Linux 二进制使用 WSL/Linux 环境（不跨环境读写配置或文件）。界面顶部显示当前运行环境（悬停可看配置路径），「设置」页显示完整配置路径；WSL 的「导入」页可选择是否同时扫描 Windows 侧登录。
+
+架构、HTTP API 与安全细节见 [`docs/gui.md`](docs/gui.md)。
 
 ### 首次启动与本地账号
 
@@ -291,7 +319,7 @@ token-usage provider default opencode/local  # 设置 -> 默认账户；省略�
 `provider remove` 对自定义服务商会删除服务商及其存储的 Key，对内置预设只做禁用。
 删除前会预览影响并确认；非交互环境必须显式加 `--yes`。
 
-`export` / `import` 仍可用于备份和迁移（不含密钥）：
+`export` 只导出账户元数据（服务商、账户名和掩码后的密钥后缀，不含密钥）。`import accounts.json` 读取包含 `provider`、`name`、`api_key` 的条目，因此导入文件可能包含 API Key，请妥善保管。两者在 GUI「设置」页也可使用（导入前有密钥文件警告，并逐条显示结果）：
 
 ```bash
 token-usage export
@@ -311,9 +339,11 @@ token-usage volcengine
 token-usage -n work
 token-usage -n opencode/work
 
-# JSON 输出（percent = 已用，remaining = 剩余）
+# JSON 输出（percent = 已用，remaining = 剩余；数值可能带小数）
 token-usage --json
 ```
+
+配额百分比保留服务商原始精度，最多显示两位小数（去掉末尾 0；正的剩余值四舍五入到 0.00% 时显示 `<0.01%`）。例如已用 99.6% 表示还剩 0.4%，表格与卡片中显示剩余 `0.4%`。JSON 的 `percent` 和 `remaining` 为数字，可能带小数（如 `99.6`、`0.4`）；原本的整数如 `35` 仍序列化为 `35`。只有真正耗尽的窗口——服务商显式返回 exhausted 状态或原始已用 ≥100%——才会归为「额度耗尽」：已用 99.5%（剩余 0.5%）不会进入耗尽分组，仍留在原分组。
 
 人类可读表格按 **Coding Plan / Token Plan / 额度耗尽 / 按量计费** 分组，订阅分组内按服务商名称排序；
 额度耗尽的订阅账号会整行置灰并从原分组移到订阅分组最下面的「额度耗尽」区域，
@@ -329,7 +359,7 @@ token-usage --json
 
 ### Codex 多账号
 
-裸 `token-usage codex` 仍然显示 Codex 配额；带子命令时管理 Codex 授权：
+裸 `token-usage codex` 仍然显示 Codex 配额；带子命令时管理 Codex 授权（GUI 的 **Codex** 页面覆盖同样的工作流：官方登录含设备码、导入为托管、状态/列表、切换/删除、会话维护与 eval）：
 
 ```bash
 # 通过官方 codex login 登录（隔离 CODEX_HOME，不碰当前 auth.json）
@@ -391,7 +421,7 @@ token-usage codex sessions repair --yes
 ### agy（Gemini / Antigravity）多账号
 
 裸 `token-usage agy` 等同于 `token-usage antigravity` 配额过滤；带子命令时管理
-Antigravity CLI（`agy`）的 token 快照：
+Antigravity CLI（`agy`）的 token 快照（GUI 的 **Gemini** 页面覆盖列表/状态、导入为托管、切换、重命名与删除；Windows 原生限制同下）：
 
 ```bash
 # 只读查看：当前活跃 token、TU 托管快照、agy accounts 目录中的备份
@@ -439,7 +469,10 @@ token-usage doctor
 ```bash
 token-usage alias install     # 安装 'tu' 别名
 token-usage alias uninstall
+token-usage completion zsh    # 输出补全脚本（bash|zsh|fish|powershell）
 ```
+
+别名安装/卸载和补全脚本生成也在 GUI「设置」页的 CLI 集成卡片中（补全脚本可复制或下载）。
 
 ### 版本与更新
 
@@ -450,6 +483,7 @@ token-usage update
 ```
 
 `update` 只会在校验 release 的 `checksums.txt` 中 SHA-256 后安装原始二进制。
+GUI「设置」页提供同样的检查与安装流程，带确认面板和重启提示（服务端不会自动重启）。
 
 ## 国际化（i18n）
 
@@ -496,6 +530,7 @@ TOKEN_USAGE_LANG=zh token-usage
 | `export` | `ae` |
 | `import` | `ai` |
 | `provider` | `pr` |
+| `gui` | `web` |
 | `token-usage` | `tu`（shell 别名） |
 
 ## 全局标志

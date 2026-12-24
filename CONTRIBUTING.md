@@ -47,6 +47,15 @@ Bypass a hook once with `--no-verify` when you know why it is failing.
   justification — this tool is meant to stay a small, auditable binary.
 - **User-facing strings go through i18n.** Add keys to *both*
   `internal/i18n/en.json` and `internal/i18n/zh.json`.
+- **No Node build for the GUI.** Web UI assets live in `internal/webui/assets`
+  as plain HTML/CSS/JS embedded with `go:embed`; follow [`docs/gui.md`](docs/gui.md)
+  for API/security changes and keep strings in both i18n catalogs.
+- **GUI parity and safety.** New GUI actions must reuse their CLI helpers and
+  safety rules (locks, atomic writes/rollbacks, dry-run/confirm, masked and
+  sanitized output, never return keys/secrets). Document new endpoints,
+  confirmation steps, and the CLI-to-GUI operation mapping in
+  [`docs/gui.md`](docs/gui.md); tests must stub update/provider/alias
+  operations instead of touching real accounts or files.
 - **Tests accompany changes.** Bug fixes get a regression test; new
   providers/features get unit tests (see `internal/provider/*_test.go` for
   the fake-CLI / httptest patterns).
@@ -80,6 +89,8 @@ Bypass a hook once with `--no-verify` when you know why it is failing.
 - 测试不要依赖两次 `time.Now()` 之间不发生跨日/跨小时边界，Windows 时钟精度会放大这类 flaky
 - 提交信息使用 Conventional Commits（`feat:` / `fix:` / `docs:` …），发布说明据此自动生成
 - 面向用户的文案必须中英两份 i18n 文件同步添加
+- 图形界面无需 Node 构建：资源位于 `internal/webui/assets`，为纯 HTML/CSS/JS，通过 `go:embed` 内嵌；API/安全改动参见 [`docs/gui.md`](docs/gui.md)
+- 图形界面需与 CLI 能力对齐并复用 CLI 辅助函数与安全约束（锁、原子写入/回滚、dry-run 预览与确认、掩码与清洗、绝不返回密钥）；新增接口、确认步骤与 CLI→GUI 对照表同步更新 [`docs/gui.md`](docs/gui.md)；测试必须使用桩，不得触发真实配额、更新、别名或账号文件操作
 - 保持依赖克制；新增直接依赖需要充分理由
 - 严禁提交真实凭证或含账号信息的真实输出；测试一律使用 fake/fixture
 - PR 保持单一逻辑变更，行为变化需同步更新两份 README

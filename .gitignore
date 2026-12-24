@@ -32,3 +32,4 @@ build/
 
 # Local agent skill state
 .superpowers/
+.playwright-cli/
