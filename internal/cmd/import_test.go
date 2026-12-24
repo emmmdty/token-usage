@@ -4,7 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/localtools"
@@ -82,12 +84,142 @@ func TestImportCandidatePresetMultiAccountNaming(t *testing.T) {
 	if len(cfg.Providers["opencode"].Accounts) != 1 {
 		t.Fatalf("re-importing the same ref should refresh, got %+v", cfg.Providers["opencode"].Accounts)
 	}
+	if got := cfg.Providers["opencode"].DefaultAccount; got != "" {
+		t.Fatalf("native preset import should not auto-pick a default account, got %q", got)
+	}
 	c.LocalRef = "cred:opencode-go:cred_2"
+	c.Secret = "oc_sk_two"
 	if _, err := importCandidate(cfg, c); err != nil {
 		t.Fatal(err)
 	}
 	if len(cfg.Providers["opencode"].Accounts) != 2 {
 		t.Fatalf("expected second account, got %+v", cfg.Providers["opencode"].Accounts)
+	}
+}
+
+func TestImportCandidateReusesExistingManualKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	key := "sk-manual-shared-4jBGAs"
+	if err := auth.StoreAPIKey("token-usage", "minimax/13868182487", key); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Providers: map[string]config.PresetProvider{},
+		Custom: map[string]config.CustomProvider{
+			"minimax": {
+				QueryType:      "minimax",
+				BaseURL:        "https://api.minimaxi.com",
+				Enabled:        true,
+				DefaultAccount: "13868182487",
+				Accounts: map[string]config.Account{
+					"13868182487": {
+						Source:    config.SourceManual,
+						KeyID:     auth.ExtractKeyID(key),
+						CreatedAt: time.Now().Add(-time.Hour),
+					},
+				},
+			},
+		},
+	}
+	c := localtools.Candidate{
+		Tool: "opencode", ToolLabel: "OpenCode",
+		Target: localtools.Target{
+			ProviderID: "minimax",
+			QueryType:  "minimax",
+			BaseURL:    "https://api.minimaxi.com",
+			Plan:       "token-plan",
+		},
+		LocalRef:  "cred:minimax-cn-coding-plan:cred_1",
+		LocalHome: home,
+		Secret:    key,
+		Kind:      localtools.KindAPIKey,
+		Supported: true,
+	}
+	wrote, err := importCandidate(cfg, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrote {
+		t.Fatal("same key already configured as a manual account must be reused, not added")
+	}
+	accounts := cfg.Custom["minimax"].Accounts
+	if len(accounts) != 1 {
+		t.Fatalf("expected one account after dedupe, got %+v", accounts)
+	}
+	acc, ok := accounts["13868182487"]
+	if !ok || acc.Source != config.SourceManual {
+		t.Fatalf("existing manual account was replaced: %+v", accounts)
+	}
+	if acc.LastVerified.IsZero() {
+		t.Error("expected reused account to record the verification time")
+	}
+	if got := cfg.Custom["minimax"].DefaultAccount; got != "13868182487" {
+		t.Errorf("default account changed to %q", got)
+	}
+}
+
+func TestImportCandidateUpdatesRotatedLocalRefInPlace(t *testing.T) {
+	created := time.Date(2026, 12, 18, 17, 22, 22, 0, time.UTC)
+	cfg := &config.Config{
+		Providers: map[string]config.PresetProvider{
+			"opencode": {
+				Enabled: true,
+				Accounts: map[string]config.Account{
+					"2318097078": {
+						Source:    config.SourceLocal,
+						KeyID:     "KQ9Jjl",
+						LocalTool: "opencode",
+						LocalRef:  "cred:opencode-go:cred_old",
+						LocalHome: "/home/tester",
+						CreatedAt: created,
+					},
+				},
+			},
+		},
+		Custom: map[string]config.CustomProvider{},
+	}
+	c := localtools.Candidate{
+		Tool: "opencode", ToolLabel: "OpenCode",
+		Target:      localtools.Target{Preset: true, ProviderID: "opencode"},
+		LocalRef:    "cred:opencode-go:cred_new",
+		LocalHome:   "/home/tester",
+		AccountHint: "2318097078",
+		Secret:      "sk-rotated-ZihEFU",
+		Kind:        localtools.KindAPIKey,
+		Supported:   true,
+	}
+	wrote, err := importCandidate(cfg, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wrote {
+		t.Fatal("rotated local ref should update the existing account")
+	}
+	accounts := cfg.Providers["opencode"].Accounts
+	if len(accounts) != 1 {
+		t.Fatalf("expected one account, got %+v", accounts)
+	}
+	acc, ok := accounts["2318097078"]
+	if !ok {
+		t.Fatalf("expected original account name to be kept: %+v", accounts)
+	}
+	if acc.LocalRef != c.LocalRef || acc.KeyID != "ZihEFU" {
+		t.Errorf("local ref/key not updated in place: %+v", acc)
+	}
+	if !acc.CreatedAt.Equal(created) {
+		t.Errorf("created_at = %v, want %v", acc.CreatedAt, created)
+	}
+	if got := cfg.Providers["opencode"].DefaultAccount; got != "" {
+		t.Errorf("native preset should not gain a default account, got %q", got)
+	}
+	if wrote, err := importCandidate(cfg, c); err != nil || wrote {
+		t.Fatalf("re-import should be idempotent: wrote=%v err=%v", wrote, err)
+	}
+	if len(cfg.Providers["opencode"].Accounts) != 1 {
+		t.Fatalf("re-import created duplicates: %+v", cfg.Providers["opencode"].Accounts)
 	}
 }
 

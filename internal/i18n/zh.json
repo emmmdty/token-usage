@@ -880,5 +880,7 @@
   "output.codex.eval.reason.timeout": "探针超时",
   "output.codex.eval.reason.probe_inconclusive": "探针结果无法判断",
   "output.codex.eval.reason.unknown": "未知依据",
+  "tui.section.exhausted": "额度耗尽",
+  "tui.exhausted.recovery": "恢复时间: %s",
   "output.codex.eval.reason.usage_limit": "账号用量额度已用尽（请等额度重置后再测）"
 }

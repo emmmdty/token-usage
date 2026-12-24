@@ -209,7 +209,9 @@ func formatTable(results []AccountResult, style QuotaStyle, theme Theme, layout 
 			if i > 0 {
 				b.WriteString("\n")
 			}
-			if result.Error != "" {
+			if group.exhausted {
+				b.WriteString(formatExhaustedQuotaRow(result, layout, theme))
+			} else if result.Error != "" {
 				b.WriteString(formatErrorRow(result, layout, theme))
 			} else {
 				b.WriteString(formatQuotaRow(result, layout, style, theme))
@@ -304,14 +306,65 @@ func computeAccountWidth(results []AccountResult) int {
 
 // resultGroup is one visual section of the quota table.
 type resultGroup struct {
-	mode  string
-	label string
-	items []AccountResult
+	mode      string
+	label     string
+	items     []AccountResult
+	exhausted bool
 }
 
-// groupResultsByMode splits rows into Coding Plan / Token Plan / pay-as-you-go
-// / other sections. When callers do not supply mode metadata (unit tests, old JSON),
-// the original flat table is kept.
+// isExhaustedResult reports whether any quota window of a subscription
+// account is exhausted. Pay-as-you-go balance rows are not window-based.
+func isExhaustedResult(r AccountResult) bool {
+	if r.Mode == "payg" || r.Usage == nil {
+		return false
+	}
+	for _, w := range []models.QuotaWindow{r.Usage.Rolling, r.Usage.Weekly, r.Usage.Monthly} {
+		if w.Status == provider.StatusExhausted {
+			return true
+		}
+	}
+	return false
+}
+
+// exhaustedRecoveryTime returns the latest reset among exhausted windows:
+// an account cannot be used again until every exhausted window has reset.
+func exhaustedRecoveryTime(r AccountResult) (time.Time, bool) {
+	if !isExhaustedResult(r) || r.Usage == nil {
+		return time.Time{}, false
+	}
+	var latest time.Time
+	found := false
+	for _, w := range []models.QuotaWindow{r.Usage.Rolling, r.Usage.Weekly, r.Usage.Monthly} {
+		if w.Status != provider.StatusExhausted || w.ResetsAt.IsZero() {
+			continue
+		}
+		if !found || w.ResetsAt.After(latest) {
+			latest = w.ResetsAt
+			found = true
+		}
+	}
+	return latest, found
+}
+
+func sortExhaustedGroup(items []AccountResult) {
+	sort.SliceStable(items, func(i, j int) bool {
+		ti, oki := exhaustedRecoveryTime(items[i])
+		tj, okj := exhaustedRecoveryTime(items[j])
+		if oki != okj {
+			return oki // known recovery times sort before unknown ones
+		}
+		if !oki {
+			return false
+		}
+		return ti.Before(tj)
+	})
+}
+
+// groupResultsByMode splits rows into Coding Plan / Token Plan / exhausted /
+// pay-as-you-go / other sections. Exhausted subscription rows move into a
+// dedicated section after subscriptions and before pay-as-you-go, ordered by
+// nearest recovery time. When callers do not supply mode metadata (unit
+// tests, old JSON), the original flat table is kept.
 func groupResultsByMode(results []AccountResult) ([]resultGroup, bool) {
 	hasMode := false
 	for _, r := range results {
@@ -325,35 +378,51 @@ func groupResultsByMode(results []AccountResult) ([]resultGroup, bool) {
 	}
 
 	byMode := map[string][]AccountResult{}
+	var exhausted []AccountResult
 	for _, r := range results {
 		mode := r.Mode
 		if mode == "" {
 			mode = "other"
 		}
+		if mode != "payg" && isExhaustedResult(r) {
+			exhausted = append(exhausted, r)
+			continue
+		}
 		byMode[mode] = append(byMode[mode], r)
 	}
-	order := []string{"coding-plan", "token-plan", "payg", "other"}
-	groups := make([]resultGroup, 0, len(order))
-	seen := map[string]bool{}
-	for _, mode := range order {
+	sortExhaustedGroup(exhausted)
+
+	groups := make([]resultGroup, 0, 5)
+	for _, mode := range []string{"coding-plan", "token-plan"} {
 		items := byMode[mode]
 		if len(items) == 0 {
 			continue
 		}
-		seen[mode] = true
 		groups = append(groups, resultGroup{mode: mode, label: modeHeading(mode), items: items})
 	}
-	// Keep unknown modes (old JSON, future providers) visible instead of
-	// silently dropping rows.
+	if len(exhausted) > 0 {
+		groups = append(groups, resultGroup{
+			mode:      "exhausted",
+			label:     i18n.T("tui.section.exhausted"),
+			items:     exhausted,
+			exhausted: true,
+		})
+	}
+	// Keep unknown modes (old JSON, future providers) visible before
+	// pay-as-you-go so balance rows stay at the very bottom.
 	var extra []string
 	for mode := range byMode {
-		if !seen[mode] {
-			extra = append(extra, mode)
+		if mode == "coding-plan" || mode == "token-plan" || mode == "payg" {
+			continue
 		}
+		extra = append(extra, mode)
 	}
 	sort.Strings(extra)
 	for _, mode := range extra {
 		groups = append(groups, resultGroup{mode: mode, label: mode, items: byMode[mode]})
+	}
+	if items := byMode["payg"]; len(items) > 0 {
+		groups = append(groups, resultGroup{mode: "payg", label: modeHeading("payg"), items: items})
 	}
 	return groups, true
 }
@@ -383,6 +452,15 @@ func formatCompact(results []AccountResult, style QuotaStyle, theme Theme, width
 		b.WriteString("\n")
 		if showGroups {
 			b.WriteString("  " + theme.Section.Render(Truncate(group.label, inner, ellipsis)) + "\n\n")
+		}
+		if group.exhausted {
+			for i, result := range group.items {
+				if i > 0 {
+					b.WriteString("\n")
+				}
+				writeCompactExhausted(&b, result, theme, width)
+			}
+			continue
 		}
 		for i, result := range group.items {
 			if i > 0 {
@@ -453,6 +531,54 @@ func writeCompactWindows(b *strings.Builder, result AccountResult, style QuotaSt
 	}
 	for i := range labels {
 		b.WriteString("    " + labels[i] + ": " + formatPercentCompact(windows[i], style, theme) + "\n")
+	}
+}
+
+func writeCompactExhausted(b *strings.Builder, result AccountResult, theme Theme, width int) {
+	inner := max(width-2, 1)
+	ellipsis := theme.Glyphs.Ellipsis
+	b.WriteString("  " + theme.Muted.Render(Truncate(result.Name, inner, ellipsis)) + "\n")
+	labels := [3]string{
+		i18n.T("tui.compact.5h"),
+		i18n.T("tui.compact.weekly"),
+		i18n.T("tui.compact.monthly"),
+	}
+	windows := [3]models.QuotaWindow{
+		result.Usage.Rolling,
+		result.Usage.Weekly,
+		result.Usage.Monthly,
+	}
+	if width >= 40 {
+		line := "    " +
+			labels[0] + ": " + plainCompactPercent(windows[0]) + "  " +
+			labels[1] + ": " + plainCompactPercent(windows[1]) + "  " +
+			labels[2] + ": " + plainCompactPercent(windows[2])
+		b.WriteString(theme.Muted.Render(line) + "\n")
+	} else {
+		for i := range labels {
+			b.WriteString(theme.Muted.Render("    "+labels[i]+": "+plainCompactPercent(windows[i])) + "\n")
+		}
+	}
+	recovery, _ := exhaustedRecoveryTime(result)
+	recoveryLine := i18n.T("tui.exhausted.recovery", formatResetTime(recovery))
+	b.WriteString(theme.Muted.Render("    "+Truncate(recoveryLine, max(width-4, 1), ellipsis)) + "\n")
+	if result.Note != "" {
+		b.WriteString(theme.Muted.Render("    "+Truncate(result.Note, max(width-4, 1), ellipsis)) + "\n")
+	}
+}
+
+func plainCompactPercent(window models.QuotaWindow) string {
+	switch window.Status {
+	case provider.StatusExhausted:
+		return "0%"
+	case "idle":
+		return i18n.T("tui.idle")
+	case provider.StatusNone:
+		return i18n.T("tui.none")
+	case "ok":
+		return fmt.Sprintf("%d%%", remainingPercent(window.Percent))
+	default:
+		return "n/a"
 	}
 }
 
@@ -539,6 +665,70 @@ func formatQuotaRow(result AccountResult, layout tableLayout, style QuotaStyle, 
 		row += "\n" + theme.Muted.Render(prefix+Truncate(result.Note, max(available, 1), ellipsis))
 	}
 	return row + "\n"
+}
+
+// formatExhaustedQuotaRow renders an exhausted subscription row. The whole
+// row (including other non-exhausted windows) is muted; its recovery time is
+// printed on a dedicated muted line below the quota cells.
+func formatExhaustedQuotaRow(result AccountResult, layout tableLayout, theme Theme) string {
+	ellipsis := theme.Glyphs.Ellipsis
+	code := PadRight(Truncate(providerCell(result), layout.codeW, ellipsis), layout.codeW)
+	acct := PadRight(Truncate(accountCell(result), layout.acctW, ellipsis), layout.acctW)
+
+	rolling := plainQuotaCellText(result.Usage.Rolling, layout.barWidth, layout.showReset, theme)
+	weekly := plainQuotaCellText(result.Usage.Weekly, layout.barWidth, layout.showReset, theme)
+	monthly := plainQuotaCellText(result.Usage.Monthly, layout.barWidth, layout.showReset, theme)
+
+	row := "  " + code + "  " + acct + "  " + rolling + "  " + weekly + "  " + monthly
+	recovery, _ := exhaustedRecoveryTime(result)
+	recoveryLine := i18n.T("tui.exhausted.recovery", formatResetTime(recovery))
+	row += "\n    " + Truncate(recoveryLine, max(layout.width-4, 1), ellipsis)
+	if result.Note != "" {
+		prefix := "    " + theme.Glyphs.Note + " "
+		available := layout.width - DisplayWidth(prefix)
+		row += "\n" + prefix + Truncate(result.Note, max(available, 1), ellipsis)
+	}
+	return theme.Muted.Render(row) + "\n"
+}
+
+// plainQuotaCellText mirrors renderQuotaCell's geometry without colours so
+// the whole exhausted row can be wrapped in one muted style.
+func plainQuotaCellText(window models.QuotaWindow, barWidth int, showReset bool, theme Theme) string {
+	cellWidth := barWidth + quotaCellPctOverhead
+	if showReset {
+		cellWidth += 7
+	}
+	switch window.Status {
+	case provider.StatusExhausted:
+		bar := strings.Repeat(theme.Glyphs.BarEmpty, barWidth)
+		pct := fmt.Sprintf("%3d%%", 0)
+		if showReset {
+			return bar + " " + pct + " " + formatResetTimeFixed(window.ResetsAt)
+		}
+		return bar + " " + pct
+	case provider.StatusNone:
+		return PadRight("  "+i18n.T("tui.none"), cellWidth)
+	case "idle":
+		return PadRight("  "+i18n.T("tui.idle"), cellWidth)
+	case "ok":
+		remaining := remainingPercent(window.Percent)
+		filled := (remaining * barWidth) / 100
+		if filled > barWidth {
+			filled = barWidth
+		}
+		if filled < 0 {
+			filled = 0
+		}
+		bar := strings.Repeat(theme.Glyphs.BarFilled, filled) +
+			strings.Repeat(theme.Glyphs.BarEmpty, barWidth-filled)
+		pct := fmt.Sprintf("%3d%%", remaining)
+		if showReset {
+			return bar + " " + pct + " " + formatResetTimeFixed(window.ResetsAt)
+		}
+		return bar + " " + pct
+	default:
+		return PadRight("n/a", cellWidth)
+	}
 }
 
 func formatQuotaCellLayout(window models.QuotaWindow, layout tableLayout, style QuotaStyle, theme Theme) string {

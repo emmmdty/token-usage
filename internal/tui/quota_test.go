@@ -550,6 +550,93 @@ func TestExhaustedAndNoneWindowsRender(t *testing.T) {
 	}
 }
 
+func TestFormatQuotaOverviewExhaustedSectionAndOrder(t *testing.T) {
+	prev := i18n.GetLanguage()
+	i18n.SetLanguage("en")
+	defer i18n.SetLanguage(prev)
+
+	base := time.Now().Add(30 * time.Second)
+	ok := &models.Usage{
+		Rolling: models.QuotaWindow{Status: "ok", Percent: 20, ResetsAt: base.Add(2 * time.Hour)},
+		Weekly:  models.QuotaWindow{Status: "ok", Percent: 10, ResetsAt: base.Add(48 * time.Hour)},
+		Monthly: models.QuotaWindow{Status: "ok", Percent: 5, ResetsAt: base.Add(10 * 24 * time.Hour)},
+	}
+	results := []AccountResult{
+		{Name: "healthy", ProviderShort: "Healthy", AccountDisplay: "healthy", Mode: "token-plan", Usage: ok},
+		{
+			Name: "weekly-dead", ProviderShort: "Weekly", AccountDisplay: "weekly-dead", Mode: "token-plan",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: "ok", Percent: 20, ResetsAt: base.Add(2 * time.Hour)},
+				Weekly:  models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100, ResetsAt: base.Add(3 * 24 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 5, ResetsAt: base.Add(10 * 24 * time.Hour)},
+			},
+		},
+		{
+			Name: "both-dead", ProviderShort: "Both", AccountDisplay: "both-dead", Mode: "token-plan",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100, ResetsAt: base.Add(time.Hour)},
+				Weekly:  models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100, ResetsAt: base.Add(5 * 24 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 5, ResetsAt: base.Add(10 * 24 * time.Hour)},
+			},
+		},
+		{
+			Name: "5h-dead", ProviderShort: "Five", AccountDisplay: "5h-dead", Mode: "coding-plan",
+			Usage: &models.Usage{
+				Rolling: models.QuotaWindow{Status: provider.StatusExhausted, Percent: 100, ResetsAt: base.Add(2 * time.Hour)},
+				Weekly:  models.QuotaWindow{Status: "ok", Percent: 10, ResetsAt: base.Add(48 * time.Hour)},
+				Monthly: models.QuotaWindow{Status: "ok", Percent: 5, ResetsAt: base.Add(10 * 24 * time.Hour)},
+			},
+		},
+		{Name: "balance", ProviderShort: "Balance", AccountDisplay: "balance", Mode: "payg", Note: "balance: $5"},
+	}
+
+	out := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: 120, Color: false, Unicode: true})
+	tokenIdx := strings.Index(out, i18n.T("provider.mode.token_plan.heading"))
+	exhaustedIdx := strings.Index(out, i18n.T("tui.section.exhausted"))
+	paygIdx := strings.Index(out, i18n.T("provider.mode.payg.heading"))
+	if tokenIdx < 0 || exhaustedIdx < 0 || paygIdx < 0 {
+		t.Fatalf("missing sections:\n%s", out)
+	}
+	if !(tokenIdx < exhaustedIdx && exhaustedIdx < paygIdx) {
+		t.Errorf("sections order wrong: token=%d exhausted=%d payg=%d\n%s", tokenIdx, exhaustedIdx, paygIdx, out)
+	}
+	if h := strings.Index(out, "healthy"); h < 0 || h > exhaustedIdx {
+		t.Errorf("healthy row missing or moved after exhausted section:\n%s", out)
+	}
+	five := strings.Index(out, "5h-dead")
+	weekly := strings.Index(out, "weekly-dead")
+	both := strings.Index(out, "both-dead")
+	if five < 0 || weekly < 0 || both < 0 || !(exhaustedIdx < five && five < weekly && weekly < both) {
+		t.Errorf("exhausted rows not sorted by recovery time (5h, weekly, both):\n%s", out)
+	}
+	if got := strings.Count(out, i18n.T("tui.exhausted.recovery", "")); got != 3 {
+		t.Errorf("expected 3 recovery lines, got %d:\n%s", got, out)
+	}
+	// Every exhausted account should show the reset of its last exhausted
+	// window, not the first/earlier one.
+	weeklyExpected := "Recovery time: " + formatResetTime(base.Add(3*24*time.Hour))
+	if !strings.Contains(out, weeklyExpected) {
+		t.Errorf("weekly exhausted row should use weekly reset (%q):\n%s", weeklyExpected, out)
+	}
+	bothExpected := "Recovery time: " + formatResetTime(base.Add(5*24*time.Hour))
+	if !strings.Contains(out, bothExpected) {
+		t.Errorf("both exhausted row should use latest reset (%q):\n%s", bothExpected, out)
+	}
+
+	compact := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: 50, Color: false, Unicode: true})
+	cEx := strings.Index(compact, i18n.T("tui.section.exhausted"))
+	cPayg := strings.Index(compact, i18n.T("provider.mode.payg.heading"))
+	cFive := strings.Index(compact, "5h-dead")
+	cWeekly := strings.Index(compact, "weekly-dead")
+	cBoth := strings.Index(compact, "both-dead")
+	if !(cEx >= 0 && cEx < cFive && cFive < cWeekly && cWeekly < cBoth && cBoth < cPayg) {
+		t.Errorf("compact view should keep exhausted section ordering before payg:\n%s", compact)
+	}
+	if !strings.Contains(compact, weeklyExpected) {
+		t.Errorf("compact view missing weekly recovery time %q:\n%s", weeklyExpected, compact)
+	}
+}
+
 // Exhausted windows count as 100%: the summary must classify the account as
 // critical. "none" windows are ignored entirely (not unknowns).
 func TestExhaustedAccountIsCritical(t *testing.T) {

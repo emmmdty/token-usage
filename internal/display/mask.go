@@ -64,14 +64,10 @@ func MaskAccount(s string) string {
 	}
 
 	if isDigits(s) {
-		r := []rune(s)
-		switch {
-		case len(r) >= 9:
-			return string(r[:3]) + strings.Repeat("*", len(r)-7) + string(r[len(r)-4:])
-		case len(r) >= 5:
-			return string(r[:2]) + strings.Repeat("*", len(r)-4) + string(r[len(r)-2:])
-		}
-		return s
+		return maskPureDigits([]rune(s))
+	}
+	if masked, ok := maskNumericWithSeparators(s); ok {
+		return masked
 	}
 
 	// Labels with separators (coding-plan, team-a) are human-readable names,
@@ -100,6 +96,68 @@ func isDigits(s string) bool {
 		}
 	}
 	return s != ""
+}
+
+func maskPureDigits(r []rune) string {
+	switch {
+	case len(r) >= 9:
+		return string(r[:3]) + strings.Repeat("*", len(r)-7) + string(r[len(r)-4:])
+	case len(r) >= 5:
+		return string(r[:2]) + strings.Repeat("*", len(r)-4) + string(r[len(r)-2:])
+	default:
+		return string(r)
+	}
+}
+
+func maskDigitRunes(r []rune) string {
+	switch {
+	case len(r) >= 9:
+		return string(r[:3]) + strings.Repeat("*", len(r)-7) + string(r[len(r)-4:])
+	case len(r) >= 5:
+		return string(r[:2]) + strings.Repeat("*", len(r)-4) + string(r[len(r)-2:])
+	case len(r) >= 3:
+		return string(r[:1]) + strings.Repeat("*", len(r)-2) + string(r[len(r)-1:])
+	default:
+		return string(r)
+	}
+}
+
+// maskNumericWithSeparators masks phone/account numbers that also carry
+// separators such as the "-2" suffix created by older duplicate imports.
+// It only applies when the label consists entirely of digits and separators,
+// so ordinary names like "coding-plan" or "team-a" stay readable.
+func maskNumericWithSeparators(s string) (string, bool) {
+	totalDigits := 0
+	for _, r := range s {
+		if unicode.IsDigit(r) {
+			totalDigits++
+			continue
+		}
+		if !strings.ContainsRune("-_,. ()+", r) {
+			return "", false
+		}
+	}
+	if totalDigits < 5 {
+		return "", false
+	}
+	var b strings.Builder
+	var run []rune
+	flush := func() {
+		if len(run) > 0 {
+			b.WriteString(maskDigitRunes(run))
+			run = run[:0]
+		}
+	}
+	for _, r := range s {
+		if unicode.IsDigit(r) {
+			run = append(run, r)
+			continue
+		}
+		flush()
+		b.WriteRune(r)
+	}
+	flush()
+	return b.String(), true
 }
 
 // SanitizeControl removes terminal control characters (C0/C1 controls and

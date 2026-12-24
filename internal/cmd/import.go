@@ -306,6 +306,21 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 				}
 			}
 		}
+		if name, existing, ok := findExistingSecretAccount(p.Accounts, c.Target.ProviderID, c); ok {
+			existing.LastVerified = timeNow()
+			if existing.Source == config.SourceLocal && existing.LocalTool == c.Tool &&
+				sameImportHome(existing.LocalHome, c.LocalHome) &&
+				c.LocalRef != "" && existing.LocalRef != c.LocalRef {
+				existing.LocalRef = c.LocalRef
+				if c.Kind == localtools.KindAPIKey {
+					existing.KeyID = auth.ExtractKeyID(c.Secret)
+				}
+			}
+			p.Accounts[name] = existing
+			p.Enabled = true
+			cfg.Providers[c.Target.ProviderID] = p
+			return false, nil
+		}
 		name := accountNameFor(p.Accounts, c)
 		acc.CreatedAt = timeNow()
 		if existing, ok := p.Accounts[name]; ok && !existing.CreatedAt.IsZero() {
@@ -313,9 +328,9 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 		}
 		p.Accounts[name] = acc
 		p.Enabled = true
-		if p.DefaultAccount == "" {
-			p.DefaultAccount = name
-		}
+		// Native-login presets have no config-level default marker: their
+		// active account is owned by the source tool (OpenCode DB, Codex,
+		// agy CLI). Only custom providers keep an auto-selected default.
 		cfg.Providers[c.Target.ProviderID] = p
 		return true, nil
 	}
@@ -349,6 +364,21 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 	if custom.Accounts == nil {
 		custom.Accounts = map[string]config.Account{}
 	}
+	if name, existing, ok := findExistingSecretAccount(custom.Accounts, providerID, c); ok {
+		existing.LastVerified = timeNow()
+		if existing.Source == config.SourceLocal && existing.LocalTool == c.Tool &&
+			sameImportHome(existing.LocalHome, c.LocalHome) &&
+			c.LocalRef != "" && existing.LocalRef != c.LocalRef {
+			existing.LocalRef = c.LocalRef
+			if c.Kind == localtools.KindAPIKey {
+				existing.KeyID = auth.ExtractKeyID(c.Secret)
+			}
+		}
+		custom.Accounts[name] = existing
+		custom.Enabled = true
+		cfg.Custom[providerID] = custom
+		return false, nil
+	}
 	name := accountNameFor(custom.Accounts, c)
 	acc.CreatedAt = timeNow()
 	if existing, ok := custom.Accounts[name]; ok && !existing.CreatedAt.IsZero() {
@@ -361,6 +391,61 @@ func importCandidate(cfg *config.Config, c localtools.Candidate) (bool, error) {
 	}
 	cfg.Custom[providerID] = custom
 	return true, nil
+}
+
+func accountSharesCandidateKey(providerID, name string, acc config.Account, c localtools.Candidate) bool {
+	if c.Secret == "" {
+		return false
+	}
+	candKeyID := auth.ExtractKeyID(c.Secret)
+	if candKeyID == "" {
+		return false
+	}
+	// Local pointers already carry the persisted key suffix and are
+	// reconciled by ref or label; do not re-read another tool's home from
+	// the import path just to compare keys.
+	if acc.Source == config.SourceLocal {
+		return acc.KeyID != "" && acc.KeyID == candKeyID
+	}
+	if acc.Source != "" && acc.Source != config.SourceManual {
+		return false
+	}
+	if acc.KeyID != "" && acc.KeyID != candKeyID {
+		return false
+	}
+	if secret, err := resolveStoredKey(providerID, name); err == nil && secret != "" {
+		return secret == c.Secret
+	}
+	// Credential store may be temporarily unreadable (locked master
+	// password); the persisted key suffix is the matching identifier.
+	return acc.KeyID != "" && acc.KeyID == candKeyID
+}
+
+// findExistingSecretAccount returns an account in the same provider that
+// already owns the candidate's key. Manual accounts win ties so an import
+// never replaces the account the user added first.
+func findExistingSecretAccount(accounts map[string]config.Account, providerID string, c localtools.Candidate) (string, config.Account, bool) {
+	if c.Secret == "" || len(accounts) == 0 {
+		return "", config.Account{}, false
+	}
+	names := make([]string, 0, len(accounts))
+	for name := range accounts {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		acc := accounts[name]
+		if acc.Source != config.SourceLocal && accountSharesCandidateKey(providerID, name, acc, c) {
+			return name, acc, true
+		}
+	}
+	for _, name := range names {
+		acc := accounts[name]
+		if acc.Source == config.SourceLocal && accountSharesCandidateKey(providerID, name, acc, c) {
+			return name, acc, true
+		}
+	}
+	return "", config.Account{}, false
 }
 
 func accountNameFor(accounts map[string]config.Account, c localtools.Candidate) string {
@@ -390,7 +475,17 @@ func accountNameFor(accounts map[string]config.Account, c localtools.Candidate) 
 		}
 	}
 	base := normalizeAccountName(c.AccountName())
-	if _, exists := accounts[base]; !exists {
+	if existing, exists := accounts[base]; exists {
+		// OpenCode (and similar tools) replace a credential id when the
+		// user re-logs in or rotates a key while keeping the readable label.
+		// Update the existing local-account pointer in place instead of
+		// creating a "name-2" duplicate and leaving the stale ref behind.
+		if existing.Source == config.SourceLocal && c.AccountHint != "" &&
+			existing.LocalTool == c.Tool && sameImportHome(existing.LocalHome, c.LocalHome) &&
+			existing.LocalRef != "" && existing.LocalRef != c.LocalRef {
+			return base
+		}
+	} else {
 		return base
 	}
 	for i := 2; ; i++ {
@@ -453,6 +548,14 @@ func validateCandidate(c localtools.Candidate) error {
 	}
 	_, err := q(c.Secret, t.BaseURL)
 	return err
+}
+
+func nativeLoginPreset(providerID string) bool {
+	switch providerID {
+	case "opencode", "claude", "codex", "antigravity":
+		return true
+	}
+	return false
 }
 
 func normalizeAccountName(name string) string {

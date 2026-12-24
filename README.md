@@ -22,7 +22,7 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Coding Plans** — Volcano Engine and Alibaba Bailian are explicit choices queried through the official `arkcli` / `bl` logins and are not auto-detected
 - **Built-in provider catalog** — Z.ai GLM, Kimi, MiniMax, DeepSeek, Moonshot, OpenRouter, and SiliconFlow are selectable; no query type or base URL typing needed
 - **Custom providers with live validation** — a custom provider is only saved if its quota query actually works
-- **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**
+- **Quota monitoring** — 5-hour rolling, weekly, and monthly windows in one view; the table shows how much is **left**, and exhausted subscriptions collect in a muted section sorted by recovery time
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.15.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.16.0`).
 
 ### Go install
 
@@ -212,7 +212,12 @@ generic default labels (`API key`, integration ids, auto-numbered provider
 titles) are ignored and fall back to the tool name (for example a MiniMax
 login found in OpenCode is named `OpenCode`, and an unnamed OpenCode Go login
 is `local`). Readable identities are preferred when available. Rename them
-with `tu rename`. Paths honor `CLAUDE_CONFIG_DIR`,
+with `tu rename`. Import reuses an existing account when the same provider
+already holds that key (for example a manual key and a local login pointing
+at the same subscription), keeps the already-added account instead of adding
+a duplicate row, updates a rotated local credential ref in place, and never
+auto-selects `default_account` for native-login presets such as OpenCode.
+Paths honor `CLAUDE_CONFIG_DIR`,
 `CODEX_HOME`, and `XDG_DATA_HOME`; on macOS the Claude Code Keychain login is
 read too. Native Windows scans `%USERPROFILE%`; WSL scans Linux by default and
 asks once whether to include Windows profiles.
@@ -321,14 +326,21 @@ token-usage -n opencode/work
 token-usage --json
 ```
 
-The human-readable table groups rows by **Coding Plan / Token Plan /
-pay-as-you-go** and sorts providers by name inside each group. Vendor names
+The human-readable table groups rows by **Coding Plan / Token Plan / Quota
+exhausted / pay-as-you-go**, sorting subscriptions by provider name inside
+each group. Exhausted subscription accounts are muted as whole rows, moved
+out of their original group into a dedicated quota-exhausted section at the
+bottom of subscriptions, and sorted by recovery time (nearest recovery
+first). When any of 5h/weekly/monthly is exhausted, every window cell on that
+row is muted too; recovery uses the latest reset among exhausted windows.
+Pay-as-you-go stays at the bottom. Vendor names
 are shown in full (Kimi, MiniMax, ...). Coding Plan and Token Plan rows show
 5h / weekly / monthly remaining; pay-as-you-go rows show **provider /
 account / balance** directly. Account names are masked with the first and
 last characters visible and the middle hidden (generic labels such as main,
-local, and coding-plan stay intact; email domains from `@` onward are never
-shown). Pay-as-you-go accounts are counted separately. A full bar means plenty
+local, and coding-plan stay intact; numeric accounts with suffixes are masked
+as well; email domains from `@` onward are never shown). Pay-as-you-go
+accounts are counted separately. A full bar means plenty
 of quota left; an empty red bar means exhausted. The table adapts to the
 terminal width: long names are truncated first, then reset times are dropped
 and bars shorten, and narrow terminals switch to a compact card view. Accounts

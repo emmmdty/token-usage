@@ -31,7 +31,10 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 - **Local tool accounts** persist only a tool + pointer (`source: local`,
   `local_tool`, `local_ref`, optional `local_home`). Every query re-reads the
   source tool's credential so rotation/sign-out is visible. Discovery never
-  writes another tool's files.
+  writes another tool's files. Import reuses an existing account when the
+  same provider already stores the same key (keeping the already-added
+  account), updates a changed local ref in place for the same label, and
+  native presets do not auto-write `default_account`.
 - **Official CLI providers** (Antigravity `agy`, Volcano `arkcli`, Bailian
   `bl`, Codex) use the CLI's own login state or isolated `HOME` /
   `$CODEX_HOME`. TU never calls OAuth refresh endpoints and never rewrites
@@ -82,7 +85,12 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   isolated `HOME`/`CODEX_HOME`.
 - **Display safety**: untrusted names/errors/notes pass through
   `display.SanitizeControl` (C0/C1 controls and bidi controls removed) and
-  account labels through `display.MaskAccount` where rendered as identities.
+  account labels through `display.MaskAccount` where rendered as identities
+  (including numeric labels with separators/suffixes). Exhausted subscription
+  accounts move to a dedicated section before pay-as-you-go, render as muted
+  whole rows, disable severity colouring for all their window cells, and
+  sort by the latest reset among exhausted windows; recovery time is shown
+  explicitly so colour-free output remains distinguishable.
 - **i18n**: every user-facing command/flag help, error, and label is keyed in
   both `en.json` and `zh.json`; tests enforce key parity.
 

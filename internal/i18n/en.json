@@ -880,5 +880,7 @@
   "output.codex.eval.reason.timeout": "probe timed out",
   "output.codex.eval.reason.probe_inconclusive": "probe could not be interpreted",
   "output.codex.eval.reason.unknown": "unknown evidence",
+  "tui.section.exhausted": "Quota exhausted",
+  "tui.exhausted.recovery": "Recovery time: %s",
   "output.codex.eval.reason.usage_limit": "account usage limit reached (quota exhausted; retry after the limit resets)"
 }

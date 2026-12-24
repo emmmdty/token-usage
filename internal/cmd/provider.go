@@ -618,7 +618,7 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	// Adding an account (re)enables the provider.
 	p.Enabled = true
 	p.Accounts[accountName] = acc
-	if p.DefaultAccount == "" {
+	if p.DefaultAccount == "" && !nativeLoginPreset(providerType) {
 		p.DefaultAccount = accountName
 	}
 	cfg.Providers[providerType] = p

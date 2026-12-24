@@ -699,7 +699,7 @@ func importAccountsFile(cfg *config.Config, cfgPath, path string) error {
 				p.Accounts = map[string]config.Account{}
 			}
 			p.Accounts[entry.Name] = acc
-			if p.DefaultAccount == "" {
+			if p.DefaultAccount == "" && !nativeLoginPreset(providerID) {
 				p.DefaultAccount = entry.Name
 			}
 			cfg.Providers[providerID] = p

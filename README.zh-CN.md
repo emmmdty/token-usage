@@ -22,7 +22,7 @@
 - **Coding Plan** —— 火山引擎、阿里云百炼由用户显式选择，通过官方 `arkcli` / `bl` 查询，不自动探测
 - **内置服务商目录** —— Z.ai GLM、Kimi、MiniMax、DeepSeek、Moonshot、OpenRouter、SiliconFlow 均可直接选择，无需输入查询类型和 base URL
 - **自定义服务商实时校验** —— 只有配额查询真正可用的自定义服务商才会被保存
-- **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度
+- **配额监控** —— 5 小时滚动、每周、每月窗口一屏尽览；表格显示**剩余**额度；额度耗尽的订阅账号集中在置灰的「额度耗尽」栏目并按恢复时间排序
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
@@ -125,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.15.0` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.16.0` 固定版本）。
 
 ### Go install
 
@@ -203,7 +203,10 @@ tu rm
 OpenCode 中重命名过的凭据标签优先作为账号名；通用默认标签（`API key`、
 集成 id、自动编号的厂商名）会被忽略，回退到工具名（例如 OpenCode 里的
 MiniMax 账号叫 `OpenCode`，未命名的 OpenCode Go 账号叫 `local`）；能读到
-邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。
+邮箱/用户名时优先用身份。导入后可 `tu rename` 改名。导入时如果同一服务商
+已经有相同密钥的账号（例如手动 Key 与本地登录指向同一订阅账号），会复用并保留
+已有账号而不新增重复行；同一本地账号的凭证引用轮换时原地更新原行；OpenCode
+等原生登录服务商不自动写入 `default_account`。
 路径会尊重 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 和 `XDG_DATA_HOME`；macOS 上
 Claude Code 放在 Keychain 里的登录也会读取。
 Windows 原生按 `%USERPROFILE%` 扫描；WSL 默认只扫 Linux 侧，首次会询问是否
@@ -312,10 +315,13 @@ token-usage -n opencode/work
 token-usage --json
 ```
 
-人类可读表格按 **Coding Plan / Token Plan / 按量计费** 分组，组内按服务商名称排序；厂商列显示
+人类可读表格按 **Coding Plan / Token Plan / 额度耗尽 / 按量计费** 分组，订阅分组内按服务商名称排序；
+额度耗尽的订阅账号会整行置灰并从原分组移到订阅分组最下面的「额度耗尽」区域，
+5H/周/月任一窗口耗尽时同一账号的其他窗口也一起置灰；显示恢复时间（多个耗尽窗口
+取最晚恢复时间），并按恢复时间从近到远排序；按量计费仍在最下面。厂商列显示
 完整名称（Kimi、MiniMax 等）。Coding Plan / Token Plan 显示 5H / 周 / 月剩余；
 按量计费直接显示 **服务商 / 账户 / 余额**。账户名会做掩码：
-首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外），邮箱地址不显示 `@` 及之后域名；按量计费账户单独
+首尾可见、中间隐藏（main、local、coding-plan 等通用标签除外；带后缀的数字账号也会掩码），邮箱地址不显示 `@` 及之后域名；按量计费账户单独
 计数。进度条越满表示剩余越多，红色空条表示已用尽。表格会随终端宽度自适应：
 优先截断过长的服务商/账户名，其次省略重置时间并缩短进度条，窄终端切换为紧凑卡片
 视图；账户之间留空行方便区分；`NO_COLOR` 或非 TTY 输出不含 ANSI 样式，仍用不同
