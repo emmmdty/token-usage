@@ -1,13 +1,26 @@
 package cmd
 
 import (
+	"context"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/emmmdty/token-usage/internal/agy"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
+	"github.com/emmmdty/token-usage/internal/i18n"
 )
+
+const guiAgyLoginJobTimeout = 11 * time.Minute
+
+var guiEmailAddressPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+
+func guiMaskEmailAddresses(s string) string {
+	return guiEmailAddressPattern.ReplaceAllStringFunc(s, display.MaskAccount)
+}
 
 type guiAgyAccount struct {
 	Name          string   `json:"name"`
@@ -23,6 +36,7 @@ type guiAgyAccount struct {
 }
 
 type guiAgyResponse struct {
+	CLIAvailable   bool            `json:"cli_available"`
 	ActivePath     string          `json:"active_path"`
 	StoreRoot      string          `json:"store_root"`
 	ActiveExists   bool            `json:"active_exists"`
@@ -79,6 +93,7 @@ func (b *guiBackend) handleAgyOverview(w http.ResponseWriter, r *http.Request, c
 		activeStatus = "missing"
 	}
 	writeJSON(w, http.StatusOK, guiAgyResponse{
+		CLIAvailable:   mgr.AgyBin != "",
 		ActivePath:     display.SanitizeControl(status.ActivePath),
 		StoreRoot:      display.SanitizeControl(status.StoreRoot),
 		ActiveExists:   status.ActiveExists,
@@ -141,4 +156,57 @@ func (b *guiBackend) handleAgyAdopt(w http.ResponseWriter, r *http.Request, cfg 
 			Identity: display.SanitizeControl(identity),
 		},
 	})
+}
+
+type guiAgyLoginRequest struct {
+	Name string `json:"name"`
+}
+
+type guiAgyAccountResult struct {
+	Account guiAgyAccountSummary `json:"account"`
+}
+
+func (b *guiBackend) handleAgyLogin(w http.ResponseWriter, r *http.Request, cfg *config.Config, cfgPath string) {
+	var req guiAgyLoginRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name != "" && !validAccountName(name) {
+		writeGUIError(w, newGUIError(http.StatusBadRequest, i18n.T("gui.api.account_name_invalid"), "account_name_invalid"))
+		return
+	}
+	mgr, err := newAgyManager(cfg)
+	if err != nil {
+		writeGUIError(w, newGUIError(http.StatusInternalServerError, err.Error(), "agy_failed"))
+		return
+	}
+	if mgr.AgyBin == "" {
+		writeGUIError(w, newGUIError(http.StatusBadRequest, i18n.T("gui.api.cli_unavailable", "agy"), "cli_unavailable"))
+		return
+	}
+	view, err := b.startJobWithInput("agy_login", guiAgyLoginJobTimeout, func(ctx context.Context, out *guiJobOutput, stdin *os.File) (any, error) {
+		mgr.Stdin = stdin
+		mgr.Stdout = out
+		mgr.Stderr = out
+		acct, err := mgr.Login(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		identity := ""
+		if acct.Doc != nil {
+			identity = display.MaskAccount(acct.Doc.DisplayIdentity())
+		}
+		return guiAgyAccountResult{
+			Account: guiAgyAccountSummary{
+				Name:     display.SanitizeControl(acct.Name),
+				Identity: display.SanitizeControl(identity),
+			},
+		}, nil
+	})
+	if err != nil {
+		writeGUIError(w, newGUIError(http.StatusInternalServerError, err.Error(), "login_failed"))
+		return
+	}
+	writeJSON(w, http.StatusOK, guiJobStartResponse{JobID: view.ID, Job: view})
 }

@@ -26,7 +26,7 @@
 - **诊断** —— `doctor` 检查配置、keyring、arkcli/agy、网络与连通性
 - **Shell 别名** —— 一键安装/卸载 `tu` 快捷方式
 - **JSON 输出** —— `--json` 获得机器可读输出
-- **本地图形界面** —— `token-usage gui`（别名 `web`）在浏览器打开 iOS 风格的现代界面，覆盖全部 CLI 工作流（配额、账户/服务商、导入导出、Codex 登录/收养/会话/检测、Gemini/agy、更新、别名/补全、诊断）；仅监听本机回环地址并使用进程级令牌，不向浏览器发送密钥，支持 Windows、Linux 和 WSL
+- **本地图形界面** —— `token-usage gui`（别名 `web`）在浏览器打开 iOS 风格的现代界面，覆盖全部 CLI 工作流（配额、账户/服务商、导入导出、Codex 登录/收养/会话/检测、Gemini/agy 登录/收养/切换、更新、别名/补全、诊断）；仅监听本机回环地址并使用进程级令牌，不向浏览器发送密钥，支持 Windows、Linux 和 WSL
 - **账户掩码** —— 账户名、手机号、邮箱首尾可见、中间隐藏；main、local 等通用标签保持原样
 - **安全存储** —— API 密钥存入系统 keyring，不可用时回退到加密的 secrets 文件
 - **并发查询与短时缓存** —— 并行拉取配额；慢速官方 CLI（agy/arkcli/bl）结果短时缓存，热启动更快，`--refresh` 强制刷新
@@ -200,7 +200,7 @@ token-usage gui --port 8080 --no-open   # 指定端口，不自动打开浏览�
 - **账户** —— 添加 API Key 或 CLI 登录，只创建自定义服务商定义（稍后再加账号），从 OpenCode auth.json 条目复用自定义服务商 Key，启用/停用/移除服务商，重命名/删除/设默认账户，切换/删除/重命名托管的 Codex 与 agy 账号。
 - **导入** —— 扫描本地登录，WSL 下可切换是否包含 Windows 侧，多选导入。
 - **Codex 页面** —— 状态卡片显示当前活跃登录/套餐/状态、daemon 状态、运行进程、托管/发现/冲突数量、路径与警告。通过官方 `codex login` 登录（含可选的设备码 device-auth 开关，在隔离 home 中运行，不改变当前活跃登录），实时查看输出并可取消；把发现的 auth 文件导入为托管账号；切换、重命名或删除托管账号；审计会话元数据，解除隔离/从备份恢复/修复旧改动前先用 dry-run 预览影响再确认；运行低 Token 降智检测（明确提示会消耗少量额度并要求确认），查看掩码后的报告与原始 JSON 详情。
-- **Gemini（Agy）页面** —— 当前 token/账户/server 状态，托管、发现与冲突账号；把已有 token 文件或当前活跃登录导入为托管账号；切换、重命名或删除托管账号。Windows 原生环境下切换会同步 Windows Credential Manager 与磁盘 token 镜像，使桌面和 SSH 会话看到同一活跃登录；非活跃托管账号也可通过隔离 profile home 独立查询配额。
+- **Gemini（Agy）页面** —— 当前 token/账户/server 状态，托管、发现与冲突账号；在隔离目录中运行官方 `agy login` 登录（实时输出，并在 CLI 要求授权码时提供输入框，不改变当前活跃登录）、把已有 token 文件或当前活跃登录导入为托管账号，以及切换、重命名或删除托管账号。Windows 原生环境下切换会同步 Windows Credential Manager 与磁盘 token 镜像，使桌面和 SSH 会话看到同一活跃登录；非活跃托管账号也可通过隔离 profile home 独立查询配额。
 - **设置** —— 语言；软件更新检查与安装（校验 SHA-256；会替换二进制并需要重启，绝不自动重启）；`tu` 命令别名安装/卸载，带确认与 rc 文件备份（Windows 不支持）；生成 bash/zsh/fish/powershell 补全脚本（在可复制的面板中显示）；账号 JSON 导出（仅元数据，不含密钥）、用量 JSON 导出（与 `--json` 同结构）与导入（文件可能包含 API Key，界面会警告并确认，结果绝不回显密钥）；`doctor` 检查；环境与配置路径；主密码解锁；退出服务。
 - **保留同样的安全约束** —— 删除与高风险操作在界面中确认，接口要求显式 `confirm`：删除账户/服务商、修改别名、安装更新、`codex eval` 探测与会话写入（会话写入先用 dry-run 预览再确认）。只读页面与 GET 接口不会创建配置或会话文件，也不会修改凭据（配额、更新检查与 doctor GET 会执行正常的联网检查/缓存）。写操作保留 CLI 的跨进程锁、原子写入、回滚以及进程/daemon 检查。
 - **新手流程** —— 运行 `tu gui` 并打开打印的 URL；先看**概览**，用**导入**拉取检测到的本地登录，或在**账户**添加 Key/CLI 登录；在 **Codex** 与 **Gemini** 页面管理对应账号与会话；在**设置**里处理更新、语言、别名/补全、备份导入与诊断。
@@ -421,9 +421,12 @@ token-usage codex sessions repair --yes
 ### agy（Gemini / Antigravity）多账号
 
 裸 `token-usage agy` 等同于 `token-usage antigravity` 配额过滤；带子命令时管理
-Antigravity CLI（`agy`）的 token 快照（GUI 的 **Gemini** 页面覆盖列表/状态、导入为托管、切换、重命名与删除）：
+Antigravity CLI（`agy`）的 token 快照（GUI 的 **Gemini** 页面覆盖登录、列表/状态、导入为托管、切换、重命名与删除）：
 
 ```bash
+# 在隔离临时 HOME 中运行官方 agy login（不改当前活跃 token 文件/凭据管理器；名称可选）
+token-usage agy login --name work
+
 # 只读查看：当前活跃 token、TU 托管快照、agy accounts 目录中的备份
 token-usage agy list
 
@@ -437,6 +440,7 @@ token-usage agy status
 token-usage agy remove work          # 省略名称进入选择器；删除前确认，脚本加 --yes
 ```
 
+- `agy login` 在隔离临时 HOME 中运行未修改的官方 `agy login`，把生成的 token 文件保存为托管快照，不修改当前活跃 agy 登录（磁盘文件、共享 server 与 Windows Credential Manager 都不会动）；之后用 `agy switch` 切换。命令会实时输出官方 CLI 的内容以便打开登录链接；当官方 CLI 要求输入授权码时（SSH 或无图形浏览器环境会自动回退到授权码方式），在终端粘贴授权码或完整回调 URL（或在 GUI 输入框中提交）。省略 `--name` 时默认用邮箱 `@` 前部分命名。
 - WSL/Linux 上活跃文件优先读取 `antigravity-oauth-token-unified`，兼容旧
   `antigravity-oauth-token`；切换会同时更新 unified、旧镜像和
   `antigravity-oauth-token-unified-session` 标记。Windows 原生环境下

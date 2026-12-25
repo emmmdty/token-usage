@@ -164,6 +164,7 @@
     completion: makeCompletionState(),
     backup: makeBackupState(),
     codexLoginForm: { name: '', device: false },
+    agyLoginForm: { name: '' },
     codexEvalForm: { model: '', deep: false },
     evalConfirmChecked: false,
     jobTimer: null,
@@ -572,6 +573,7 @@
     state.completion = makeCompletionState();
     state.backup = makeBackupState();
     state.codexLoginForm = { name: '', device: false };
+    state.agyLoginForm = { name: '' };
     state.codexEvalForm = { model: '', deep: false };
     state.evalConfirmChecked = false;
     state.search = '';
@@ -2215,7 +2217,8 @@
     if (!main) return;
     var g = state.agy;
     var data = g.data;
-    var actions = refreshPageButtonHtml('refresh-gemini', g.inFlight, 'gui.ui.common.refresh');
+    var loginAction = '<button type="button" class="btn btn-primary" data-action="open-agy-login"' + (data && data.cli_available === false ? ' disabled' : '') + '>' + icon('terminal', 18) + '<span>' + esc(t('gui.ui.agy.login')) + '</span></button>';
+    var actions = loginAction + refreshPageButtonHtml('refresh-gemini', g.inFlight, 'gui.ui.common.refresh');
     var body = '';
     if (g.loading && !data) {
       body = codexSkeletonHtml();
@@ -2223,6 +2226,9 @@
       body = errorStateHtml(t('gui.ui.gemini.error_title'), g.error, 'refresh-gemini');
     } else if (data) {
       if (g.error) body += inlineErrorHtml(t('gui.ui.gemini.error_title'), g.error, 'refresh-gemini', t('gui.ui.error.retry'));
+      if (data.cli_available === false) {
+        body += noticeBoxHtml('warn', t('gui.ui.agy.missing_cli_body'));
+      }
       body += geminiStatusCardHtml(data);
       body += tokenAccountsSectionHtml({
         providerId: 'antigravity',
@@ -2233,7 +2239,7 @@
         emptyIcon: icon('sparkle', 26),
         emptyTitle: t('gui.ui.gemini.accounts_empty'),
         emptyBody: t('gui.ui.gemini.accounts_empty_hint'),
-        emptyActionsHtml: ''
+        emptyActionsHtml: loginAction
       });
       body = '<div class="token-stack">' + body + '</div>';
     }
@@ -2910,6 +2916,19 @@
     return sheetFrameHtml({ title: t('gui.ui.adopt.title'), form: 'adopt', body: body, footer: footer });
   }
 
+  function agyLoginSheetHtml() {
+    var f = state.agyLoginForm || { name: '' };
+    var body = '<p class="sheet-desc">' + esc(t('gui.ui.agy.login_body')) + '</p>' +
+      noticeBoxHtml('info', t('gui.ui.agy.login_note')) +
+      '<div class="field">' +
+      '<label class="field-label" for="agy-login-name">' + esc(t('gui.ui.agy.login_name_label')) + '</label>' +
+      '<input id="agy-login-name" class="input" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" data-agy-field="name" data-autofocus value="' + esc(f.name || '') + '" placeholder="' + esc(t('gui.ui.agy.login_name_placeholder')) + '">' +
+      '</div>';
+    var footer = '<button type="button" class="btn btn-secondary" data-action="sheet-close">' + esc(t('gui.ui.action.cancel')) + '</button>' +
+      '<button type="submit" class="btn btn-primary" data-submit>' + icon('terminal', 16) + '<span>' + esc(t('gui.ui.agy.login_submit')) + '</span></button>';
+    return sheetFrameHtml({ title: t('gui.ui.agy.login_title'), form: 'agy-login', body: body, footer: footer });
+  }
+
   function codexLoginSheetHtml() {
     var f = state.codexLoginForm || { name: '', device: false };
     var body = '<p class="sheet-desc">' + esc(t('gui.ui.codex.login_body')) + '</p>' +
@@ -3085,17 +3104,23 @@
     return html;
   }
 
+  function jobSheetTitleKey(kind) {
+    if (kind === 'codex_eval') return 'gui.ui.job.title_eval';
+    if (kind === 'agy_login') return 'gui.ui.agy.login_title';
+    return 'gui.ui.job.title_login';
+  }
+
   function jobSheetBodyHtml() {
     var s = state.sheet || {};
     var job = s.job;
-    var kindTitle = t(s.kind === 'codex_eval' ? 'gui.ui.job.title_eval' : 'gui.ui.job.title_login');
+    var kindTitle = t(jobSheetTitleKey(s.kind));
     if (!job) {
       return '<div class="job-head"><div class="job-title">' + esc(kindTitle) + '</div>' + jobStateBadgeHtml('running') + '</div>' +
         '<div class="sheet-loading"><span class="spinner" aria-hidden="true"></span><span>' + esc(t('gui.ui.job.starting')) + '</span></div>';
     }
     var st = String(job.state || 'running').toLowerCase();
     var html = '<div class="job-head"><div class="job-title">' + esc(kindTitle) + '</div>' + jobStateBadgeHtml(st) + '</div>';
-    if (s.kind === 'codex_login') html += '<p class="field-hint">' + esc(t('gui.ui.job.output_hint')) + '</p>';
+    if (s.kind === 'codex_login' || s.kind === 'agy_login') html += '<p class="field-hint">' + esc(t('gui.ui.job.output_hint')) + '</p>';
     if (s.error) html += noticeBoxHtml('danger', s.error);
     var output = Array.isArray(job.output) ? job.output.join('\n') : '';
     if (st === 'running' || st === 'failed' || st === 'canceled' || output) {
@@ -3106,10 +3131,20 @@
         '<pre class="job-output" data-job-output>' + esc(output || (st === 'running' ? t('gui.ui.job.output_empty') : '')) + '</pre>' +
         '</div>';
     }
+    if (s.kind === 'agy_login' && st === 'running') {
+      html += '<div class="field">' +
+        '<label class="field-label" for="job-input">' + esc(t('gui.ui.agy.login_code_label')) + '</label>' +
+        '<input id="job-input" class="input input-mono" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" data-job-input value="' + esc(s.input || '') + '" placeholder="' + esc(t('gui.ui.agy.login_code_placeholder')) + '"' + (s.inputBusy ? ' disabled' : '') + '>' +
+        '<p class="field-hint">' + esc(t('gui.ui.agy.login_code_hint')) + '</p>' +
+        '</div>' +
+        '<div class="inline-actions"><button type="button" class="btn btn-primary" data-action="job-send-input"' + (s.inputBusy ? ' disabled' : '') + '>' +
+        (s.inputBusy ? '<span class="spinner" aria-hidden="true"></span>' : icon('check', 16)) +
+        '<span>' + esc(t('gui.ui.agy.login_code_submit')) + '</span></button></div>';
+    }
     if (st === 'failed') html += noticeBoxHtml('danger', job.message || t('gui.ui.job.failed_title'));
     if (st === 'canceled') html += noticeBoxHtml('info', job.message || t('gui.ui.job.canceled_title'));
     if (st === 'succeeded') {
-      if (s.kind === 'codex_login') html += jobLoginResultHtml(job.result);
+      if (s.kind === 'codex_login' || s.kind === 'agy_login') html += jobLoginResultHtml(job.result);
       else html += codexEvalReportHtml(job.result || {});
       html += '<p class="field-hint">' + esc(t('gui.ui.job.finished_hint')) + '</p>';
     } else if (st === 'failed' || st === 'canceled') {
@@ -3134,7 +3169,7 @@
   function jobSheetHtml() {
     var s = state.sheet || {};
     return sheetFrameHtml({
-      title: t(s.kind === 'codex_eval' ? 'gui.ui.job.title_eval' : 'gui.ui.job.title_login'),
+      title: t(jobSheetTitleKey(s.kind)),
       wide: s.kind === 'codex_eval',
       body: '<div class="job-sheet-body" data-job-body>' + jobSheetBodyHtml() + '</div>',
       footer: '<div class="job-sheet-footer" data-job-footer>' + jobSheetFooterHtml() + '</div>'
@@ -3151,7 +3186,8 @@
       job && Array.isArray(job.output) ? job.output.join('\n') : '',
       job && job.result ? JSON.stringify(job.result) : '',
       s.error || '',
-      s.canceling ? '1' : '0'
+      s.canceling ? '1' : '0',
+      s.inputBusy ? '1' : '0'
     ].join('|');
     if (s.lastRenderSig === sig) return;
     var bodyEl = sheetEl.querySelector('[data-job-body]');
@@ -3159,11 +3195,24 @@
     if (!bodyEl || !footEl) return;
     var oldPre = sheetEl.querySelector('[data-job-output]');
     var keepBottom = oldPre ? (oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 24) : true;
+    var activeEl = document.activeElement;
+    var keepInputFocus = !!(activeEl && activeEl.id === 'job-input');
+    var selStart = keepInputFocus && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    var selEnd = keepInputFocus && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
     s.lastRenderSig = sig;
     bodyEl.innerHTML = jobSheetBodyHtml();
     footEl.innerHTML = jobSheetFooterHtml();
     var newPre = sheetEl.querySelector('[data-job-output]');
     if (newPre && keepBottom) newPre.scrollTop = newPre.scrollHeight;
+    if (keepInputFocus) {
+      var newInput = sheetEl.querySelector('#job-input');
+      if (newInput) {
+        try {
+          newInput.focus();
+          if (selStart !== null) newInput.setSelectionRange(selStart, selEnd);
+        } catch (e) {}
+      }
+    }
   }
 
   function handleJobTerminal(job) {
@@ -3174,6 +3223,9 @@
     if (st === 'succeeded') {
       if (s.kind === 'codex_login') {
         showToast(t('gui.ui.job.login_success'), 'success');
+        refreshAfterMutation();
+      } else if (s.kind === 'agy_login') {
+        showToast(t('gui.ui.agy.login_success'), 'success');
         refreshAfterMutation();
       } else {
         showToast(t('gui.ui.job.eval_success'), 'success');
@@ -3417,6 +3469,8 @@
       html = adoptSheetHtml();
     } else if (state.sheet.type === 'codex-login') {
       html = codexLoginSheetHtml();
+    } else if (state.sheet.type === 'agy-login') {
+      html = agyLoginSheetHtml();
     } else if (state.sheet.type === 'job') {
       html = jobSheetHtml();
     } else if (state.sheet.type === 'session-op') {
@@ -3591,6 +3645,11 @@
     setSheet({ type: 'codex-login' }, true);
   }
 
+  function openAgyLoginSheet() {
+    state.agyLoginForm = { name: '' };
+    setSheet({ type: 'agy-login' }, true);
+  }
+
   function openSessionOpSheet(op) {
     if (SESSION_OPS.indexOf(op) === -1) return;
     var latest = '';
@@ -3624,6 +3683,8 @@
       job: null,
       error: null,
       canceling: false,
+      input: '',
+      inputBusy: false,
       terminalHandled: false,
       lastRenderSig: ''
     }, false);
@@ -3959,6 +4020,53 @@
         if (!jobId) throw new ApiError(t('gui.ui.error.request_failed'), 500, 'missing_job');
         startJobSheet(jobId, 'codex_login');
       });
+    });
+  }
+
+  function handleAgyLoginSubmit(form) {
+    var s = state.sheet;
+    if (!s || s.type !== 'agy-login' || state.sheetBusy) return;
+    var nameEl = form.querySelector('#agy-login-name');
+    var name = nameEl ? nameEl.value.trim() : '';
+    state.agyLoginForm = { name: name };
+    var submitBtn = form.querySelector('button[type="submit"]');
+    withSheetAction(submitBtn, t('gui.ui.agy.login_working'), function (sheetRef) {
+      return api('/actions/agy/login', { method: 'POST', body: { name: name } }).then(function (data) {
+        if (state.sheet !== sheetRef) return;
+        var jobId = data && (data.job_id || (data.job && data.job.id));
+        if (!jobId) throw new ApiError(t('gui.ui.error.request_failed'), 500, 'missing_job');
+        startJobSheet(jobId, 'agy_login');
+      });
+    });
+  }
+
+  function handleJobSendInput(btn) {
+    var s = state.sheet;
+    if (!s || s.type !== 'job' || s.kind !== 'agy_login' || !s.jobId || s.inputBusy) return;
+    var el = sheetEl ? sheetEl.querySelector('[data-job-input]') : null;
+    var value = String((el ? el.value : (s.input || '')) || '').trim();
+    if (!value) {
+      s.error = t('gui.ui.agy.login_code_required');
+      updateJobSheetDom();
+      return;
+    }
+    s.input = value;
+    s.inputBusy = true;
+    s.error = null;
+    updateJobSheetDom();
+    api('/jobs/' + encodeURIComponent(s.jobId) + '/input', { method: 'POST', body: { input: value } }).then(function () {
+      if (state.sheet !== s) return;
+      s.inputBusy = false;
+      s.input = '';
+      var inputEl = sheetEl ? sheetEl.querySelector('[data-job-input]') : null;
+      if (inputEl) inputEl.value = '';
+      showToast(t('gui.ui.agy.login_code_sent'), 'success');
+      updateJobSheetDom();
+    }).catch(function (e) {
+      if (state.sheet !== s) return;
+      s.inputBusy = false;
+      if (!isAuthError(e)) s.error = errMessage(e);
+      updateJobSheetDom();
     });
   }
 
@@ -4433,6 +4541,8 @@
       refreshGeminiPage();
     } else if (action === 'open-codex-login') {
       openCodexLoginSheet();
+    } else if (action === 'open-agy-login') {
+      openAgyLoginSheet();
     } else if (action === 'open-adopt') {
       openAdoptSheet(target.getAttribute('data-provider'), target.getAttribute('data-path'), target.getAttribute('data-provider-display'));
     } else if (action === 'open-session-op') {
@@ -4458,6 +4568,8 @@
       handleEvalStart(target);
     } else if (action === 'job-cancel') {
       handleJobCancel(target);
+    } else if (action === 'job-send-input') {
+      handleJobSendInput(target);
     } else if (action === 'job-copy') {
       handleJobCopy();
     } else if (action === 'update-check') {
@@ -4665,6 +4777,15 @@
       state.codexLoginForm.name = target.value;
       return;
     }
+    if (target.getAttribute && target.getAttribute('data-agy-field') === 'name') {
+      if (!state.agyLoginForm) state.agyLoginForm = { name: '' };
+      state.agyLoginForm.name = target.value;
+      return;
+    }
+    if (target.hasAttribute && target.hasAttribute('data-job-input')) {
+      if (state.sheet && state.sheet.type === 'job') state.sheet.input = target.value;
+      return;
+    }
     if (target.id === 'eval-model') {
       if (!state.codexEvalForm) state.codexEvalForm = { model: '', deep: false };
       state.codexEvalForm.model = target.value;
@@ -4698,6 +4819,8 @@
       handleAdoptSubmit(form);
     } else if (name === 'codex-login') {
       handleCodexLoginSubmit(form);
+    } else if (name === 'agy-login') {
+      handleAgyLoginSubmit(form);
     }
   });
 

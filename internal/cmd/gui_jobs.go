@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emmmdty/token-usage/internal/config"
@@ -21,7 +23,7 @@ const (
 	guiJobOutputMaxByte = 32 << 10
 )
 
-// guiJob is one in-memory asynchronous operation (Codex login/eval).
+// guiJob is one in-memory asynchronous operation (Codex/agy login/eval).
 type guiJob struct {
 	id         string
 	kind       string
@@ -33,6 +35,8 @@ type guiJob struct {
 	finishedAt time.Time
 	cancel     context.CancelFunc
 	done       chan struct{}
+	inputMu    sync.Mutex
+	input      *os.File
 }
 
 type guiJobView struct {
@@ -65,11 +69,12 @@ func (j *guiJob) view() guiJobView {
 // guiJobOutput is a thread-safe, bounded line buffer used to capture
 // subprocess output. Lines are sanitized when read.
 type guiJobOutput struct {
-	mu       sync.Mutex
-	lines    []string
-	partial  string
-	retained int
-	maxBytes int
+	mu         sync.Mutex
+	lines      []string
+	partial    string
+	retained   int
+	maxBytes   int
+	maskEmails bool
 }
 
 func newGUIJobOutput() *guiJobOutput {
@@ -142,6 +147,9 @@ func (o *guiJobOutput) Lines() []string {
 	// Keep the newest lines within the retained output budget.
 	for i := len(raw) - 1; i >= 0; i-- {
 		clean := display.SanitizeControl(raw[i])
+		if o.maskEmails {
+			clean = guiMaskEmailAddresses(clean)
+		}
 		if clean == "" {
 			continue
 		}
@@ -237,12 +245,38 @@ func (b *guiBackend) shutdown() {
 // from the server lifecycle context, never the HTTP request context) and
 // returns the initial job view.
 func (b *guiBackend) startJob(kind string, timeout time.Duration, fn func(context.Context, *guiJobOutput) (any, error)) guiJobView {
+	view, _ := b.startJobInternal(kind, timeout, false, func(ctx context.Context, out *guiJobOutput, _ *os.File) (any, error) {
+		return fn(ctx, out)
+	})
+	return view
+}
+
+func (b *guiBackend) startJobWithInput(kind string, timeout time.Duration, fn func(context.Context, *guiJobOutput, *os.File) (any, error)) (guiJobView, error) {
+	return b.startJobInternal(kind, timeout, true, fn)
+}
+
+func (b *guiBackend) startJobInternal(kind string, timeout time.Duration, withInput bool, fn func(context.Context, *guiJobOutput, *os.File) (any, error)) (guiJobView, error) {
 	parent := b.baseCtx
 	if parent == nil {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
+	var (
+		inputReader *os.File
+		inputWriter *os.File
+		err         error
+	)
+	if withInput {
+		inputReader, inputWriter, err = os.Pipe()
+		if err != nil {
+			cancel()
+			return guiJobView{}, err
+		}
+	}
 	out := newGUIJobOutput()
+	if kind == "agy_login" {
+		out.maskEmails = true
+	}
 	now := time.Now().UTC()
 
 	b.jobsMu.Lock()
@@ -257,6 +291,7 @@ func (b *guiBackend) startJob(kind string, timeout time.Duration, fn func(contex
 		createdAt: now,
 		cancel:    cancel,
 		done:      make(chan struct{}),
+		input:     inputWriter,
 	}
 	b.jobs[id] = job
 	view := job.view()
@@ -265,6 +300,12 @@ func (b *guiBackend) startJob(kind string, timeout time.Duration, fn func(contex
 	go func() {
 		defer close(job.done)
 		defer cancel()
+		defer func() {
+			if inputReader != nil {
+				_ = inputReader.Close()
+			}
+			job.closeInput()
+		}()
 		defer func() {
 			if r := recover(); r != nil {
 				b.jobsMu.Lock()
@@ -277,7 +318,7 @@ func (b *guiBackend) startJob(kind string, timeout time.Duration, fn func(contex
 			}
 		}()
 
-		result, err := fn(ctx, out)
+		result, err := fn(ctx, out, inputReader)
 		finish := time.Now().UTC()
 		b.jobsMu.Lock()
 		switch {
@@ -294,7 +335,30 @@ func (b *guiBackend) startJob(kind string, timeout time.Duration, fn func(contex
 		b.jobsMu.Unlock()
 	}()
 
-	return view
+	return view, nil
+}
+
+var errGUIJobInputUnavailable = errors.New("job input unavailable")
+
+func (j *guiJob) closeInput() {
+	j.inputMu.Lock()
+	if j.input != nil {
+		_ = j.input.Close()
+		j.input = nil
+	}
+	j.inputMu.Unlock()
+}
+
+func (j *guiJob) writeInput(line string) error {
+	j.inputMu.Lock()
+	defer j.inputMu.Unlock()
+	if j.input == nil {
+		return errGUIJobInputUnavailable
+	}
+	if _, err := j.input.Write([]byte(line + "\n")); err != nil {
+		return errGUIJobInputUnavailable
+	}
+	return nil
 }
 
 func (b *guiBackend) jobView(id string) (guiJobView, bool) {
@@ -385,4 +449,69 @@ func (b *guiBackend) handleJobCancel(w http.ResponseWriter, r *http.Request, cfg
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+type guiJobInputRequest struct {
+	Input string `json:"input"`
+}
+
+func normalizeGUIJobInput(raw string) (string, bool) {
+	raw = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, raw)
+	line := strings.TrimSpace(raw)
+	if line == "" || len(line) > 4096 {
+		return "", false
+	}
+	for _, r := range line {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return line, true
+}
+
+func (b *guiBackend) writeJobInput(id, line string) (found, sent bool) {
+	b.jobsMu.Lock()
+	job := b.jobs[id]
+	if job == nil {
+		b.jobsMu.Unlock()
+		return false, false
+	}
+	running := job.finishedAt.IsZero()
+	b.jobsMu.Unlock()
+	if !running {
+		return true, false
+	}
+	return true, job.writeInput(line) == nil
+}
+
+func (b *guiBackend) handleJobInput(w http.ResponseWriter, r *http.Request, cfg *config.Config, cfgPath string) {
+	id := guiJobIDFromPath(r.URL.Path, "/input")
+	if id == "" {
+		writeGUIJobNotFound(w)
+		return
+	}
+	var req guiJobInputRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	line, ok := normalizeGUIJobInput(req.Input)
+	if !ok {
+		writeGUIError(w, newGUIError(http.StatusBadRequest, i18n.T("gui.api.job_input_invalid"), "job_input_invalid"))
+		return
+	}
+	found, sent := b.writeJobInput(id, line)
+	if !found {
+		writeGUIJobNotFound(w)
+		return
+	}
+	if !sent {
+		writeGUIError(w, newGUIError(http.StatusBadRequest, i18n.T("gui.api.job_input_unavailable"), "job_input_unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

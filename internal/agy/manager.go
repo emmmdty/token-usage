@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,11 +77,16 @@ type Manager struct {
 	// Injectable hooks for tests.
 	ActiveCreds  CredentialStore
 	MirrorCreds  CredentialStore
+	LoginRunner  func(context.Context, string) error
 	ServerStatus func(context.Context) (ServerState, int, error)
 	ServerStop   func(context.Context) error
 	ServerStart  func(context.Context) error
 	Processes    func() ([]RunningProcess, error)
 	Now          func() time.Time
+
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 // RunningProcess describes one running agy process found during a switch

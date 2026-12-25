@@ -4,8 +4,8 @@
 from the same Go binary. It uses an iOS/iPadOS-inspired responsive interface
 while keeping the CLI's safety rules, and it covers every CLI capability:
 quota, accounts/providers, local import, JSON export/import, Codex
-login/adopt/switch/sessions/eval, Gemini (agy) management, update, alias, shell
-completion, language, and diagnostics. There is no Node build step and no new
+login/adopt/switch/sessions/eval, Gemini (agy) login/adopt/switch, update,
+alias, shell completion, language, and diagnostics. There is no Node build step and no new
 Go/JavaScript dependency: the frontend is plain HTML/CSS/JS embedded with
 `go:embed`.
 
@@ -32,8 +32,8 @@ live in [`architecture.md`](architecture.md).
      manually.
   5. It serves until Ctrl+C/interrupt or an authorized
      `POST /api/v1/actions/quit`; cancellation triggers graceful shutdown.
-     In-memory async jobs (Codex login/eval) are abandoned when the server
-     stops.
+     In-memory async jobs (Codex/Gemini login/eval) are abandoned when the
+     server stops.
 - Browser launcher: Linux uses `xdg-open`; macOS uses `open`; Windows uses
   `rundll32 url.dll,FileProtocolHandler <url>`; WSL (detected from
   `WSL_DISTRO_NAME`/`WSL_INTEROP`) tries `wslview`, then
@@ -47,7 +47,7 @@ live in [`architecture.md`](architecture.md).
 token-usage gui (internal/cmd/gui*.go)
   ├─ HTTP API adapter (/api/v1/*)
   │    ├─ config / provider / localtools / codex / agy / auth
-  │    ├─ async job registry (Codex login/eval; in-memory, cancelable)
+  │    ├─ async job registry (Codex/Gemini login/eval; in-memory, cancelable)
   │    ├─ display (masking, sanitization, percent formatting)
   │    └─ i18n (messages subset)
   └─ internal/webui.Server
@@ -60,7 +60,7 @@ token-usage gui (internal/cmd/gui*.go)
 
 | Path | Responsibility |
 | --- | --- |
-| `internal/cmd/gui*.go` | CLI wiring (`gui`/`web`, flags, signal context, browser open), HTTP handlers/business adapter reusing existing core helpers, shared doctor check collector, language persistence, in-memory async job registry for Codex login/eval, Codex/agy management endpoints, session maintenance, update/alias/completion/export/import adapters. |
+| `internal/cmd/gui*.go` | CLI wiring (`gui`/`web`, flags, signal context, browser open), HTTP handlers/business adapter reusing existing core helpers, shared doctor check collector, language persistence, in-memory async job registry for Codex/Gemini login/eval (including job stdin input), Codex/agy management endpoints, session maintenance, update/alias/completion/export/import adapters. |
 | `internal/webui/` | `Server` lifecycle (`New`, `URL`, `Token`, `Port`, `Handler`, `Serve`, `Shutdown`), loopback binding, per-process token auth, Host/Origin checks, security headers, routing (`/api/*`, `/`, `/assets/*`), authorized quit handling, `OpenBrowser`. |
 | `internal/webui/assets/` | Plain `index.html`, `app.css`, `app.js`, and `icon.svg` embedded into the binary; no Node build, no external fonts/CDNs/assets. |
 | `internal/auth/` | Additive master-password seam: `ErrMasterPasswordLocked`, `SetMasterPasswordPrompt`, `IsMasterPasswordLocked`, `SubmitMasterPassword`; existing env/cached-password precedence stays intact. |
@@ -136,8 +136,11 @@ external fonts, styles, scripts, or images.
 - Async job output is captured from the child process line by line, sanitized
   on read, and capped (about 32 KiB of retained output). Job messages and
   results are sanitized. Codex login output intentionally shows the official
-  CLI's browser URL/device code so the user can finish sign-in; nothing is
-  persisted by the GUI beyond the normal managed snapshot.
+  CLI's browser URL/device code so the user can finish sign-in; agy login
+  output masks email addresses and, when the official CLI requests an
+  authorization code, accepts it through `POST /jobs/{id}/input` without
+  echoing it in responses, output, or errors. Nothing is persisted by the GUI
+  beyond the normal managed snapshot.
 - The shell completion script is trusted output generated from the CLI's own
   Cobra command tree (JSON-encoded, not treated as untrusted text).
 - Request bodies are capped (for example 64 KiB); malformed JSON returns
@@ -193,6 +196,13 @@ external fonts, styles, scripts, or images.
   prompts or fallback; device auth is an explicit option). The active
   auth file is not changed. The job's captured output is shown live and can
   be canceled; success saves a managed snapshot like the CLI.
+- **agy login**: `POST /actions/agy/login` runs the official `agy login` in an
+  isolated temporary HOME with file-backed token mode on Windows, so the
+  active login files, shared server, and Credential Manager are untouched.
+  Captured output is live and cancelable; `POST /jobs/{id}/input` forwards a
+  bounded authorization code/URL line to the job's stdin without logging or
+  echoing it (the official CLI falls back to this in SSH or headless
+  sessions). Success saves the resulting token file as a managed snapshot.
 - **Codex eval**: `POST /actions/codex/eval` requires `confirm: true` (no
   probes are sent without it), validates the active login exactly like
   `codex eval` (access and refresh tokens, ChatGPT auth mode or empty, not
@@ -280,6 +290,7 @@ files (see network exceptions above).
 | `GET /doctor` | Diagnostics | No lock; runs the shared read-only checks (including network reachability). Returns `ok`, failed count, and checks; HTTP 200 even with failed checks. |
 | `GET /jobs/{id}` | Poll async job | Returns the current job JSON. Unknown ID -> `404` `{"error":"...","code":"job_not_found"}`. |
 | `POST /jobs/{id}/cancel` | Cancel async job | Cancels the job context and returns the current job JSON. |
+| `POST /jobs/{id}/input` | Send stdin line to interactive job | Body `{"input":"..."}` (one non-empty line, max 4096 bytes, no control characters). Forwarded to the job's child stdin without echoing/logging; finished/non-input jobs return `400` `job_input_unavailable`. |
 | `POST /actions/codex/adopt` | Adopt auth file as managed | Body `{"path":"...","name":"..."}`. Copies into TU-managed storage; source file is never modified; returns masked account. |
 | `POST /actions/codex/login` | Start official Codex login | Body `{"name":"","device_auth":false}`. Starts async job `codex_login`; returns `{"job_id":"..."}`. Missing CLI -> `400` `gui.api.cli_unavailable` (`codex`). |
 | `POST /actions/codex/eval` | Start low-token eval | Body `{"model":"","deep":false,"confirm":true}`. Requires `confirm: true` (else `400` `confirm_required`, no probes). Validates active auth like `codex eval`, starts async job `codex_eval`; returns `{"job_id":"..."}`. |
@@ -289,7 +300,8 @@ files (see network exceptions above).
 | `POST /actions/codex/sessions/repair` | Preview/apply legacy repair | Same body/confirmation rules; repairs legacy-modified rollout files with the manager safety checks. |
 | `POST /actions/codex/sessions/restore` | Preview/apply restore | Same body/confirmation rules; optional `backup_id` targets one backup; empty `backup_id` with empty `all`/`sessions` restores all like CLI. |
 | `POST /actions/agy/adopt` | Adopt token file as managed | Body `{"path":"...","name":"..."}`. Copies into TU-managed storage; source file is never modified; returns masked account. |
-| `GET /agy` | Gemini (agy) status/accounts | Read-only. Combines manager `List` + `Status`: active token/status, server state, counts, warnings/notes, accounts. |
+| `POST /actions/agy/login` | Start official agy login in isolated home | Body `{"name":""}`. Starts async job `agy_login` (interactive stdin via `/jobs/{id}/input`); missing CLI -> `400` `cli_unavailable` (`agy`). |
+| `GET /agy` | Gemini (agy) status/accounts | Read-only. Combines manager `List` + `Status`: `cli_available`, active token/status, server state, counts, warnings/notes, accounts. |
 | `GET /update/check` | Check for updates | Network read-only; contacts GitHub Releases. Returns current/latest, `update_available`, `up_to_date`, `skipped_newer`, release tag. Network/auth errors -> `502` (`update_check_failed`). |
 | `POST /actions/update/install` | Install update | Body `{"confirm":true}` required. Re-checks, downloads, verifies SHA-256, replaces binary; returns `updated`/`restart_required`; never restarts/quits. |
 | `GET /alias` | Alias status | Read-only. Returns platform support, detected shell, rc file, installed/foreign flags; Windows returns 200 with `supported:false` and localized `platform_error`. |
@@ -300,7 +312,7 @@ files (see network exceptions above).
 | `POST /actions/accounts/import-json` | Import accounts JSON | Body `{"data":"<raw JSON file text>"}`. Parses `accounts` entries (`provider,name,api_key`; empty/legacy provider -> `opencode`); validates/stores each with rollback; returns counts/results without echoing keys. |
 | `POST /actions/quit` | Stop server | Authenticated as all API calls; handled by `internal/webui`, replies `{"ok":true}` then calls `OnQuit` asynchronously. |
 
-Tracked async job kinds are `codex_login` and `codex_eval`.
+Tracked async job kinds are `codex_login`, `codex_eval`, and `agy_login`.
 
 ### Base shapes and field notes
 
@@ -490,16 +502,20 @@ with `ok:false` and `failed` count.
 
 ### Async jobs
 
-Long-running operations (`codex login`, `codex eval`) run as in-memory jobs so
-the browser can poll progress and cancel. Jobs are bounded (completed jobs are
-pruned after about an hour or capped at 30 entries), have a cancelable context,
-and are not tied to the HTTP request's context. Login and eval timeouts are
-roughly 11 and 10 minutes. Job state is lost if the GUI server process stops.
+Long-running operations (`codex login`, `codex eval`, `agy login`) run as
+in-memory jobs so the browser can poll progress and cancel. Jobs are bounded
+(completed jobs are pruned after about an hour or capped at 30 entries), have
+a cancelable context, and are not tied to the HTTP request's context. Login
+and eval timeouts are roughly 11 and 10 minutes. `agy_login` jobs expose a
+stdin pipe via `POST /jobs/{id}/input` for the official CLI's automatic
+authorization-code prompt; input is validated, bounded, never stored in job
+state/output, and never echoed in responses or errors. Job state is lost if
+the GUI server process stops.
 
 ```json
 {
   "id": "j1",
-  "kind": "codex_login|codex_eval",
+  "kind": "codex_login|codex_eval|agy_login",
   "state": "running|succeeded|failed|canceled",
   "message": "",
   "output": ["line"],
@@ -620,6 +636,7 @@ synchronous; errors are `400` with sanitized messages.
 
 ```json
 {
+  "cli_available": true,
   "active_path": "...",
   "store_root": "...",
   "active_exists": true,
@@ -656,6 +673,14 @@ Codex-only resume/conflict fields.
 the agy manager's `Adopt`; response
 `{"ok":true,"account":{"name":"...","identity":"masked"}}`. Errors are `400`
 sanitized.
+
+`POST /api/v1/actions/agy/login`: body `{"name":"..."}` (name optional) starts
+an async `agy_login` job in an isolated temporary HOME/file-backed mode; the
+active login and Credential Manager are untouched. Response matches the codex
+login job start (`{"job_id":"...","job":{...}}`). Missing CLI returns `400`
+`gui.api.cli_unavailable` (`agy`). While running, the UI can submit the
+authorization code/callback URL to `POST /api/v1/jobs/{id}/input`; success
+returns an `account` summary with masked identity.
 
 ### Maintenance, backup, and import endpoints
 
@@ -805,7 +830,13 @@ instead of overflowing).
     (name/outcome/model/http/status/duration/error), and collapsible raw JSON
     in `<details>`; errors are shown clearly.
 - **Gemini (Agy)**:
-  - Header "Gemini (Antigravity)" and refresh.
+  - Header "Gemini (Antigravity)", **Sign in to Gemini** button (disabled when
+    `cli_available` is false, with a missing-CLI notice), and refresh.
+  - Sign-in sheet: optional account name and isolated-login explanation; starts
+    `POST /actions/agy/login` and opens the async job sheet with live output.
+    When the official CLI asks for an authorization code (SSH/headless), an
+    input field sends the code or callback URL via `/jobs/{id}/input`; input is
+    never echoed. Success shows a toast and refreshes Gemini/accounts/quota.
   - Status card: active token/account/status, server state
     (running/stopped/unsupported/unknown), managed/discovered/conflict counts,
     paths, warnings/notes.
@@ -901,6 +932,7 @@ operations. `help` is documentation, and `gui`/`web` starts this UI.
 | Codex restore sessions | `codex restore [--dry-run] [--all] [--backup ID] [--yes]` | Codex -> Sessions -> Restore | All/session IDs + optional backup ID; preview -> confirm; integrity-checked backups. |
 | Codex session repair | `codex sessions repair [--dry-run] [--yes]` | Codex -> Sessions -> Repair | Preview -> confirm; legacy-modified rollouts repaired with byte-length preservation. |
 | agy quota | bare `agy` / `antigravity` filter | Overview (Antigravity cards) / Gemini page status | Same isolated-home queries and caches. |
+| agy login | `agy login [--name]` | Gemini -> Sign in (async job) | Official CLI in isolated temporary HOME/file-backed mode; live output + authorization-code input; active login/Credential Manager untouched. |
 | agy list / status | `agy list` (`ls`), `agy status` | Gemini page | Active token, managed/discovered/conflict accounts, server state, warnings; read-only. |
 | agy adopt | `agy adopt [path] [--name]` | Gemini -> Adopt | Path/name sheet; source file untouched. |
 | agy remove | `agy remove` (`rm`) | Gemini page / Accounts remove | Confirmation; managed snapshot removal. |
@@ -946,8 +978,8 @@ operations. `help` is documentation, and `gui`/`web` starts this UI.
   single-use) and rotates when the process restarts; the default ephemeral
   port may also change. Sharing the printed URL grants access while the
   server runs.
-- Async Codex login/eval jobs live in memory only, are bounded, and disappear
-  if the GUI server restarts; long output is capped and sanitized.
+- Async Codex/Gemini login and eval jobs live in memory only, are bounded, and
+  disappear if the GUI server restarts; long output is capped and sanitized.
 - Native Windows `agy` uses Credential Manager in desktop sessions and
   file-backed tokens over SSH; `tu` keeps both stores in sync on switches, and
   non-active managed accounts are queried in isolated file-backed profile

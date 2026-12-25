@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	agyLoginName string
 	agyAdoptName string
 	agyRemoveYes bool
 )
@@ -56,6 +57,45 @@ var agyCmd = &cobra.Command{
 			filter = "antigravity/" + account
 		}
 		return runQuotaOverview(filter, jsonOutput, outputFile)
+	},
+}
+
+var agyLoginCmd = &cobra.Command{
+	Use:   "login",
+	Short: i18n.T("cmd.agy.login.short"),
+	Long:  i18n.T("cmd.agy.login.long"),
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if agyLoginName != "" && !validAccountName(agyLoginName) {
+			return fmt.Errorf("%s", i18n.T("error.account.name_invalid"))
+		}
+		mgr, err := loadAgyManager()
+		if err != nil {
+			return err
+		}
+		mgr.Stdin = cmd.InOrStdin()
+		if jsonOutput {
+			mgr.Stdout = cmd.ErrOrStderr()
+			mgr.Stderr = cmd.ErrOrStderr()
+		} else {
+			mgr.Stdout = cmd.OutOrStdout()
+			mgr.Stderr = cmd.ErrOrStderr()
+		}
+		acct, err := mgr.Login(commandContext(cmd), agyLoginName)
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printJSON(map[string]interface{}{
+				"name":    acct.Name,
+				"account": display.MaskAccount(acct.Doc.DisplayIdentity()),
+				"status":  "saved",
+			})
+		}
+		var out strings.Builder
+		fmt.Fprintf(&out, "%s\n", i18n.T("output.agy.login.success", acct.Name, display.MaskAccount(acct.Doc.DisplayIdentity())))
+		fmt.Fprintf(&out, "%s\n", i18n.T("output.agy.login.hint_switch", acct.Name))
+		return writeOutput(out.String())
 	},
 }
 
@@ -474,10 +514,12 @@ func pickAgyAdoptPath(mgr *agy.Manager) (string, error) {
 }
 
 func init() {
+	agyLoginCmd.Flags().StringVar(&agyLoginName, "name", "", i18n.T("flag.name"))
 	agyAdoptCmd.Flags().StringVar(&agyAdoptName, "name", "", i18n.T("flag.name"))
 	agyRemoveCmd.Flags().BoolVar(&agyRemoveYes, "yes", false, i18n.T("flag.yes"))
 	agySwitchCmd.ValidArgsFunction = completeManagedAccountNames("antigravity")
 	agyRemoveCmd.ValidArgsFunction = completeManagedAccountNames("antigravity")
+	agyCmd.AddCommand(agyLoginCmd)
 	agyCmd.AddCommand(agyListCmd)
 	agyCmd.AddCommand(agyStatusCmd)
 	agyCmd.AddCommand(agyAdoptCmd)

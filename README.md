@@ -26,7 +26,7 @@ Multi-provider AI coding tool usage monitor — query quota usage across OpenCod
 - **Diagnostics** — `doctor` checks config, keyring, arkcli/agy, network, and connectivity
 - **Shell aliases** — install/uninstall the `tu` shortcut
 - **JSON output** — machine-readable output with `--json`
-- **Graphical local web UI** — `token-usage gui` (alias `web`) opens an iOS-inspired modern interface in your browser covering every CLI workflow (quota, accounts/providers, import/export, Codex login/adopt/sessions/eval, Gemini/agy, updates, alias/completion, diagnostics); loopback-only with a per-process token, never sends secrets to the browser, and works on Windows, Linux, and WSL
+- **Graphical local web UI** — `token-usage gui` (alias `web`) opens an iOS-inspired modern interface in your browser covering every CLI workflow (quota, accounts/providers, import/export, Codex login/adopt/sessions/eval, Gemini/agy login/adopt/switch, updates, alias/completion, diagnostics); loopback-only with a per-process token, never sends secrets to the browser, and works on Windows, Linux, and WSL
 - **Account masking** — names, phone numbers and emails keep their first and last characters; generic labels such as main/local stay intact
 - **Secure storage** — API keys stored in system keyring, with fallback to an encrypted secrets file
 - **Concurrent queries with short-lived caches** — parallel quota fetching; slow official CLIs (agy/arkcli/bl) are cached briefly for faster warm runs; `--refresh` bypasses them
@@ -230,11 +230,14 @@ token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
   the low-token degradation check with an explicit quota-consumption warning
   and confirmation, and read a masked report with raw JSON details.
 - **Gemini (Agy) page** — active token/account/server status, managed,
-  discovered, and conflicting accounts; adopt an existing token file or active
-  login; and switch, rename, or remove managed accounts. On native Windows,
-  switching syncs Windows Credential Manager and the file-backed token mirror
-  so desktop and SSH sessions stay aligned; isolated quota queries for
-  non-active managed accounts work there too through isolated profile homes.
+  discovered, and conflicting accounts; sign in with the official `agy login`
+  in an isolated home (live output plus an authorization-code input box when
+  the CLI asks for one, without changing the active login), adopt an existing
+  token file or active login, and switch, rename, or remove managed accounts.
+  On native Windows, switching syncs Windows Credential Manager and the
+  file-backed token mirror so desktop and SSH sessions stay aligned; isolated
+  quota queries for non-active managed accounts work there too through
+  isolated profile homes.
 - **Settings** — language; software update check and install (SHA-256
   verified; the binary is replaced and a restart is required, never
   automatic); `tu` shell-alias install/uninstall with confirmation and
@@ -559,9 +562,13 @@ token-usage codex sessions repair --yes
 
 Bare `token-usage agy` behaves like the `token-usage antigravity` quota filter;
 subcommands manage Antigravity CLI (`agy`) token snapshots (the GUI **Gemini**
-page covers list/status, adopt, switch, rename, and remove):
+page covers login, list/status, adopt, switch, rename, and remove):
 
 ```bash
+# Sign in with the official agy login in an isolated temporary HOME
+# (active token files / Credential Manager stay untouched; name is optional)
+token-usage agy login --name work
+
 # Read-only view: active token, TU-managed snapshots, agy accounts backups
 token-usage agy list
 
@@ -577,6 +584,15 @@ token-usage agy status
 token-usage agy remove work          # picker when omitted; confirms; --yes for scripts
 ```
 
+- `agy login` runs the unmodified official `agy login` in an isolated temporary
+  HOME and stores the resulting token file as a managed snapshot. The active
+  agy login (files, shared server, and Windows Credential Manager) is never
+  modified; use `agy switch` afterwards. The command streams the official
+  CLI's output so you can open its sign-in URL; when the CLI asks for an
+  authorization code (which it does automatically over SSH or without a
+  graphical browser), paste the code or full callback URL at the prompt (or
+  into the GUI's input box). The name defaults to the email local part when
+  `--name` is omitted.
 - On WSL/Linux, reads prefer `antigravity-oauth-token-unified` and fall back to
   the legacy `antigravity-oauth-token`; switching updates unified, the legacy
   mirror, and the `antigravity-oauth-token-unified-session` marker. On native

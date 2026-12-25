@@ -43,7 +43,9 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   Credential Manager and the file-backed token mirror (including already-active
   sync), and isolated per-account `agy` profile queries mark the child session
   as SSH-only so the official CLI stays file-backed inside the profile home.
-  Explicit `codex eval` may send minimal, user-confirmed probe requests to the
+  `agy login` runs the official CLI in an isolated temporary HOME/file-backed
+  mode and saves only the resulting snapshot, leaving the active login and
+  Credential Manager untouched. Explicit `codex eval` may send minimal, user-confirmed probe requests to the
   official Codex Responses endpoint using the active access token read-only;
   it stores only whitelisted/truncated evidence and never refreshes or persists
   credentials. All other Codex list/status/doctor paths remain offline and
@@ -65,11 +67,13 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   doctor checks, plus read-only Codex/agy status/daemon/process/session
   inspection. Writes keep CLI locks, atomic writes, rollbacks, process/daemon
   checks, and explicit confirmation (`confirm: true` on removal and other
-  high-risk endpoints). Codex login/eval run as in-memory, bounded, cancelable
-  background jobs whose lifetimes are independent of request contexts; login
-  runs the official CLI with an empty stdin (no terminal prompt fallback) and
-  eval requires explicit confirmation plus read-only auth validation before
-  sending minimal probes. Session unscope/restore/repair support dry-run
+  high-risk endpoints). Codex/Gemini login and eval run as in-memory, bounded,
+  cancelable background jobs whose lifetimes are independent of request
+  contexts; Codex login runs the official CLI with an empty stdin (no terminal
+  prompt fallback), `agy login` exposes a validated/bounded stdin-line input
+  for the official CLI's automatic authorization-code prompt (never stored or
+  echoed), and eval requires explicit confirmation plus read-only auth
+  validation before sending minimal probes. Session unscope/restore/repair support dry-run
   previews and require confirmation for writes; self-update requires
   confirmation and reuses the CLI's checksum-verified replacement without
   auto-restart; alias edits require confirmation and reuse CLI rc-file
@@ -146,10 +150,11 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   (`key_id`), masked identities, sanitized labels/errors, and the `gui.*` i18n
   subset. Account export is metadata-only (`provider`, `name`, `key_id`);
   account JSON import never echoes `api_key` in responses or errors. Async
-  jobs (Codex login/eval) live in an in-memory bounded registry (completed
-  jobs pruned/capped), run with background contexts independent of request
-  lifetimes, are cancelable, and cap/sanitize retained output (~32 KiB);
-  results never include raw secrets. Master-password middleware returns 423
+  jobs (Codex/Gemini login/eval) live in an in-memory bounded registry
+  (completed jobs pruned/capped), run with background contexts independent of
+  request lifetimes, are cancelable, and cap/sanitize retained output (~32 KiB);
+  job input is bounded, forwarded to the child stdin only, and never retained
+  or echoed; results never include raw secrets. Master-password middleware returns 423
   except `GET /meta`, `POST /session/unlock`,
   `POST /actions/settings/language`, `GET /doctor`, and `GET /catalog`; unlock
   stays in memory and is never persisted or logged.
@@ -165,7 +170,10 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   (checksum-verified CLI helper, no automatic restart/quit), and alias
   install/uninstall (rc-file backup via `removeAlias`, foreign-alias refusal,
   Windows unsupported). Codex login subprocesses get an empty stdin reader
-  (no terminal prompt fallback; device auth is an explicit request option).
+  (no terminal prompt fallback; device auth is an explicit request option);
+  `agy login` runs in an isolated file-backed HOME and accepts a single
+  bounded authorization-code line through the job input endpoint without
+  logging or echoing it.
   WSL/native-Windows environment separation is preserved; the UI shows the
   platform and config path from `/meta`.
 - **i18n**: every user-facing command/flag help, error, and label is keyed in

@@ -244,7 +244,7 @@ func TestAntigravityProviderProfileIsolatesHome(t *testing.T) {
 
 func TestAntigravityProfileEnvOverrides(t *testing.T) {
 	home := t.TempDir()
-	env := antigravityProfileEnv(&agy.Profile{Home: home})
+	env := agy.IsolatedEnv(home)
 	for key, want := range map[string]string{
 		"HOME":            home,
 		"USERPROFILE":     home,

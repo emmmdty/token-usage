@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/emmmdty/token-usage/internal/agy"
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/i18n"
 )
 
 func cmdTestAgyToken(t *testing.T, email, refresh string) []byte {
@@ -110,5 +112,78 @@ func TestBuildTargetsIncludesManagedAgyAndDedupesActive(t *testing.T) {
 	}
 	if len(activeFiltered) != 1 || activeFiltered[0].Account != "alice" {
 		t.Fatalf("active managed filter = %+v", activeFiltered)
+	}
+}
+
+func TestAgyLoginCLISavesIsolatedAccount(t *testing.T) {
+	isolateHome(t)
+	oldLang := i18n.GetLanguage()
+	i18n.SetLanguage("en")
+	defer i18n.SetLanguage(oldLang)
+	origOutput, origJSON, origName := outputFile, jsonOutput, agyLoginName
+	origNew := newAgyManager
+	defer func() {
+		outputFile, jsonOutput, agyLoginName = origOutput, origJSON, origName
+		newAgyManager = origNew
+	}()
+	outputFile = filepath.Join(t.TempDir(), "out.txt")
+	jsonOutput = false
+	agyLoginName = ""
+
+	raw := cmdTestAgyToken(t, "third@example.com", "refresh-third")
+	mgr := &agy.Manager{
+		Store:  agy.NewStore(filepath.Join(t.TempDir(), "store")),
+		AgyBin: "agy",
+		LoginRunner: func(_ context.Context, home string) error {
+			dir := filepath.Join(home, ".gemini", "antigravity-cli")
+			return os.WriteFile(filepath.Join(dir, "antigravity-oauth-token-unified"), raw, 0600)
+		},
+	}
+	newAgyManager = func(*config.Config) (*agy.Manager, error) { return mgr, nil }
+
+	cmd := agyLoginCmd
+	cmd.SetIn(strings.NewReader(""))
+	if err := cmd.RunE(cmd, nil); err != nil {
+		t.Fatalf("agy login: %v", err)
+	}
+	out, err := os.ReadFile(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "third") || !strings.Contains(string(out), "agy switch") {
+		t.Fatalf("login output = %q", out)
+	}
+	stored, _, err := mgr.Store.ListAccounts()
+	if err != nil || len(stored) != 1 || stored[0].Name != "third" || stored[0].Doc.Email != "third@example.com" {
+		t.Fatalf("stored accounts = %+v err=%v", stored, err)
+	}
+
+	agyLoginName = "bad/name"
+	called := false
+	mgr.LoginRunner = func(context.Context, string) error { called = true; return nil }
+	if err := cmd.RunE(cmd, nil); err == nil || called {
+		t.Fatalf("invalid name err=%v runnerCalled=%v", err, called)
+	}
+
+	agyLoginName = "work"
+	jsonOutput = true
+	mgr.LoginRunner = func(_ context.Context, home string) error {
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		raw := cmdTestAgyToken(t, "fourth@example.com", "refresh-fourth")
+		return os.WriteFile(filepath.Join(dir, "antigravity-oauth-token-unified"), raw, 0600)
+	}
+	if err := cmd.RunE(cmd, nil); err != nil {
+		t.Fatalf("agy login json: %v", err)
+	}
+	out, err = os.ReadFile(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("json output: %v (%s)", err, out)
+	}
+	if payload["name"] != "work" || payload["status"] != "saved" || strings.Contains(string(out), "fourth@example.com") {
+		t.Fatalf("json output = %s", out)
 	}
 }

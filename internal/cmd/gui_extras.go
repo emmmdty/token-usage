@@ -16,9 +16,14 @@ import (
 func (b *guiBackend) registerExtraRoutes(mux *http.ServeMux) {
 	getJob := b.endpoint(http.MethodGet, false, false, b.handleJobGet)
 	cancelJob := b.endpoint(http.MethodPost, false, false, b.handleJobCancel)
+	inputJob := b.endpoint(http.MethodPost, false, false, b.handleJobInput)
 	mux.HandleFunc("/api/v1/jobs/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/cancel") {
 			cancelJob(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/input") {
+			inputJob(w, r)
 			return
 		}
 		getJob(w, r)
@@ -35,6 +40,7 @@ func (b *guiBackend) registerExtraRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/v1/agy", b.endpoint(http.MethodGet, false, false, b.handleAgyOverview))
 	mux.HandleFunc("/api/v1/actions/agy/adopt", b.endpoint(http.MethodPost, false, true, b.handleAgyAdopt))
+	mux.HandleFunc("/api/v1/actions/agy/login", b.endpoint(http.MethodPost, false, true, b.handleAgyLogin))
 
 	mux.HandleFunc("/api/v1/update/check", b.endpoint(http.MethodGet, false, false, b.handleUpdateCheck))
 	mux.HandleFunc("/api/v1/actions/update/install", b.endpoint(http.MethodPost, false, true, b.handleUpdateInstall))
