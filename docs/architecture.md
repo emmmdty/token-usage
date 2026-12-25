@@ -39,11 +39,15 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 - **Official CLI providers** (Antigravity `agy`, Volcano `arkcli`, Bailian
   `bl`, Codex) use the CLI's own login state or isolated `HOME` /
   `$CODEX_HOME`. TU never calls OAuth refresh endpoints and never rewrites
-  token JSON fields. Explicit `codex eval` may send minimal, user-confirmed
-  probe requests to the official Codex Responses endpoint using the active
-  access token read-only; it stores only whitelisted/truncated evidence and
-  never refreshes or persists credentials. All other Codex list/status/doctor
-  paths remain offline and read-only.
+  token JSON fields. On native Windows, `agy` switches update both Windows
+  Credential Manager and the file-backed token mirror (including already-active
+  sync), and isolated per-account `agy` profile queries mark the child session
+  as SSH-only so the official CLI stays file-backed inside the profile home.
+  Explicit `codex eval` may send minimal, user-confirmed probe requests to the
+  official Codex Responses endpoint using the active access token read-only;
+  it stores only whitelisted/truncated evidence and never refreshes or persists
+  credentials. All other Codex list/status/doctor paths remain offline and
+  read-only.
 - **Managed snapshots** (Codex and agy) store raw file bytes with mode 0600
   under `~/.config/token-usage/{codex,agy}/accounts/`; names in metadata are
   user-facing labels, paths use opaque hashed IDs.

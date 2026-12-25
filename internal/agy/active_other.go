@@ -2,6 +2,11 @@
 
 package agy
 
+func defaultActiveCredStores() (CredentialStore, CredentialStore) {
+	return nil, nil
+}
+
 func defaultActiveCredStore() CredentialStore {
-	return nil
+	active, _ := defaultActiveCredStores()
+	return active
 }

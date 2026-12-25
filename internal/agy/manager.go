@@ -75,6 +75,7 @@ type Manager struct {
 
 	// Injectable hooks for tests.
 	ActiveCreds  CredentialStore
+	MirrorCreds  CredentialStore
 	ServerStatus func(context.Context) (ServerState, int, error)
 	ServerStop   func(context.Context) error
 	ServerStart  func(context.Context) error
@@ -148,6 +149,7 @@ func NewManager(_ *config.Config) (*Manager, error) {
 		return nil, err
 	}
 	unified, legacy, session := tokenPathsInDir(home)
+	activeCreds, mirrorCreds := defaultActiveCredStores()
 	return &Manager{
 		Store:       store,
 		AgyHome:     home,
@@ -155,7 +157,8 @@ func NewManager(_ *config.Config) (*Manager, error) {
 		LegacyPath:  legacy,
 		SessionPath: session,
 		AgyBin:      ResolveBinary(),
-		ActiveCreds: defaultActiveCredStore(),
+		ActiveCreds: activeCreds,
+		MirrorCreds: mirrorCreds,
 	}, nil
 }
 
@@ -1049,6 +1052,21 @@ func writeActiveToken(paths []string, unified []byte) error {
 	return nil
 }
 
+func writeActiveTokenIfChanged(paths []string, unified []byte) error {
+	if err := validateActiveTokenPaths(paths); err != nil {
+		return err
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if err := writeFileIfChanged(p, unified, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *Manager) saveActiveSnapshotLocked(meta *storeMeta, raw []byte, doc *AuthDoc) error {
 	if !doc.HasRefreshToken() {
 		return errors.New(i18n.T("agy.error.active_missing_refresh"))
@@ -1140,6 +1158,120 @@ func writeActiveCreds(creds CredentialStore, unified []byte) error {
 	return nil
 }
 
+// writeCredStore returns the credential store that receives active writes.
+// In a Windows SSH session reads stay file-backed (ActiveCreds is nil), but
+// switches still update Credential Manager through MirrorCreds so desktop
+// and SSH sessions see the same active login.
+func (m *Manager) writeCredStore() CredentialStore {
+	if m.ActiveCreds != nil {
+		return m.ActiveCreds
+	}
+	return m.MirrorCreds
+}
+
+func credsMatch(creds CredentialStore, unified []byte) bool {
+	if creds == nil {
+		return true
+	}
+	for _, ct := range winCredTargets {
+		raw, err := creds.Read(ct.target)
+		if err != nil || !bytes.Equal(raw, unified) {
+			return false
+		}
+	}
+	return true
+}
+
+func syncActiveCreds(creds CredentialStore, unified []byte, wantID string) error {
+	if creds == nil || credsMatch(creds, unified) {
+		return nil
+	}
+	if err := writeActiveCreds(creds, unified); err != nil {
+		return err
+	}
+	for _, ct := range winCredTargets {
+		_, doc, err := readCredDoc(creds, ct.target)
+		if err != nil {
+			return fmt.Errorf("%s", i18n.T("agy.error.switch_verify", err))
+		}
+		if doc.ID() != wantID {
+			return errors.New(i18n.T("agy.error.switch_verify", "identity mismatch"))
+		}
+	}
+	return nil
+}
+
+// syncAlreadyActive copies the current active login to the other Windows
+// token store and disk mirror when it is already the requested account. It
+// keeps desktop (Credential Manager) and SSH (file-backed) sessions aligned
+// without stopping the shared server or changing the active identity.
+func (m *Manager) syncAlreadyActive(activeDoc *AuthDoc) error {
+	if m.ActiveCreds == nil && m.MirrorCreds == nil {
+		return nil
+	}
+	if activeDoc == nil || !activeDoc.HasRefreshToken() {
+		return nil
+	}
+	unifiedBytes, err := activeDoc.UnifiedBytes()
+	if err != nil {
+		return err
+	}
+	activePaths, err := m.switchDiskPaths()
+	if err != nil {
+		return err
+	}
+	if err := validateActiveTokenPaths(activePaths); err != nil {
+		return err
+	}
+	backupPaths := append([]string(nil), activePaths...)
+	writeSession := m.ActiveCreds == nil && m.SessionPath != ""
+	if writeSession {
+		if _, err := validateRegularOrMissing(m.SessionPath); err != nil {
+			return err
+		}
+		backupPaths = append(backupPaths, m.SessionPath)
+	}
+	fileBackup := snapshotActiveFiles(backupPaths...)
+	creds := m.writeCredStore()
+	var credBackup []activeCredSnapshot
+	if creds != nil {
+		if credBackup, err = snapshotActiveCreds(creds); err != nil {
+			return err
+		}
+	}
+	rollback := func() error {
+		fileErr := restoreActiveFiles(fileBackup)
+		credErr := restoreActiveCreds(creds, credBackup)
+		if credErr != nil {
+			return credErr
+		}
+		return fileErr
+	}
+	if creds != nil {
+		if err := syncActiveCreds(creds, unifiedBytes, activeDoc.ID()); err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", err.Error(), rollbackErr.Error()))
+			}
+			return err
+		}
+	}
+	if err := writeActiveTokenIfChanged(activePaths, unifiedBytes); err != nil {
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", err.Error(), rollbackErr.Error()))
+		}
+		return err
+	}
+	if writeSession {
+		if err := writeMarker(m.SessionPath); err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return fmt.Errorf("%s", i18n.T("agy.error.switch_rollback_failed", err.Error(), rollbackErr.Error()))
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *Manager) switchDiskPaths() ([]string, error) {
 	if m.ActiveCreds == nil {
 		return []string{m.ActivePath, m.LegacyPath}, nil
@@ -1203,6 +1335,9 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		activeRaw, activeDoc, _, activeErr := m.ReadActive()
 		activeExists := activeErr == nil
 		if activeExists && activeDoc.ID() == targetDoc.ID() {
+			if err := m.syncAlreadyActive(activeDoc); err != nil {
+				return err
+			}
 			if activeDoc.HasRefreshToken() && !bytes.Equal(activeRaw, targetRaw) {
 				if err := m.Store.updateAccountRawLocked(am.ID, activeRaw, activeDoc); err != nil {
 					return err
@@ -1311,7 +1446,8 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 				return err
 			}
 		}
-		credBackup, err := snapshotActiveCreds(m.ActiveCreds)
+		creds := m.writeCredStore()
+		credBackup, err := snapshotActiveCreds(creds)
 		if err != nil {
 			restartServer()
 			return err
@@ -1324,15 +1460,15 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 
 		rollback := func() error {
 			fileErr := restoreActiveFiles(backup)
-			credErr := restoreActiveCreds(m.ActiveCreds, credBackup)
+			credErr := restoreActiveCreds(creds, credBackup)
 			if credErr != nil {
 				return credErr
 			}
 			return fileErr
 		}
 
-		if m.ActiveCreds != nil {
-			if err := writeActiveCreds(m.ActiveCreds, unifiedBytes); err != nil {
+		if creds != nil {
+			if err := writeActiveCreds(creds, unifiedBytes); err != nil {
 				rollbackErr := rollback()
 				restartServer()
 				if rollbackErr != nil {
@@ -1372,6 +1508,14 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			}
 		} else {
 			_, checkDoc, checkErr = ReadAuthFile(m.ActivePath)
+			if checkErr == nil && m.MirrorCreds != nil {
+				_, credDoc, credErr := readCredDoc(m.MirrorCreds, WinCredUnifiedTarget)
+				if credErr != nil {
+					checkErr = credErr
+				} else if credDoc.ID() != targetDoc.ID() {
+					checkErr = errors.New("credential store identity mismatch")
+				}
+			}
 		}
 		if checkErr != nil || checkDoc.ID() != targetDoc.ID() {
 			rollbackErr := rollback()

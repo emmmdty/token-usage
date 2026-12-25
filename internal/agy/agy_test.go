@@ -613,6 +613,136 @@ func TestManagerCredentialStoreSwitchRollbackOnVerifyMismatch(t *testing.T) {
 	}
 }
 
+func TestManagerSSHSwitchSyncsCredentialStore(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	m.ActiveCreds = nil
+	m.MirrorCreds = creds
+
+	rawAlice := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
+	rawBob := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), false)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ActivePath, rawAlice, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Write(WinCredUnifiedTarget, WinCredUnifiedUser, rawAlice); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Write(WinCredLegacyTarget, WinCredLegacyUser, rawAlice); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawBob, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := m.Switch(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if !res.Switched || !res.SavedActive {
+		t.Fatalf("Switch result = %+v", res)
+	}
+	for _, p := range []string{m.ActivePath, m.LegacyPath} {
+		if _, doc, err := ReadAuthFile(p); err != nil || doc.Email != "bob@example.com" || !doc.Unified {
+			t.Fatalf("active %s = %+v err=%v", p, doc, err)
+		}
+	}
+	if _, err := os.Stat(m.SessionPath); err != nil {
+		t.Fatalf("session marker missing: %v", err)
+	}
+	for _, target := range []string{WinCredUnifiedTarget, WinCredLegacyTarget} {
+		gotRaw, err := creds.Read(target)
+		if err != nil {
+			t.Fatalf("creds.Read(%s): %v", target, err)
+		}
+		gotDoc, err := ParseAuth(gotRaw)
+		if err != nil || gotDoc.Email != "bob@example.com" || !gotDoc.Unified {
+			t.Fatalf("cred %s = %+v err=%v", target, gotDoc, err)
+		}
+	}
+	if _, err := m.Store.FindAccount("alice"); err != nil {
+		t.Fatalf("previous active was not saved: %v", err)
+	}
+}
+
+func TestManagerAlreadyActiveSyncsCredentialStoreInSSH(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	m.ActiveCreds = nil
+	m.MirrorCreds = creds
+
+	rawOld := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), true)
+	rawActive := testToken(t, "bob@example.com", "rb", time.Now().Add(2*time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ActivePath, rawActive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawOld, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := m.Switch(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if !res.AlreadyActive || res.Switched {
+		t.Fatalf("Switch result = %+v", res)
+	}
+	for _, target := range []string{WinCredUnifiedTarget, WinCredLegacyTarget} {
+		raw, err := creds.Read(target)
+		if err != nil || !bytes.Equal(raw, rawActive) {
+			t.Fatalf("cred %s = %s err=%v, want active bytes", target, raw, err)
+		}
+	}
+	stored, _, err := m.Store.ListAccounts()
+	if err != nil || len(stored) != 1 || !bytes.Equal(stored[0].Raw, rawActive) {
+		t.Fatalf("snapshot was not refreshed from active token: %+v err=%v", stored, err)
+	}
+}
+
+func TestManagerAlreadyActiveSyncFailureRollsBackInSSH(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	creds.failWrite[WinCredLegacyTarget] = errors.New("simulated cred write failure")
+	m.ActiveCreds = nil
+	m.MirrorCreds = creds
+
+	rawOld := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), true)
+	rawActive := testToken(t, "bob@example.com", "rb", time.Now().Add(2*time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ActivePath, rawActive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawOld, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := m.Switch(context.Background(), "bob"); err == nil {
+		t.Fatal("expected Switch to fail when syncing Credential Manager")
+	}
+	for _, target := range []string{WinCredUnifiedTarget, WinCredLegacyTarget} {
+		if _, err := creds.Read(target); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("cred %s was not rolled back: err=%v", target, err)
+		}
+	}
+	stored, _, err := m.Store.ListAccounts()
+	if err != nil || len(stored) != 1 || !bytes.Equal(stored[0].Raw, rawOld) {
+		t.Fatalf("snapshot changed after failed sync: %+v err=%v", stored, err)
+	}
+	if got, err := os.ReadFile(m.ActivePath); err != nil || !bytes.Equal(got, rawActive) {
+		t.Fatalf("active file changed after failed sync: err=%v", err)
+	}
+}
+
 func TestIsAgyProcessName(t *testing.T) {
 	for _, name := range []string{"agy", "agy.exe", "AGY.EXE", "/usr/local/bin/agy"} {
 		if !isAgyProcessName(name) {

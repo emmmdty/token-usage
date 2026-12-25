@@ -116,6 +116,21 @@ func TestDefaultActiveCredStoreSSHFallback(t *testing.T) {
 		if got := defaultActiveCredStore(); got != nil {
 			t.Fatalf("defaultActiveCredStore() = %T with TOKEN_USAGE_KEYRING_DISABLED=1, want nil", got)
 		}
+		if _, mirror := defaultActiveCredStores(); mirror != nil {
+			t.Fatalf("defaultActiveCredStores() mirror = %T with TOKEN_USAGE_KEYRING_DISABLED=1, want nil", mirror)
+		}
+	})
+
+	t.Run("ssh session writes through wincred mirror", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("SSH_CONNECTION", "10.0.0.1 51234 10.0.0.2 22")
+		active, mirror := defaultActiveCredStores()
+		if active != nil {
+			t.Fatalf("defaultActiveCredStores() active = %T in SSH session, want nil", active)
+		}
+		if mirror == nil {
+			t.Fatal("defaultActiveCredStores() mirror = nil in SSH session, want winCredStore")
+		}
 	})
 }
 
@@ -155,6 +170,9 @@ func TestCurrentActiveReadsDiskFileOverSSH(t *testing.T) {
 	}
 	if mgr.ActiveCreds != nil {
 		t.Fatalf("mgr.ActiveCreds = %T in SSH session, want nil", mgr.ActiveCreds)
+	}
+	if mgr.MirrorCreds == nil {
+		t.Fatal("mgr.MirrorCreds = nil in SSH session, want winCredStore mirror")
 	}
 	_, doc, activePath, err := mgr.ReadActive()
 	if err != nil {

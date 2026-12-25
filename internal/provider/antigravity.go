@@ -132,9 +132,6 @@ func (p *AntigravityProvider) GetUsage() (*Usage, error) {
 	if p.agy == "" {
 		return nil, errors.New(i18n.T("provider.antigravity.cli_required"))
 	}
-	if p.profile != nil && runtime.GOOS == "windows" {
-		return nil, errors.New(i18n.T("provider.antigravity.windows_unsupported"))
-	}
 
 	key := "antigravity:" + p.agy
 	if p.profile != nil {
@@ -168,6 +165,28 @@ func (p *AntigravityProvider) GetUsage() (*Usage, error) {
 	})
 }
 
+// antigravityProfileEnv builds the isolated environment for per-account
+// agy queries. On native Windows the official CLI would otherwise read the
+// global Credential Manager; marking the child as an SSH session makes it use
+// only the file-backed tokens prepared under the isolated profile home.
+func antigravityProfileEnv(profile *agyacct.Profile) map[string]string {
+	overrides := map[string]string{
+		"HOME":            profile.Home,
+		"USERPROFILE":     profile.Home,
+		"XDG_CONFIG_HOME": filepath.Join(profile.Home, ".config"),
+		"XDG_CACHE_HOME":  filepath.Join(profile.Home, ".cache"),
+		"XDG_DATA_HOME":   filepath.Join(profile.Home, ".local", "share"),
+	}
+	if runtime.GOOS == "windows" {
+		overrides["SSH_CONNECTION"] = "127.0.0.1 1 127.0.0.1 22"
+		overrides["SSH_CLIENT"] = "127.0.0.1 1 22"
+		overrides["SSH_TTY"] = "token-usage-agy-profile"
+		overrides["APPDATA"] = filepath.Join(profile.Home, "AppData", "Roaming")
+		overrides["LOCALAPPDATA"] = filepath.Join(profile.Home, "AppData", "Local")
+	}
+	return overrides
+}
+
 func (p *AntigravityProvider) runUsageCLI() (*Usage, error) {
 	antigravityRequestMu.Lock()
 	defer antigravityRequestMu.Unlock()
@@ -184,11 +203,7 @@ func (p *AntigravityProvider) runUsageCLI() (*Usage, error) {
 	cmd := exec.CommandContext(ctx, p.agy, "usage", "--json")
 	overrides := map[string]string{}
 	if p.profile != nil {
-		overrides["HOME"] = p.profile.Home
-		overrides["USERPROFILE"] = p.profile.Home
-		overrides["XDG_CONFIG_HOME"] = filepath.Join(p.profile.Home, ".config")
-		overrides["XDG_CACHE_HOME"] = filepath.Join(p.profile.Home, ".cache")
-		overrides["XDG_DATA_HOME"] = filepath.Join(p.profile.Home, ".local", "share")
+		overrides = antigravityProfileEnv(p.profile)
 	}
 	cmd.Env = envutil.SanitizedEnv(overrides)
 	var stdout, stderr bytes.Buffer

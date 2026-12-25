@@ -232,8 +232,9 @@ token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
 - **Gemini (Agy) page** — active token/account/server status, managed,
   discovered, and conflicting accounts; adopt an existing token file or active
   login; and switch, rename, or remove managed accounts. On native Windows,
-  switching and active-account quota use Credential Manager; isolated quota
-  queries for non-active managed accounts remain WSL/Linux-only.
+  switching syncs Windows Credential Manager and the file-backed token mirror
+  so desktop and SSH sessions stay aligned; isolated quota queries for
+  non-active managed accounts work there too through isolated profile homes.
 - **Settings** — language; software update check and install (SHA-256
   verified; the binary is replaced and a restart is required, never
   automatic); `tu` shell-alias install/uninstall with confirmation and
@@ -558,8 +559,7 @@ token-usage codex sessions repair --yes
 
 Bare `token-usage agy` behaves like the `token-usage antigravity` quota filter;
 subcommands manage Antigravity CLI (`agy`) token snapshots (the GUI **Gemini**
-page covers list/status, adopt, switch, rename, and remove; the native Windows
-limitation below still applies):
+page covers list/status, adopt, switch, rename, and remove):
 
 ```bash
 # Read-only view: active token, TU-managed snapshots, agy accounts backups
@@ -584,11 +584,14 @@ token-usage agy remove work          # picker when omitted; confirms; --yes for 
   Manager (`gemini:antigravity-unified` and `gemini:antigravity`) together with
   the on-disk mirror (`antigravity-oauth-token`) and rollback on failure; over
   an SSH session (`SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` set), `tu`
-  matches `agy` and uses the on-disk token files instead of Credential Manager.
-  Isolated per-account quota queries for non-active managed accounts remain
-  WSL/Linux-only because Credential Manager is user-session global. Windows and
-  WSL keep separate active logins, managed stores, and process checks, so
-  independent logins and switches on one side do not affect the other.
+  matches `agy` and reads the on-disk token files, while switches (including
+  switching to the already-active account) also update Credential Manager so
+  desktop and SSH sessions see the same active login. Isolated per-account
+  quota queries for non-active managed accounts work on native Windows too:
+  they run the official CLI in the isolated profile home in file-backed token
+  mode and never touch Credential Manager. Windows and WSL keep separate
+  active logins, managed stores, and process checks, so independent logins and
+  switches on one side do not affect the other.
 - `list/status` are read-only and make no network requests; discovery scans
   `~/.gemini/antigravity-cli/accounts/` read-only, deduplicates by email, and
   reports conflicting refresh-token chains.

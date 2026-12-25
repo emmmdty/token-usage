@@ -242,6 +242,38 @@ func TestAntigravityProviderProfileIsolatesHome(t *testing.T) {
 	}
 }
 
+func TestAntigravityProfileEnvOverrides(t *testing.T) {
+	home := t.TempDir()
+	env := antigravityProfileEnv(&agy.Profile{Home: home})
+	for key, want := range map[string]string{
+		"HOME":            home,
+		"USERPROFILE":     home,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		"XDG_CACHE_HOME":  filepath.Join(home, ".cache"),
+		"XDG_DATA_HOME":   filepath.Join(home, ".local", "share"),
+	} {
+		if env[key] != want {
+			t.Errorf("env[%s] = %q, want %q", key, env[key], want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "APPDATA", "LOCALAPPDATA"} {
+			if strings.TrimSpace(env[key]) == "" {
+				t.Errorf("windows profile env missing %s", key)
+			}
+		}
+		if !strings.HasPrefix(env["APPDATA"], home) || !strings.HasPrefix(env["LOCALAPPDATA"], home) {
+			t.Errorf("windows profile AppData not isolated: %+v", env)
+		}
+	} else {
+		for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+			if _, ok := env[key]; ok {
+				t.Errorf("unix profile env should not override %s", key)
+			}
+		}
+	}
+}
+
 func TestAntigravityProviderCLIError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fixture is Unix-only")

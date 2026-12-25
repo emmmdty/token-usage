@@ -2215,8 +2215,6 @@
     if (!main) return;
     var g = state.agy;
     var data = g.data;
-    var meta = state.meta || {};
-    var nativeWindows = String(meta.platform || '').toLowerCase() === 'windows' && !meta.is_wsl;
     var actions = refreshPageButtonHtml('refresh-gemini', g.inFlight, 'gui.ui.common.refresh');
     var body = '';
     if (g.loading && !data) {
@@ -2225,7 +2223,6 @@
       body = errorStateHtml(t('gui.ui.gemini.error_title'), g.error, 'refresh-gemini');
     } else if (data) {
       if (g.error) body += inlineErrorHtml(t('gui.ui.gemini.error_title'), g.error, 'refresh-gemini', t('gui.ui.error.retry'));
-      if (nativeWindows) body += noticeBoxHtml('info', t('gui.ui.gemini.windows_limit'));
       body += geminiStatusCardHtml(data);
       body += tokenAccountsSectionHtml({
         providerId: 'antigravity',

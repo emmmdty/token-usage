@@ -55,11 +55,19 @@ func isSSHSession() bool {
 	return false
 }
 
-func defaultActiveCredStore() CredentialStore {
-	if os.Getenv("TOKEN_USAGE_KEYRING_DISABLED") != "" || isSSHSession() {
-		return nil
+func defaultActiveCredStores() (CredentialStore, CredentialStore) {
+	if os.Getenv("TOKEN_USAGE_KEYRING_DISABLED") != "" {
+		return nil, nil
 	}
-	return winCredStore{}
+	if isSSHSession() {
+		return nil, winCredStore{}
+	}
+	return winCredStore{}, nil
+}
+
+func defaultActiveCredStore() CredentialStore {
+	active, _ := defaultActiveCredStores()
+	return active
 }
 
 func (winCredStore) Read(target string) ([]byte, error) {

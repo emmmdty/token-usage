@@ -238,10 +238,11 @@ external fonts, styles, scripts, or images.
   as the header chip tooltip). WSL import scanning offers an explicit
   `include_windows` toggle (defaulting to the configured `scan_windows`
   behavior, which is off under WSL unless set). Native Windows `agy` reads and
-  switches its active login through Windows Credential Manager (mirroring the
-  on-disk token file with rollback); isolated quota queries for non-active
-  managed accounts remain WSL/Linux-only and the GUI shows an informational
-  hint.
+  switches its active login through Windows Credential Manager on desktop and
+  file-backed token files over SSH (mirroring both stores with rollback, so
+  desktop and SSH switches stay aligned); isolated quota queries for non-active
+  managed accounts run there too in isolated profile homes using the CLI's
+  file-backed token mode without touching Credential Manager.
 
 ## HTTP API reference
 
@@ -807,9 +808,7 @@ instead of overflowing).
   - Header "Gemini (Antigravity)" and refresh.
   - Status card: active token/account/status, server state
     (running/stopped/unsupported/unknown), managed/discovered/conflict counts,
-    paths, warnings/notes. On native Windows
-    (`platform === "windows" && !is_wsl`) a notice explains that agy
-    switch/query uses Credential Manager and is unsupported in this version.
+    paths, warnings/notes.
   - Accounts section like Codex: managed switch/rename/remove and adopt for
     discovered/active accounts (adopt sheet with path/name), reusing the
     generic endpoints with provider `antigravity`; refreshes after operations.
@@ -855,9 +854,8 @@ The GUI is designed for people who do not remember CLI flags:
   eval; binary replacement and required restart for update).
 - JSON import shows a clear warning that the selected file may contain API
   keys; export explains that only metadata/key suffixes are exported.
-- Managed switches show daemon/process warnings; native Windows agy shows
-  its Credential Manager limitation; missing CLIs show install/login guidance
-  instead of cryptic failures.
+- Managed switches show daemon/process warnings; missing CLIs show
+  install/login guidance instead of cryptic failures.
 - Empty, loading, and error states are explicit everywhere; sanitized backend
   errors are displayed inline or as toasts.
 
@@ -891,7 +889,7 @@ operations. `help` is documentation, and `gui`/`web` starts this UI.
 | Remove provider | `provider remove` / `rm` | Accounts -> Remove provider | Confirmation; custom removes provider and stored keys with rollback; preset disables only. |
 | Set default account | `provider default` | Accounts -> Default | Config accounts only; managed accounts unsupported. |
 | Switch managed Codex login | `codex switch` | Codex page + Accounts switch | Preserves process/daemon checks and warnings; confirmation sheet. |
-| Switch managed agy login | `agy switch` | Gemini page + Accounts switch | Preserves active-turn/server checks; native Windows Credential Manager limitation still applies. |
+| Switch managed agy login | `agy switch` | Gemini page + Accounts switch | Preserves active-turn/server checks; on native Windows desktop and SSH switches keep Credential Manager and file-backed tokens in sync. |
 | Codex quota | bare `codex` | Overview (Codex cards) / Codex page status | Same quota query paths and caches. |
 | Codex login | `codex login [--name] [--device-auth]` | Codex -> Sign in (async job) | Official CLI in isolated `CODEX_HOME`, empty stdin, live output + cancel; active auth unchanged; device-auth toggle. |
 | Codex list / status | `codex list` (`ls`), `codex status` | Codex page | Active/managed/discovered accounts, daemon, processes, conflicts, warnings; read-only. |
@@ -950,10 +948,10 @@ operations. `help` is documentation, and `gui`/`web` starts this UI.
   server runs.
 - Async Codex login/eval jobs live in memory only, are bounded, and disappear
   if the GUI server restarts; long output is capped and sanitized.
-- Native Windows `agy` stores its active login in Credential Manager, so
-  managed `agy` switches/queries return an explicit error there while
-  `list/status/adopt/remove` still work; the GUI surfaces backend errors and
-  warnings rather than bypassing this.
+- Native Windows `agy` uses Credential Manager in desktop sessions and
+  file-backed tokens over SSH; `tu` keeps both stores in sync on switches, and
+  non-active managed accounts are queried in isolated file-backed profile
+  homes without touching Credential Manager.
 - Native Windows and WSL/Linux environments are separate by design; the
   Import page's Windows-profile toggle is the explicit exception for scanning.
 - Self-update replaces the binary and requires a manual restart; the GUI never
