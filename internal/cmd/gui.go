@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	guiPort   int
-	guiNoOpen bool
+	guiPort    int
+	guiNoOpen  bool
+	guiAppMode bool
 )
 
 var guiCmd = &cobra.Command{
@@ -59,7 +60,11 @@ func runGUI() error {
 
 	fmt.Printf("%s\n", i18n.T("output.gui.started", srv.URL()))
 	if !guiNoOpen {
-		if err := webui.OpenBrowser(srv.URL()); err != nil {
+		openFn := webui.OpenBrowser
+		if guiAppMode {
+			openFn = webui.OpenAppWindow
+		}
+		if err := openFn(srv.URL()); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", i18n.T("output.gui.open_failed", srv.URL()))
 		}
 	}
@@ -69,5 +74,6 @@ func runGUI() error {
 func init() {
 	guiCmd.Flags().IntVar(&guiPort, "port", 0, i18n.T("flag.port"))
 	guiCmd.Flags().BoolVar(&guiNoOpen, "no-open", false, i18n.T("flag.no_open"))
+	guiCmd.Flags().BoolVar(&guiAppMode, "app", false, i18n.T("flag.app"))
 	rootCmd.AddCommand(guiCmd)
 }

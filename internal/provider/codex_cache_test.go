@@ -361,3 +361,173 @@ func TestParseRetryAfterCapsOverflowAndBlockedCooldownMinimum(t *testing.T) {
 		t.Fatalf("403 cooldown too short: %v", remaining)
 	}
 }
+
+func TestCodexResetCreditsParseCacheAndExpiryNormalization(t *testing.T) {
+	isolateCodexCache(t)
+	cacheDir := t.TempDir()
+	t.Setenv("TOKEN_USAGE_CODEX_CACHE_DIR", cacheDir)
+	base := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	now := withFakeCodexClock(t, base)
+	usageRequests, detailRequests := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/backend-api/wham/usage":
+			usageRequests++
+			fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":10},"secondary_window":{"used_percent":20}},"rate_limit_reset_credits":{"available_count":2}}`)
+		case "/backend-api/wham/rate-limit-reset-credits":
+			detailRequests++
+			fmt.Fprint(w, `{"available_count":4,"credits":[
+				{"id":"c1","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-12-20T00:00:00Z","expires_at":"2026-12-26T00:00:00Z","title":"One","description":"first"},
+				{"id":"c2","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-12-21T00:00:00Z","expires_at":"2026-12-25T12:00:00Z"},
+				{"id":"c3","reset_type":"codex_rate_limits","status":"redeemed","granted_at":"2026-12-20T00:00:00Z","expires_at":"2026-12-25T07:00:00Z"},
+				{"id":"c4","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-12-20T00:00:00Z","expires_at":"2026-12-25T05:00:00Z"}
+			]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	authPath := writeProviderAuth(t, t.TempDir(), base.Add(time.Hour), "acct-reset")
+	p := NewCodexProviderWithEndpoint(authPath, server.URL)
+
+	usage, err := p.GetUsage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.ResetCredits == nil || usage.ResetCredits.AvailableCount != 2 {
+		t.Fatalf("usage reset summary = %+v, want available_count 2", usage.ResetCredits)
+	}
+	if usageRequests != 1 || detailRequests != 0 {
+		t.Fatalf("usage requests summary only = usage:%d details:%d", usageRequests, detailRequests)
+	}
+
+	details, err := p.GetResetCredits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.AvailableCount != 2 || len(details.Credits) != 2 {
+		t.Fatalf("details = %+v, want 2 usable credits", details)
+	}
+	wantNearest := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	if details.NearestExpiry == nil || !details.NearestExpiry.Equal(wantNearest) {
+		t.Fatalf("nearest expiry = %v, want %v", details.NearestExpiry, wantNearest)
+	}
+	if detailRequests != 1 {
+		t.Fatalf("detail requests = %d, want 1", detailRequests)
+	}
+	if _, err := p.GetResetCredits(); err != nil {
+		t.Fatal(err)
+	}
+	if detailRequests != 1 {
+		t.Fatalf("reset detail cache missed: requests=%d", detailRequests)
+	}
+
+	SetForceRefresh(true)
+	*now = now.Add(10 * time.Second)
+	if _, err := p.GetResetCredits(); err != nil {
+		t.Fatal(err)
+	}
+	if detailRequests != 1 {
+		t.Fatalf("force refresh bypassed minimum interval: requests=%d", detailRequests)
+	}
+	*now = now.Add(60 * time.Second)
+	if _, err := p.GetResetCredits(); err != nil {
+		t.Fatal(err)
+	}
+	if detailRequests != 2 {
+		t.Fatalf("force refresh after minimum interval did not request: requests=%d", detailRequests)
+	}
+	SetForceRefresh(false)
+	*now = now.Add(11 * time.Minute)
+	if _, err := p.GetResetCredits(); err != nil {
+		t.Fatal(err)
+	}
+	if detailRequests != 3 {
+		t.Fatalf("expired detail cache did not refresh: requests=%d", detailRequests)
+	}
+	entries, _ := os.ReadDir(cacheDir)
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, _ := os.ReadFile(filepath.Join(cacheDir, e.Name()))
+		if strings.Contains(string(data), "eyJ") || strings.Contains(string(data), "refresh-acct-reset") {
+			t.Errorf("cache file %s contains token material", e.Name())
+		}
+	}
+}
+
+func TestCodexResetCredits429SharesCooldownWithUsage(t *testing.T) {
+	isolateCodexCache(t)
+	t.Setenv("TOKEN_USAGE_CODEX_CACHE_DIR", t.TempDir())
+	base := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	now := withFakeCodexClock(t, base)
+	usageRequests, detailRequests := 0, 0
+	status := http.StatusTooManyRequests
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+			detailRequests++
+			if status == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "120")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"available_count":0,"credits":[]}`)
+			return
+		}
+		usageRequests++
+		fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":1},"secondary_window":{"used_percent":2}}}`)
+	}))
+	defer server.Close()
+	authPath := writeProviderAuth(t, t.TempDir(), base.Add(time.Hour), "acct-reset-429")
+	p := NewCodexProviderWithEndpoint(authPath, server.URL)
+	if _, err := p.GetResetCredits(); err == nil {
+		t.Fatal("expected 429 error")
+	}
+	if _, err := p.GetUsage(); err == nil {
+		t.Fatal("shared 429 cooldown did not suppress usage query")
+	}
+	if usageRequests != 0 || detailRequests != 1 {
+		t.Fatalf("requests usage=%d details=%d, want 0/1", usageRequests, detailRequests)
+	}
+	*now = now.Add(121 * time.Second)
+	status = http.StatusOK
+	if _, err := p.GetUsage(); err != nil {
+		t.Fatalf("usage after cooldown: %v", err)
+	}
+	if usageRequests != 1 {
+		t.Fatalf("usage requests after cooldown = %d, want 1", usageRequests)
+	}
+}
+
+func TestCodexResetCredits403DoesNotBlockUsage(t *testing.T) {
+	isolateCodexCache(t)
+	t.Setenv("TOKEN_USAGE_CODEX_CACHE_DIR", t.TempDir())
+	base := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	withFakeCodexClock(t, base)
+	detailRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+			detailRequests++
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":1},"secondary_window":{"used_percent":2}}}`)
+	}))
+	defer server.Close()
+	authPath := writeProviderAuth(t, t.TempDir(), base.Add(time.Hour), "acct-reset-403")
+	p := NewCodexProviderWithEndpoint(authPath, server.URL)
+	if _, err := p.GetResetCredits(); err == nil {
+		t.Fatal("expected 403 error")
+	}
+	usage, err := p.GetUsage()
+	if err != nil || usage == nil {
+		t.Fatalf("detail 403 blocked usage: usage=%v err=%v", usage, err)
+	}
+	if _, err := p.GetResetCredits(); err == nil {
+		t.Fatal("expected reset cooldown")
+	}
+	if detailRequests != 1 {
+		t.Fatalf("reset cooldown did not suppress retry: requests=%d", detailRequests)
+	}
+}

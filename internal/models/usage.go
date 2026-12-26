@@ -18,6 +18,12 @@ type QuotaWindow struct {
 	ResetsAt  time.Time `json:"resetsAt"`
 }
 
+// CodexResetCreditsSummary is Codex's optional reset-credit count from the
+// usage response (camelCase JSON to match the rest of models.Usage).
+type CodexResetCreditsSummary struct {
+	AvailableCount int `json:"availableCount"`
+}
+
 // Usage 表示配额使用情况
 type Usage struct {
 	Rolling QuotaWindow `json:"rolling"`
@@ -25,18 +31,23 @@ type Usage struct {
 	Monthly QuotaWindow `json:"monthly"`
 	Note    string      `json:"note,omitempty"`
 	// Account is the provider-readable account identity (display only).
-	Account string `json:"account,omitempty"`
+	Account      string                    `json:"account,omitempty"`
+	ResetCredits *CodexResetCreditsSummary `json:"resetCredits,omitempty"`
 }
 
 // FromProviderUsage 将 provider.Usage 转换为 models.Usage
 func FromProviderUsage(p *provider.Usage) *Usage {
-	return &Usage{
+	out := &Usage{
 		Rolling: fromProviderWindow(p.Rolling),
 		Weekly:  fromProviderWindow(p.Weekly),
 		Monthly: fromProviderWindow(p.Monthly),
 		Note:    p.Note,
 		Account: p.Account,
 	}
+	if p.ResetCredits != nil {
+		out.ResetCredits = &CodexResetCreditsSummary{AvailableCount: p.ResetCredits.AvailableCount}
+	}
+	return out
 }
 
 func fromProviderWindow(w provider.QuotaWindow) QuotaWindow {

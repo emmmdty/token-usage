@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
+	"time"
 
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
@@ -14,6 +14,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/models"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/emmmdty/token-usage/internal/tui"
+	"github.com/emmmdty/token-usage/internal/usagehistory"
 	"golang.org/x/term"
 )
 
@@ -36,9 +37,87 @@ type quotaResponse struct {
 	Accounts []accountResult `json:"accounts"`
 }
 
+// accountResultFromQuery converts one queryResult into the canonical
+// accountResult representation shared by CLI, snapshots, and GUI streams.
+func accountResultFromQuery(r queryResult) accountResult {
+	mode := string(r.Target.Mode)
+	if mode == string(providerModeOther) && r.Usage != nil && r.Usage.PlanType == "pay-as-you-go" {
+		mode = string(providerModePayG)
+	}
+	ar := accountResult{
+		Provider:        r.Target.ProviderID,
+		ProviderCode:    r.Target.ProviderCode,
+		ProviderDisplay: r.Target.Display,
+		ProviderShort:   r.Target.ShortDisplay,
+		Mode:            mode,
+		Account:         r.Target.Account,
+		AccountDisplay:  accountDisplay(r.Target.Account, usageAccount(r.Usage)),
+		Name:            r.Target.Name,
+	}
+	if r.Err != nil {
+		ar.Error = r.Err.Error()
+	} else {
+		ar.Usage = models.FromProviderUsage(r.Usage)
+		ar.PlanType = r.Usage.PlanType
+	}
+	return ar
+}
+
+// recordQuotaTelemetry persists sanitized snapshot and history samples after
+// a live quota fetch. It is best-effort and stores no secrets.
+func recordQuotaTelemetry(results []accountResult, partial bool) {
+	saveOverviewSnapshot(results, partial)
+	now := time.Now().UTC()
+	samples := make([]usagehistory.Sample, 0, len(results))
+	for _, r := range results {
+		if r.Error != "" || r.Usage == nil || r.Mode == string(providerModePayG) {
+			continue
+		}
+		sm := usagehistory.Sample{
+			Provider:  r.Provider,
+			Account:   r.Account,
+			Timestamp: now,
+		}
+		if r.Usage.Rolling.Status == "ok" || r.Usage.Rolling.Status == "exhausted" {
+			v := remainingValue(r.Usage.Rolling)
+			sm.Rolling = &v
+		}
+		if r.Usage.Weekly.Status == "ok" || r.Usage.Weekly.Status == "exhausted" {
+			v := remainingValue(r.Usage.Weekly)
+			sm.Weekly = &v
+		}
+		if r.Usage.Monthly.Status == "ok" || r.Usage.Monthly.Status == "exhausted" {
+			v := remainingValue(r.Usage.Monthly)
+			sm.Monthly = &v
+		}
+		if sm.Rolling != nil || sm.Weekly != nil || sm.Monthly != nil {
+			samples = append(samples, sm)
+		}
+	}
+	usagehistory.Record(samples)
+}
+
+func remainingValue(w models.QuotaWindow) float64 {
+	if w.Status == "exhausted" {
+		return 0
+	}
+	if w.Remaining != nil {
+		return *w.Remaining
+	}
+	v := 100 - w.Percent
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
 // fetchAndRender resolves targets, queries them concurrently, and hands the
 // results to the chosen renderer.
 func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, jsonOut bool) ([]accountResult, error) {
+	return fetchAndRenderWithProgress(cfg, providerFilter, accountFilter, jsonOut, nil)
+}
+
+func fetchAndRenderWithProgress(cfg *config.Config, providerFilter, accountFilter string, jsonOut bool, onProgress func(done, total int)) ([]accountResult, error) {
 	targets, notes, err := buildTargets(cfg, providerFilter, accountFilter)
 	if err != nil {
 		return nil, err
@@ -67,51 +146,31 @@ func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, js
 		return nil, fmt.Errorf("%s", i18n.T("output.quota.no_accounts", extra))
 	}
 
-	if !jsonOut && term.IsTerminal(int(os.Stdout.Fd())) {
+	showStderrProgress := onProgress == nil && !jsonOut && !quietRefresh && term.IsTerminal(int(os.Stdout.Fd()))
+	if showStderrProgress {
 		fmt.Fprintf(os.Stderr, i18n.T("output.quota.fetching"), len(targets))
 	}
 
-	results := runQueryTargets(cfg, targets)
+	results := runQueryTargetsStream(cfg, targets, func(_ int, _ queryResult, done, total int) {
+		if onProgress != nil {
+			onProgress(done, total)
+			return
+		}
+		if showStderrProgress {
+			fmt.Fprintf(os.Stderr, i18n.T("output.quota.fetching_progress"), done, total)
+		}
+	})
+	if showStderrProgress {
+		fmt.Fprint(os.Stderr, "\r\033[K")
+	}
 
 	out := make([]accountResult, 0, len(results))
 	for _, r := range results {
-		mode := string(r.Target.Mode)
-		if mode == string(providerModeOther) && r.Usage != nil && r.Usage.PlanType == "pay-as-you-go" {
-			mode = string(providerModePayG)
-		}
-		ar := accountResult{
-			Provider:        r.Target.ProviderID,
-			ProviderCode:    r.Target.ProviderCode,
-			ProviderDisplay: r.Target.Display,
-			ProviderShort:   r.Target.ShortDisplay,
-			Mode:            mode,
-			Account:         r.Target.Account,
-			AccountDisplay:  accountDisplay(r.Target.Account, usageAccount(r.Usage)),
-			Name:            r.Target.Name,
-		}
-		if r.Err != nil {
-			ar.Error = r.Err.Error()
-		} else {
-			ar.Usage = models.FromProviderUsage(r.Usage)
-			ar.PlanType = r.Usage.PlanType
-		}
-		out = append(out, ar)
+		out = append(out, accountResultFromQuery(r))
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		mi, mj := providerMode(out[i].Mode), providerMode(out[j].Mode)
-		if mi.rank() != mj.rank() {
-			return mi.rank() < mj.rank()
-		}
-		an, bn := strings.ToLower(providerSortKey(cfg, out[i].Provider)), strings.ToLower(providerSortKey(cfg, out[j].Provider))
-		if an != bn {
-			return an < bn
-		}
-		if out[i].Provider != out[j].Provider {
-			return out[i].Provider < out[j].Provider
-		}
-		return out[i].Account < out[j].Account
-	})
+	sortAccountResults(cfg, out)
+	recordQuotaTelemetry(out, providerFilter != "" || accountFilter != "")
 	return out, nil
 }
 
@@ -120,6 +179,40 @@ func runQuotaOverview(accountFilter string, jsonOut bool, outPath string) error 
 	if err != nil {
 		return err
 	}
+
+	// Fast read-only cached mode: never creates config, never hits network.
+	if cachedOnly {
+		cfg, err := config.LoadConfig(configPath)
+		if err != nil {
+			return err
+		}
+		providerFilter, acctFilter := splitQuotaFilter(cfg, accountFilter)
+		snap, ok := loadOverviewSnapshot()
+		if !ok {
+			if jsonOut {
+				return printJSON(quotaResponse{Version: "2", Accounts: []accountResult{}})
+			}
+			return fmt.Errorf("%s", i18n.T("output.quota.no_cache"))
+		}
+		cached := filterSnapshotAccounts(cfg, snap, providerFilter, acctFilter)
+		if jsonOut {
+			return printJSON(quotaResponse{Version: "2", Accounts: cached})
+		}
+		return printQuotaTable(cached, cfg)
+	}
+
+	// Background silent refresh mode (used by `statusline --refresh-bg`).
+	if quietRefresh {
+		cfg, err := config.LoadConfig(configPath)
+		if err != nil {
+			return err
+		}
+		configureAuthFromConfig(cfg)
+		providerFilter, acctFilter := splitQuotaFilter(cfg, accountFilter)
+		_, err = fetchAndRender(cfg, providerFilter, acctFilter, true)
+		return err
+	}
+
 	firstRun := !configExistedAtStartup
 	cfg, err := config.LoadOrCreateConfig(configPath)
 	if err != nil {
@@ -141,9 +234,45 @@ func runQuotaOverview(accountFilter string, jsonOut bool, outPath string) error 
 	// name as filters.
 	providerFilter, accountFilter := splitQuotaFilter(cfg, accountFilter)
 
-	results, err := fetchAndRender(cfg, providerFilter, accountFilter, jsonOut)
+	// Perceptual instant paint (SWR) on interactive color terminals: render
+	// the cached snapshot immediately (<20ms) and redraw cleanly in-place
+	// once live provider queries complete.
+	var previewLines int
+	var ageText string
+	canLiveRedraw := !jsonOut && outPath == "" && !refreshCache && !noColor &&
+		os.Getenv("NO_COLOR") == "" && term.IsTerminal(int(os.Stdout.Fd()))
+	if canLiveRedraw {
+		if snap, ok := loadOverviewSnapshot(); ok && time.Since(snap.FetchedAt) <= overviewSnapshotMaxAge {
+			if cached := filterSnapshotAccounts(cfg, snap, providerFilter, accountFilter); len(cached) > 0 {
+				ageText = formatRelativeTime(snap.FetchedAt)
+				preview := renderQuotaTableString(cached, cfg)
+				statusLine := i18n.T("output.quota.cached_refreshing", ageText)
+				_, _ = os.Stdout.WriteString(preview)
+				_, _ = os.Stdout.WriteString(statusLine)
+				previewLines = strings.Count(preview, "\n")
+			}
+		}
+	}
+
+	var progressFn func(done, total int)
+	if previewLines > 0 {
+		progressFn = func(done, total int) {
+			_, _ = fmt.Fprintf(os.Stdout, "\r\033[K%s", i18n.T("output.quota.cached_refreshing_progress", ageText, done, total))
+		}
+	}
+
+	results, err := fetchAndRenderWithProgress(cfg, providerFilter, accountFilter, jsonOut, progressFn)
 	if err != nil {
+		if previewLines > 0 {
+			_, _ = os.Stdout.WriteString("\r\033[K\n")
+		}
 		return err
+	}
+
+	if previewLines > 0 {
+		// Move back to the top of the cached preview and clear it before
+		// painting the fresh table in-place.
+		_, _ = fmt.Fprintf(os.Stdout, "\r\033[%dA\033[J", previewLines)
 	}
 
 	if jsonOut {
@@ -191,7 +320,7 @@ func printJSON(data interface{}) error {
 	return writeOutput(buf.String())
 }
 
-func printQuotaTable(results []accountResult, cfg *config.Config) error {
+func renderQuotaTableString(results []accountResult, cfg *config.Config) string {
 	style := tui.QuotaStyle{
 		WarningThreshold: cfg.ColorThresholds.Warning,
 		DangerThreshold:  cfg.ColorThresholds.Danger,
@@ -202,9 +331,11 @@ func printQuotaTable(results []accountResult, cfg *config.Config) error {
 	if style.DangerThreshold == 0 {
 		style.DangerThreshold = 80
 	}
+	return tui.FormatQuotaOverview(toTuiResults(results), style)
+}
 
-	output := tui.FormatQuotaOverview(toTuiResults(results), style)
-	return writeOutput(output)
+func printQuotaTable(results []accountResult, cfg *config.Config) error {
+	return writeOutput(renderQuotaTableString(results, cfg))
 }
 
 // toTuiResults maps query results to the render model, carrying the

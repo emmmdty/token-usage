@@ -85,3 +85,24 @@ func TestFromProviderUsageNaNInfAndNearFullNoise(t *testing.T) {
 		t.Fatalf("json.Marshal(infUsage) failed: %v", err)
 	}
 }
+
+func TestFromProviderUsageCopiesResetCreditsSummary(t *testing.T) {
+	usage := FromProviderUsage(&provider.Usage{
+		Rolling:      provider.QuotaWindow{Status: "ok", Percent: 10},
+		Weekly:       provider.QuotaWindow{Status: "ok", Percent: 20},
+		Monthly:      provider.QuotaWindow{Status: provider.StatusNone},
+		ResetCredits: &provider.CodexResetCreditsSummary{AvailableCount: 2},
+	})
+	if usage.ResetCredits == nil || usage.ResetCredits.AvailableCount != 2 {
+		t.Fatalf("reset credits = %+v, want availableCount 2", usage.ResetCredits)
+	}
+	// Providers without reset credits keep the field omitted.
+	plain := FromProviderUsage(&provider.Usage{
+		Rolling: provider.QuotaWindow{Status: "ok", Percent: 10},
+		Weekly:  provider.QuotaWindow{Status: "ok", Percent: 20},
+		Monthly: provider.QuotaWindow{Status: provider.StatusNone},
+	})
+	if plain.ResetCredits != nil {
+		t.Errorf("plain provider reset credits = %+v, want nil", plain.ResetCredits)
+	}
+}

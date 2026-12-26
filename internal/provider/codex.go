@@ -122,9 +122,16 @@ func (p *CodexProvider) GetUsage() (*Usage, error) {
 	return p.getUsageCached(doc)
 }
 
-func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Duration, bool, error) {
-	// wham/usage endpoint (codex/usage is protected by Cloudflare).
-	req, err := http.NewRequest("GET", p.endpoint+"/backend-api/wham/usage", nil)
+func (p *CodexProvider) GetResetCredits() (*CodexResetCredits, error) {
+	doc, err := p.loadDoc()
+	if err != nil {
+		return nil, err
+	}
+	return p.getResetCreditsCached(doc)
+}
+
+func (p *CodexProvider) doCodexGet(doc *codex.AuthDoc, path string) ([]byte, int, time.Duration, bool, error) {
+	req, err := http.NewRequest("GET", p.endpoint+path, nil)
 	if err != nil {
 		return nil, 0, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.create_request", err))
 	}
@@ -167,6 +174,15 @@ func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Dura
 	if resp.StatusCode != http.StatusOK {
 		return nil, resp.StatusCode, retryAfter, false, fmt.Errorf("%s", i18n.T("provider.codex.http_error", resp.StatusCode))
 	}
+	return respBody, resp.StatusCode, retryAfter, false, nil
+}
+
+func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Duration, bool, error) {
+	// wham/usage endpoint (codex/usage is protected by Cloudflare).
+	respBody, status, retryAfter, html, err := p.doCodexGet(doc, "/backend-api/wham/usage")
+	if err != nil {
+		return nil, status, retryAfter, html, err
+	}
 
 	var result struct {
 		PlanType  string `json:"plan_type"`
@@ -182,9 +198,12 @@ func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Dura
 				ResetAt        *int64  `json:"reset_at"`
 			} `json:"secondary_window"`
 		} `json:"rate_limit"`
+		RateLimitResetCredits *struct {
+			AvailableCount *int `json:"available_count"`
+		} `json:"rate_limit_reset_credits"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, resp.StatusCode, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.decode_response", err))
+		return nil, status, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.decode_response", err))
 	}
 
 	usage := &Usage{
@@ -195,13 +214,112 @@ func (p *CodexProvider) requestUsage(doc *codex.AuthDoc) (*Usage, int, time.Dura
 	if usage.Account == "" && doc.IDToken != "" {
 		usage.Account = codexAccountEmail(doc.IDToken)
 	}
+	if result.RateLimitResetCredits != nil && result.RateLimitResetCredits.AvailableCount != nil {
+		count := *result.RateLimitResetCredits.AvailableCount
+		if count < 0 {
+			count = 0
+		}
+		usage.ResetCredits = &CodexResetCreditsSummary{AvailableCount: count}
+	}
 	now := codexNow()
 	usage.Rolling = codexQuotaWindow(result.RateLimit.PrimaryWindow.UsedPercent,
 		result.RateLimit.PrimaryWindow.ResetAfterSecs, result.RateLimit.PrimaryWindow.ResetAt, now)
 	usage.Weekly = codexQuotaWindow(result.RateLimit.SecondaryWindow.UsedPercent,
 		result.RateLimit.SecondaryWindow.ResetAfterSecs, result.RateLimit.SecondaryWindow.ResetAt, now)
 	usage.Monthly = QuotaWindow{Status: StatusNone}
-	return usage, resp.StatusCode, retryAfter, false, nil
+	return usage, status, retryAfter, false, nil
+}
+
+func (p *CodexProvider) requestResetCredits(doc *codex.AuthDoc) (*CodexResetCredits, int, time.Duration, bool, error) {
+	respBody, status, retryAfter, html, err := p.doCodexGet(doc, "/backend-api/wham/rate-limit-reset-credits")
+	if err != nil {
+		return nil, status, retryAfter, html, err
+	}
+	var result struct {
+		AvailableCount int `json:"available_count"`
+		Credits        []struct {
+			ID          string  `json:"id"`
+			ResetType   string  `json:"reset_type"`
+			Status      string  `json:"status"`
+			GrantedAt   string  `json:"granted_at"`
+			ExpiresAt   *string `json:"expires_at"`
+			Title       string  `json:"title"`
+			Description string  `json:"description"`
+		} `json:"credits"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, status, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.decode_response", err))
+	}
+	out := &CodexResetCredits{
+		AvailableCount: result.AvailableCount,
+	}
+	if result.Credits != nil {
+		out.Credits = make([]CodexResetCredit, 0, len(result.Credits))
+	}
+	for _, raw := range result.Credits {
+		credit := CodexResetCredit{
+			Status:      raw.Status,
+			ResetType:   raw.ResetType,
+			Title:       raw.Title,
+			Description: raw.Description,
+		}
+		if t, ok := parseCodexResetTimestamp(raw.GrantedAt); ok {
+			credit.GrantedAt = &t
+		}
+		if raw.ExpiresAt != nil {
+			if t, ok := parseCodexResetTimestamp(*raw.ExpiresAt); ok {
+				credit.ExpiresAt = &t
+			}
+		}
+		out.Credits = append(out.Credits, credit)
+	}
+	normalizeCodexResetCredits(out, codexNow())
+	return out, status, retryAfter, false, nil
+}
+
+func parseCodexResetTimestamp(value string) (time.Time, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// normalizeCodexResetCredits keeps only currently usable credits, drops
+// locally expired cards, and recomputes the count and nearest expiry. The
+// backend count is preserved only when no per-credit list was returned.
+func normalizeCodexResetCredits(in *CodexResetCredits, now time.Time) *CodexResetCredits {
+	if in == nil {
+		return nil
+	}
+	out := &CodexResetCredits{
+		AvailableCount: in.AvailableCount,
+		Credits:        make([]CodexResetCredit, 0, len(in.Credits)),
+	}
+	if in.Credits == nil {
+		return out
+	}
+	var nearest *time.Time
+	for _, credit := range in.Credits {
+		if credit.Status != "" && credit.Status != "available" {
+			continue
+		}
+		if credit.ExpiresAt != nil && !now.Before(*credit.ExpiresAt) {
+			continue
+		}
+		out.Credits = append(out.Credits, credit)
+		if credit.ExpiresAt != nil && (nearest == nil || credit.ExpiresAt.Before(*nearest)) {
+			exp := *credit.ExpiresAt
+			nearest = &exp
+		}
+	}
+	out.AvailableCount = len(out.Credits)
+	out.NearestExpiry = nearest
+	return out
 }
 
 func normalizeCodexUsageExhaustion(usage *Usage) {

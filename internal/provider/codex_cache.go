@@ -22,6 +22,7 @@ import (
 
 var (
 	codexCacheTTL             = 5 * time.Minute
+	codexResetCacheTTL        = 10 * time.Minute
 	codexCacheJitter          = 30 * time.Second
 	codexMinRequestInterval   = 60 * time.Second
 	codexRequestGap           = 1500 * time.Millisecond
@@ -42,10 +43,14 @@ var (
 )
 
 type codexCacheState struct {
-	CachedAt      time.Time `json:"cached_at"`
-	LastAttempt   time.Time `json:"last_attempt"`
-	CooldownUntil time.Time `json:"cooldown_until,omitempty"`
-	Usage         *Usage    `json:"usage,omitempty"`
+	CachedAt           time.Time          `json:"cached_at"`
+	LastAttempt        time.Time          `json:"last_attempt"`
+	CooldownUntil      time.Time          `json:"cooldown_until,omitempty"`
+	Usage              *Usage             `json:"usage,omitempty"`
+	ResetCredits       *CodexResetCredits `json:"reset_credits,omitempty"`
+	ResetCachedAt      time.Time          `json:"reset_cached_at,omitempty"`
+	ResetLastAttempt   time.Time          `json:"reset_last_attempt,omitempty"`
+	ResetCooldownUntil time.Time          `json:"reset_cooldown_until,omitempty"`
 }
 
 type codexPacerState struct {
@@ -205,6 +210,98 @@ func maxDuration(a, b time.Duration) time.Duration {
 		return a
 	}
 	return b
+}
+
+// getResetCreditsCached fetches Codex reset-credit details under the same
+// per-account lock, pacer and cooldown state as quota queries. Details are
+// supplemental: a detail failure never prevents the usage summary from being
+// displayed, while a shared 429 cooldown still protects both endpoints.
+func (p *CodexProvider) getResetCreditsCached(doc *codex.AuthDoc) (*CodexResetCredits, error) {
+	now := codexNow()
+	if doc.ExpiredAt(now, 60*time.Second) {
+		return nil, errors.New(i18n.T("provider.codex.token_expired_local"))
+	}
+	key := p.endpoint + "|" + doc.IdentityKey()
+	statePath, lockPath, pacerPath, pacerLockPath, cacheable := codexCachePaths(key)
+	if !cacheable {
+		return nil, errors.New(i18n.T("provider.codex.cache_unavailable"))
+	}
+
+	codexRequestMu.Lock()
+	defer codexRequestMu.Unlock()
+
+	lock, err := lockfile.Acquire(lockPath, 30*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("%s", i18n.T("provider.codex.cache_lock", err))
+	}
+	defer func() { _ = lock.Release() }()
+
+	state := loadCodexCache(statePath)
+	cached := normalizeCodexResetCredits(state.ResetCredits, now)
+	now = codexNow()
+	cooldownUntil := state.CooldownUntil
+	if state.ResetCooldownUntil.After(cooldownUntil) {
+		cooldownUntil = state.ResetCooldownUntil
+	}
+	if !cooldownUntil.IsZero() && now.Before(cooldownUntil) {
+		return nil, fmt.Errorf("%s", i18n.T("provider.codex.reset_cooldown", formatCooldown(cooldownUntil.Sub(now))))
+	}
+	if cached != nil && !IsForceRefresh() {
+		ttl := codexResetCacheTTL + stableCodexJitter("reset|"+key)
+		if now.Before(state.ResetCachedAt.Add(ttl)) {
+			return cached, nil
+		}
+	}
+	if cached != nil && IsForceRefresh() && !state.ResetLastAttempt.IsZero() && now.Sub(state.ResetLastAttempt) < codexMinRequestInterval {
+		return cached, nil
+	}
+
+	pacerLock, err := acquireCodexPacer(pacerPath, pacerLockPath)
+	if err != nil {
+		return nil, err
+	}
+	now = codexNow()
+	state.ResetLastAttempt = now
+	if err := saveCodexCache(statePath, state); err != nil {
+		_ = pacerLock.Release()
+		return nil, err
+	}
+
+	details, status, retryAfter, html, reqErr := p.requestResetCredits(doc)
+	_ = pacerLock.Release()
+	now = codexNow()
+	if reqErr != nil {
+		switch {
+		case html || status == http.StatusForbidden:
+			state.ResetCooldownUntil = now.Add(maxDuration(codexBlockedCooldown, retryAfter))
+		case status == http.StatusTooManyRequests:
+			if retryAfter <= 0 {
+				retryAfter = codexRetryAfterDefault
+			}
+			until := now.Add(retryAfter)
+			state.ResetCooldownUntil = until
+			if until.After(state.CooldownUntil) {
+				state.CooldownUntil = until
+			}
+		case status == http.StatusUnauthorized:
+			state.ResetCooldownUntil = now.Add(maxDuration(codexUnauthorizedCooldown, retryAfter))
+		case status == 0:
+			state.ResetCooldownUntil = now.Add(maxDuration(codexNetworkCooldown, retryAfter))
+		default:
+			state.ResetCooldownUntil = now.Add(maxDuration(codexErrorCooldown, retryAfter))
+		}
+		if saveErr := saveCodexCache(statePath, state); saveErr != nil {
+			return nil, fmt.Errorf("%s (%v)", reqErr.Error(), saveErr)
+		}
+		return nil, reqErr
+	}
+	state.ResetCachedAt = now
+	state.ResetCooldownUntil = time.Time{}
+	state.ResetCredits = details
+	if err := saveCodexCache(statePath, state); err != nil {
+		return nil, err
+	}
+	return normalizeCodexResetCredits(details, now), nil
 }
 
 func (p *CodexProvider) getUsageCached(doc *codex.AuthDoc) (*Usage, error) {

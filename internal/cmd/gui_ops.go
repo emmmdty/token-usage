@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/auth"
+	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
@@ -741,8 +742,34 @@ type guiSwitchResponse struct {
 	Warning       string `json:"warning"`
 }
 
+type guiSwitchRequest struct {
+	Provider      string `json:"provider"`
+	Account       string `json:"account"`
+	StopProcesses bool   `json:"stop_processes"`
+	Confirm       bool   `json:"confirm"`
+}
+
+func writeSwitchProcessesConflict(w http.ResponseWriter, procErr *codex.ProcessesRunningError) {
+	procs := make([]codex.RunningProcess, 0, len(procErr.Processes))
+	for _, p := range procErr.Processes {
+		procs = append(procs, codex.RunningProcess{
+			PID:     p.PID,
+			Command: display.SanitizeControl(p.Command),
+		})
+	}
+	writeJSON(w, http.StatusConflict, struct {
+		Error     string                 `json:"error"`
+		Code      string                 `json:"code"`
+		Processes []codex.RunningProcess `json:"processes"`
+	}{
+		Error:     display.SanitizeControl(procErr.Error()),
+		Code:      "processes_running",
+		Processes: procs,
+	})
+}
+
 func (b *guiBackend) handleSwitch(w http.ResponseWriter, r *http.Request, cfg *config.Config, cfgPath string) {
-	var req guiAccountTargetRequest
+	var req guiSwitchRequest
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
@@ -750,6 +777,10 @@ func (b *guiBackend) handleSwitch(w http.ResponseWriter, r *http.Request, cfg *c
 	account := strings.TrimSpace(req.Account)
 	if account == "" {
 		writeGUIError(w, guiBadRequest())
+		return
+	}
+	if req.StopProcesses && !req.Confirm {
+		writeAPIError(w, http.StatusBadRequest, i18n.T("gui.api.confirm_required"), "confirm_required")
 		return
 	}
 
@@ -760,8 +791,24 @@ func (b *guiBackend) handleSwitch(w http.ResponseWriter, r *http.Request, cfg *c
 			writeGUIError(w, newGUIError(http.StatusBadRequest, err.Error(), "switch_failed"))
 			return
 		}
+		if req.StopProcesses {
+			if _, stopErr := mgr.TerminateProcesses(r.Context()); stopErr != nil {
+				var procErr *codex.ProcessesRunningError
+				if errors.As(stopErr, &procErr) {
+					writeSwitchProcessesConflict(w, procErr)
+					return
+				}
+				writeGUIError(w, newGUIError(http.StatusBadRequest, stopErr.Error(), "switch_failed"))
+				return
+			}
+		}
 		res, err := mgr.Switch(r.Context(), account)
 		if err != nil {
+			var procErr *codex.ProcessesRunningError
+			if errors.As(err, &procErr) {
+				writeSwitchProcessesConflict(w, procErr)
+				return
+			}
 			writeGUIError(w, newGUIError(http.StatusBadRequest, err.Error(), "switch_failed"))
 			return
 		}

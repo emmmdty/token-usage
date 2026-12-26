@@ -66,7 +66,10 @@
     sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7L19 16z"/>',
     globe: '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/>',
     copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
-    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>'
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+    pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+    eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>',
+    eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'
   };
 
   var FALLBACK_MESSAGES = {
@@ -117,7 +120,7 @@
   };
 
   function makeQuotaState() {
-    return { data: null, loading: false, refreshing: false, error: null, inFlight: false, pending: false, pendingManual: false, lastFetchedAt: 0 };
+    return { data: null, loading: false, refreshing: false, streaming: false, cached: false, streamDone: 0, streamTotal: 0, error: null, inFlight: false, pending: false, pendingManual: false, lastFetchedAt: 0 };
   }
   function makeAccountsState() {
     return { data: null, loading: false, error: null, loaded: false, inFlight: false, pending: false };
@@ -140,6 +143,12 @@
   function makeBackupState() {
     return { exportBusy: false, quotaBusy: false, exportError: null, importFileName: '', importData: '', importResult: null, importReadError: null };
   }
+  function makeResetCreditsState() {
+    return { data: null, loading: false, inFlight: false, error: null, fetchedAt: 0, lastAttempt: 0, pending: false, pendingManual: false };
+  }
+  function makeReminderState() {
+    return { browserEnabled: false, dismissed: {}, notified: {} };
+  }
 
   var state = {
     token: '',
@@ -161,8 +170,11 @@
     catalog: { loading: false, data: null, error: null },
     update: makeUpdateState(),
     alias: makeAliasState(),
+    autostart: { loaded: false, loading: false, busy: false, data: null },
     completion: makeCompletionState(),
     backup: makeBackupState(),
+    resetCredits: {},
+    reminders: makeReminderState(),
     codexLoginForm: { name: '', device: false },
     agyLoginForm: { name: '' },
     codexEvalForm: { model: '', deep: false },
@@ -170,6 +182,7 @@
     jobTimer: null,
     search: '',
     overviewFilter: 'all',
+    showHiddenAccounts: false,
     sheet: null,
     sheetBusy: false,
     sheetDisabledByUs: null,
@@ -283,7 +296,9 @@
           var msg = data && typeof data.error === 'string' && data.error
             ? data.error
             : t('gui.ui.error.request_failed') + ' (' + res.status + ')';
-          throw new ApiError(msg, res.status, data && data.code);
+          var apiErr = new ApiError(msg, res.status, data && data.code);
+          apiErr.body = data;
+          throw apiErr;
         }
         if (data === null) return {};
         return data;
@@ -572,6 +587,8 @@
     state.alias = makeAliasState();
     state.completion = makeCompletionState();
     state.backup = makeBackupState();
+    state.resetCredits = {};
+    state.reminders = makeReminderState();
     state.codexLoginForm = { name: '', device: false };
     state.agyLoginForm = { name: '' };
     state.codexEvalForm = { model: '', deep: false };
@@ -683,6 +700,182 @@
 
   // ---------- data fetching ----------
 
+  function accountPrefKey(providerId, accountName) {
+    return String(providerId || '').trim().toLowerCase() + '/' + String(accountName || '').trim().toLowerCase();
+  }
+
+  function pinnedSet() {
+    var list = (state.quota.data && Array.isArray(state.quota.data.pinned_accounts))
+      ? state.quota.data.pinned_accounts
+      : (state.meta && Array.isArray(state.meta.pinned_accounts) ? state.meta.pinned_accounts : []);
+    var map = {};
+    for (var i = 0; i < list.length; i++) {
+      var k = String(list[i] || '').trim().toLowerCase();
+      if (k) map[k] = true;
+    }
+    return map;
+  }
+
+  function hiddenSet() {
+    var list = (state.quota.data && Array.isArray(state.quota.data.hidden_accounts))
+      ? state.quota.data.hidden_accounts
+      : (state.meta && Array.isArray(state.meta.hidden_accounts) ? state.meta.hidden_accounts : []);
+    var map = {};
+    for (var i = 0; i < list.length; i++) {
+      var k = String(list[i] || '').trim().toLowerCase();
+      if (k) map[k] = true;
+    }
+    return map;
+  }
+
+  function applyPrefLists(pinned, hidden) {
+    if (Array.isArray(pinned)) {
+      if (state.meta) state.meta.pinned_accounts = pinned.slice();
+      if (state.quota.data) state.quota.data.pinned_accounts = pinned.slice();
+    }
+    if (Array.isArray(hidden)) {
+      if (state.meta) state.meta.hidden_accounts = hidden.slice();
+      if (state.quota.data) state.quota.data.hidden_accounts = hidden.slice();
+    }
+  }
+
+  function upsertStreamAccount(acc, runway) {
+    if (!acc) return;
+    if (!state.quota.data) {
+      state.quota.data = { version: '2', fetched_at: new Date().toISOString(), accounts: [], runways: {} };
+    }
+    if (!Array.isArray(state.quota.data.accounts)) state.quota.data.accounts = [];
+    if (!state.quota.data.runways || typeof state.quota.data.runways !== 'object') state.quota.data.runways = {};
+    var key = accountPrefKey(acc.provider, acc.account);
+    var list = state.quota.data.accounts;
+    var replaced = false;
+    for (var i = 0; i < list.length; i++) {
+      if (accountPrefKey(list[i].provider, list[i].account) === key) {
+        list[i] = acc;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) list.push(acc);
+    if (runway) state.quota.data.runways[key] = runway;
+  }
+
+  function handleStreamEvent(ev) {
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.type === 'snapshot') {
+      state.quota.data = {
+        version: '2',
+        fetched_at: ev.fetched_at || '',
+        accounts: Array.isArray(ev.accounts) ? ev.accounts : [],
+        runways: (ev.runways && typeof ev.runways === 'object') ? ev.runways : {},
+        pinned_accounts: Array.isArray(ev.pinned_accounts) ? ev.pinned_accounts : undefined,
+        hidden_accounts: Array.isArray(ev.hidden_accounts) ? ev.hidden_accounts : undefined
+      };
+      applyPrefLists(ev.pinned_accounts, ev.hidden_accounts);
+      state.quota.cached = true;
+      state.quota.loading = false;
+      state.quota.error = null;
+      refreshOverviewDomSafe();
+    } else if (ev.type === 'item') {
+      state.quota.streamDone = Number(ev.done) || 0;
+      state.quota.streamTotal = Number(ev.total) || 0;
+      upsertStreamAccount(ev.account, ev.runway);
+      state.quota.loading = false;
+      refreshOverviewDomSafe();
+    } else if (ev.type === 'done') {
+      state.quota.data = {
+        version: '2',
+        fetched_at: ev.fetched_at || new Date().toISOString(),
+        accounts: Array.isArray(ev.accounts) ? ev.accounts : [],
+        runways: (ev.runways && typeof ev.runways === 'object') ? ev.runways : {},
+        pinned_accounts: Array.isArray(ev.pinned_accounts) ? ev.pinned_accounts : undefined,
+        hidden_accounts: Array.isArray(ev.hidden_accounts) ? ev.hidden_accounts : undefined
+      };
+      applyPrefLists(ev.pinned_accounts, ev.hidden_accounts);
+      state.quota.cached = false;
+      state.quota.streaming = false;
+      state.quota.error = null;
+      state.quota.lastFetchedAt = Date.now();
+    } else if (ev.type === 'error') {
+      state.quota.error = ev.error || t('gui.ui.error.request_failed');
+    }
+  }
+
+  function refreshOverviewDomSafe() {
+    if (state.screen !== 'app' || state.tab !== 'overview') return;
+    if (!document.getElementById('ov-results') || !document.getElementById('page-overview')) {
+      renderOverview();
+    } else {
+      updateQuotaDom();
+    }
+  }
+
+  function fetchQuotaStream(manual) {
+    if (typeof fetch !== 'function' || typeof ReadableStream === 'undefined' || typeof TextDecoder === 'undefined') {
+      return api('/quota' + (manual ? '?refresh=1' : '')).then(function (data) {
+        state.quota.data = data || { accounts: [] };
+        applyPrefLists(state.quota.data.pinned_accounts, state.quota.data.hidden_accounts);
+        state.quota.cached = false;
+        state.quota.error = null;
+        state.quota.lastFetchedAt = Date.now();
+      });
+    }
+    var url = '/api/v1/quota/stream' + (manual ? '?refresh=1' : '');
+    var headers = { 'Accept': 'application/x-ndjson' };
+    if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+    return fetch(url, { method: 'GET', headers: headers, credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+      if (!res.ok) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          var err = new Error((body && body.error) || t('gui.ui.error.request_failed'));
+          err.status = res.status;
+          err.code = (body && body.code) || '';
+          if (res.status === 401) {
+            state.tokenError = t('gui.ui.auth.invalid');
+            clearToken();
+            enterAuthScreen();
+          } else if (res.status === 423 || err.code === 'master_password_locked') {
+            handleLockedError(err);
+          }
+          throw err;
+        });
+      }
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        return res.text().then(function (txt) {
+          var lines = txt.split('\n');
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim();
+            if (!line) continue;
+            try { handleStreamEvent(JSON.parse(line)); } catch (_) {}
+          }
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder('utf-8');
+      var buffer = '';
+      function pump() {
+        return reader.read().then(function (chunk) {
+          if (chunk.done) {
+            var tail = (buffer + decoder.decode()).trim();
+            if (tail) {
+              try { handleStreamEvent(JSON.parse(tail)); } catch (_) {}
+            }
+            return;
+          }
+          buffer += decoder.decode(chunk.value, { stream: true });
+          var idx;
+          while ((idx = buffer.indexOf('\n')) !== -1) {
+            var line = buffer.slice(0, idx).trim();
+            buffer = buffer.slice(idx + 1);
+            if (!line) continue;
+            try { handleStreamEvent(JSON.parse(line)); } catch (_) {}
+          }
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
   function fetchQuota(manual) {
     if (state.quota.inFlight) {
       state.quota.pending = true;
@@ -696,6 +889,9 @@
     if (!state.token || !state.meta || state.screen !== 'app') return Promise.resolve();
     var isFirst = !state.quota.data;
     state.quota.inFlight = true;
+    state.quota.streaming = true;
+    state.quota.streamDone = 0;
+    state.quota.streamTotal = 0;
     state.quota.error = null;
     if (manual) state.quota.refreshing = true;
     if (isFirst) state.quota.loading = true;
@@ -703,12 +899,7 @@
       if (isFirst) renderOverview();
       else if (manual) updateRefreshButton();
     }
-    var path = '/quota' + (manual ? '?refresh=1' : '');
-    return api(path).then(function (data) {
-      state.quota.data = data || { accounts: [] };
-      state.quota.error = null;
-      state.quota.lastFetchedAt = Date.now();
-    }).catch(function (e) {
+    return fetchQuotaStream(!!manual).catch(function (e) {
       if (isAuthError(e)) {
         state.quota.error = null;
       } else {
@@ -718,6 +909,8 @@
       state.quota.inFlight = false;
       state.quota.loading = false;
       state.quota.refreshing = false;
+      state.quota.streaming = false;
+      state.quota.cached = false;
       if (state.screen === 'app' && state.tab === 'overview') {
         if (!document.getElementById('ov-results') && !document.getElementById('page-overview')) {
           renderOverview();
@@ -729,6 +922,8 @@
           updateQuotaDom();
         }
       }
+      if (state.quota.data && !state.quota.error) prefetchResetCredits(!!manual);
+      maybeNotifyReminders();
       if (state.quota.pending) {
         var m = state.quota.pendingManual;
         state.quota.pending = false;
@@ -737,6 +932,386 @@
         fetchQuota(!!m);
       }
     });
+  }
+
+  // ---------- Codex reset credits ----------
+
+  function resetAccountKey(acc) {
+    return String(acc && acc.account != null ? acc.account : '').trim();
+  }
+
+  function resetCreditsSummaryFor(acc) {
+    var rc = acc && acc.quota && acc.quota.resetCredits;
+    if (!rc || typeof rc !== 'object') return null;
+    var count = Number(rc.availableCount);
+    if (!isFinite(count) || count < 0) count = 0;
+    return { availableCount: Math.floor(count) };
+  }
+
+  function resetCreditsState(key) {
+    var st = state.resetCredits[key];
+    if (!st) {
+      st = makeResetCreditsState();
+      state.resetCredits[key] = st;
+    }
+    return st;
+  }
+
+  function findQuotaAccount(key) {
+    var accounts = (state.quota.data && Array.isArray(state.quota.data.accounts)) ? state.quota.data.accounts : [];
+    for (var i = 0; i < accounts.length; i++) {
+      if (resetAccountKey(accounts[i]) === key) return accounts[i];
+    }
+    return null;
+  }
+
+  function rerenderResetCreditsSheet(key) {
+    if (state.sheet && state.sheet.type === 'reset-credits' && state.sheet.account === key) {
+      renderSheet(false);
+    }
+  }
+
+  function afterResetCreditsChange(key) {
+    rerenderResetCreditsSheet(key);
+    if (state.screen === 'app' && state.tab === 'overview') updateQuotaDom();
+    maybeNotifyReminders();
+  }
+
+  function fetchResetCredits(acc, manual) {
+    var key = resetAccountKey(acc);
+    if (!key || !state.token || !state.meta || state.screen !== 'app') return Promise.resolve();
+    var st = resetCreditsState(key);
+    if (st.inFlight) {
+      st.pending = true;
+      st.pendingManual = st.pendingManual || !!manual;
+      return Promise.resolve();
+    }
+    var first = !st.data;
+    st.inFlight = true;
+    st.lastAttempt = Date.now();
+    st.error = null;
+    if (first) st.loading = true;
+    rerenderResetCreditsSheet(key);
+    if (state.screen === 'app' && state.tab === 'overview') updateQuotaDom();
+    var path = '/codex/reset-credits?account=' + encodeURIComponent(key) + (manual ? '&refresh=1' : '');
+    return api(path).then(function (data) {
+      st.data = data || { available_count: 0, credits: [] };
+      st.fetchedAt = Date.now();
+      st.error = null;
+    }).catch(function (e) {
+      if (!isAuthError(e)) st.error = errMessage(e);
+      else st.error = null;
+    }).then(function () {
+      st.inFlight = false;
+      st.loading = false;
+      afterResetCreditsChange(key);
+      if (st.pending) {
+        var m = st.pendingManual;
+        st.pending = false;
+        st.pendingManual = false;
+        var fresh = findQuotaAccount(key) || acc;
+        fetchResetCredits(fresh, !!m);
+      }
+    });
+  }
+
+  function prefetchResetCredits(manual) {
+    var accounts = (state.quota.data && Array.isArray(state.quota.data.accounts)) ? state.quota.data.accounts : [];
+    accounts.forEach(function (acc) {
+      if (acc.provider !== 'codex' || acc.error) return;
+      var summary = resetCreditsSummaryFor(acc);
+      if (!summary || summary.availableCount <= 0) return;
+      var key = resetAccountKey(acc);
+      if (!key) return;
+      var st = state.resetCredits[key];
+      if (st && st.inFlight) return;
+      // Detail cards change rarely; refresh them in the background at most
+      // every few minutes (backend TTL still governs network requests), or
+      // force on an explicit user refresh.
+      if (!manual && st && st.data && Date.now() - (st.fetchedAt || 0) < 5 * 60 * 1000) return;
+      if (!manual && st && st.error && Date.now() - (st.lastAttempt || 0) < 5 * 60 * 1000) return;
+      fetchResetCredits(acc, !!manual);
+    });
+  }
+
+  function resetCreditExpiryText(value) {
+    var d = parseDate(value);
+    if (!d) return '';
+    var diff = d.getTime() - Date.now();
+    if (diff > 0 && diff <= 48 * 3600 * 1000) {
+      return t('gui.ui.reset_credits.expires_in', formatDurationParts(diff) || t('gui.ui.time.less_minute'));
+    }
+    return t('gui.ui.reset_credits.expires', formatDateTime(d));
+  }
+
+  function resetCreditsSummaryHtml(acc) {
+    var summary = resetCreditsSummaryFor(acc);
+    if (!summary) return '';
+    var key = resetAccountKey(acc);
+    var st = state.resetCredits[key] || {};
+    var detail = st.data;
+    var count = summary.availableCount;
+    var expiryHtml = '';
+    if (count > 0) {
+      var exp = detail && detail.nearest_expiry ? parseDate(detail.nearest_expiry) : null;
+      if (exp) {
+        expiryHtml = '<span class="reset-credit-expiry">' + esc(t('gui.ui.reset_credits.nearest_expiry', resetCreditExpiryText(detail.nearest_expiry))) + '</span>';
+      } else if (detail) {
+        expiryHtml = '<span class="reset-credit-expiry is-muted">' + esc(t('gui.ui.reset_credits.no_expiry')) + '</span>';
+      } else if (st.inFlight || st.loading) {
+        expiryHtml = '<span class="reset-credit-expiry is-muted">' + esc(t('gui.ui.reset_credits.loading_details')) + '</span>';
+      } else {
+        expiryHtml = '<span class="reset-credit-expiry is-muted">' + esc(t('gui.ui.reset_credits.details_failed')) + '</span>';
+      }
+    }
+    return '<div class="reset-credit-row">' +
+      '<div class="reset-credit-text">' +
+      '<span class="reset-credit-label">' + icon('clock', 14) + '<span>' + esc(t('gui.ui.reset_credits.label')) + '</span></span>' +
+      '<span class="reset-credit-count' + (count > 0 ? ' is-active' : '') + '">' + esc(count > 0 ? t('gui.ui.reset_credits.count_value', count) : t('gui.ui.reset_credits.none')) + '</span>' +
+      expiryHtml +
+      '</div>' +
+      '<button type="button" class="btn btn-quiet btn-small" data-action="open-reset-credits" data-account="' + esc(key) + '">' + esc(t('gui.ui.reset_credits.view_more')) + '</button>' +
+      '</div>';
+  }
+
+  function openResetCreditsSheet(key) {
+    var acc = findQuotaAccount(key);
+    if (!acc) return;
+    var summary = resetCreditsSummaryFor(acc);
+    var st = resetCreditsState(key);
+    var mismatch = !!(st.data && summary && Number(st.data.available_count) !== summary.availableCount);
+    setSheet({
+      type: 'reset-credits',
+      account: key,
+      accountDisplay: acc.account_display || acc.name || key
+    }, false);
+    if (!st.data || mismatch) fetchResetCredits(acc, mismatch);
+  }
+
+  function refreshResetCreditsSheet() {
+    var s = state.sheet;
+    if (!s || s.type !== 'reset-credits') return;
+    var acc = findQuotaAccount(s.account);
+    if (acc) fetchResetCredits(acc, true);
+  }
+
+  function resetCreditsSheetHtml() {
+    var s = state.sheet || {};
+    var key = s.account || '';
+    var st = state.resetCredits[key] || {};
+    var body = '';
+    if ((st.loading || st.inFlight) && !st.data) {
+      body = '<div class="sheet-loading"><span class="spinner" aria-hidden="true"></span><span>' + esc(t('gui.ui.reset_credits.details_loading')) + '</span></div>';
+    } else {
+      if (st.error) {
+        body += inlineErrorHtml(t('gui.ui.reset_credits.details_error'), st.error, 'reset-credits-refresh', t('gui.ui.error.retry'));
+      }
+      if (st.data) {
+        var d = st.data;
+        var count = Number(d.available_count || 0);
+        var near = parseDate(d.nearest_expiry);
+        var summary = near
+          ? t('gui.ui.reset_credits.details_summary', count, formatDateTime(near))
+          : t('gui.ui.reset_credits.details_summary_no_expiry', count);
+        body += '<div class="reset-credit-sheet-summary">' + esc(summary) + '</div>';
+        var credits = Array.isArray(d.credits) ? d.credits : [];
+        if (!credits.length) {
+          body += '<div class="reset-credit-empty">' + esc(t('gui.ui.reset_credits.details_empty')) + '</div>';
+        } else {
+          body += '<div class="reset-credit-list">' + credits.map(function (c) {
+            var title = c.title || t('gui.ui.reset_credits.card_fallback');
+            var meta = [];
+            var granted = parseDate(c.granted_at);
+            if (granted) meta.push(t('gui.ui.reset_credits.granted', formatDateTime(granted)));
+            meta.push(c.expires_at ? resetCreditExpiryText(c.expires_at) : t('gui.ui.reset_credits.no_expiry'));
+            return '<div class="reset-credit-item">' +
+              '<div class="reset-credit-item-head">' +
+              '<span class="reset-credit-item-title">' + esc(title) + '</span>' +
+              '<span class="badge badge-green">' + esc(t('gui.ui.reset_credits.status.available')) + '</span>' +
+              '</div>' +
+              (c.description ? '<div class="reset-credit-item-desc">' + esc(c.description) + '</div>' : '') +
+              '<div class="reset-credit-item-meta">' + esc(meta.join(' · ')) + '</div>' +
+              '</div>';
+          }).join('') + '</div>';
+        }
+        body += '<p class="field-hint">' + esc(t('gui.ui.reset_credits.details_updated')) + '</p>';
+      } else if (!st.error && !st.inFlight && !st.loading) {
+        body = '<div class="reset-credit-empty">' + esc(t('gui.ui.reset_credits.details_empty')) + '</div>';
+      }
+    }
+    var footer = '<button type="button" class="btn btn-secondary" data-action="sheet-close">' + esc(t('gui.ui.reset_credits.close')) + '</button>' +
+      '<button type="button" class="btn btn-secondary" data-action="reset-credits-refresh"' + (st.inFlight ? ' disabled' : '') + '>' +
+      (st.inFlight ? '<span class="spinner" aria-hidden="true"></span>' : icon('refresh', 16)) +
+      '<span>' + esc(t('gui.ui.reset_credits.refresh')) + '</span></button>';
+    return sheetFrameHtml({
+      title: t('gui.ui.reset_credits.details_title'),
+      subtitle: s.accountDisplay || '',
+      body: body,
+      footer: footer
+    });
+  }
+
+  // ---------- quota reminders ----------
+
+  function browserRemindersSupported() {
+    return typeof window !== 'undefined' && typeof window.Notification !== 'undefined';
+  }
+
+  function browserRemindersActive() {
+    return !!(state.reminders && state.reminders.browserEnabled && browserRemindersSupported() && Notification.permission === 'granted');
+  }
+
+  function handleReminderPermission(permission) {
+    if (permission === 'granted') {
+      state.reminders.browserEnabled = true;
+      showToast(t('gui.ui.reminders.browser_enabled'), 'success');
+      if (state.tab === 'settings') renderSettings();
+      maybeNotifyReminders();
+    } else {
+      state.reminders.browserEnabled = false;
+      if (state.tab === 'settings') renderSettings();
+      showToast(t(permission === 'denied' ? 'gui.ui.reminders.browser_denied' : 'gui.ui.reminders.enable_first'), 'warning');
+    }
+  }
+
+  function enableBrowserReminders() {
+    if (!browserRemindersSupported()) {
+      showToast(t('gui.ui.reminders.browser_unsupported'), 'warning');
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      handleReminderPermission('granted');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      handleReminderPermission('denied');
+      return;
+    }
+    try {
+      var handled = false;
+      var done = function (perm) {
+        if (handled) return;
+        handled = true;
+        handleReminderPermission(perm);
+      };
+      var result = Notification.requestPermission(done);
+      if (result && typeof result.then === 'function') {
+        result.then(done).catch(function () {});
+      }
+    } catch (e) {
+      showToast(t('gui.ui.reminders.browser_unsupported'), 'warning');
+    }
+  }
+
+  function sendTestReminder() {
+    if (!browserRemindersSupported()) {
+      showToast(t('gui.ui.reminders.browser_unsupported'), 'warning');
+      return;
+    }
+    if (!browserRemindersActive()) {
+      showToast(t('gui.ui.reminders.enable_first'), 'warning');
+      return;
+    }
+    try {
+      new Notification(t('gui.ui.reminders.test_title'), {
+        body: t('gui.ui.reminders.test_body'),
+        tag: 'tu-reminder-test'
+      });
+      showToast(t('gui.ui.reminders.test_sent'), 'success');
+    } catch (e) {
+      showToast(t('gui.ui.reminders.browser_denied'), 'warning');
+    }
+  }
+
+  function collectReminders() {
+    var out = [];
+    var data = state.quota && state.quota.data;
+    if (!data || !Array.isArray(data.accounts)) return out;
+    var now = Date.now();
+    var dismissed = (state.reminders && state.reminders.dismissed) || {};
+    data.accounts.forEach(function (acc) {
+      if (acc.error) return;
+      var key = resetAccountKey(acc);
+      if (!key) return;
+      var label = acc.account_display || acc.name || key;
+      var st = state.resetCredits[key];
+      if (st && st.data && Array.isArray(st.data.credits)) {
+        st.data.credits.forEach(function (credit, idx) {
+          var exp = parseDate(credit.expires_at);
+          if (!exp) return;
+          var ms = exp.getTime() - now;
+          if (ms <= 0 || ms > 24 * 3600 * 1000) return;
+          var dedupe = 'reset:' + key + ':' + (credit.expires_at || idx) + ':' + (credit.granted_at || '');
+          if (dismissed[dedupe]) return;
+          out.push({
+            key: dedupe,
+            level: ms <= 6 * 3600 * 1000 ? 'urgent' : 'warn',
+            title: t('gui.ui.reminders.reset_title'),
+            body: t('gui.ui.reminders.reset_body', label, formatDurationParts(ms) || t('gui.ui.time.less_minute')),
+            sort: ms
+          });
+        });
+      }
+      var quota = acc.quota || {};
+      WINDOW_DEFS.forEach(function (def) {
+        var w = quota[def.key];
+        if (!w || w.status !== 'ok') return;
+        var reset = parseDate(w.resetsAt);
+        if (!reset) return;
+        var ms = reset.getTime() - now;
+        if (ms <= 0 || ms > 6 * 3600 * 1000) return;
+        var rem = windowRemaining(w);
+        if (rem === null || rem < 50) return;
+        var dedupe = 'window:' + key + ':' + def.key + ':' + (w.resetsAt || '');
+        if (dismissed[dedupe]) return;
+        out.push({
+          key: dedupe,
+          level: 'warn',
+          title: t('gui.ui.reminders.window_title'),
+          body: t('gui.ui.reminders.window_body', label, t(def.labelKey), formatPercentValue(rem), formatDurationParts(ms) || t('gui.ui.time.less_minute')),
+          sort: ms
+        });
+      });
+    });
+    out.sort(function (a, b) { return a.sort - b.sort; });
+    return out;
+  }
+
+  function remindersHtml() {
+    var items = collectReminders();
+    if (!items.length) return '';
+    return '<section class="card reminder-banner" aria-live="polite">' +
+      '<div class="reminder-head">' + icon('clock', 18) +
+      '<span class="reminder-title">' + esc(t('gui.ui.reminders.banner_title')) + '</span>' +
+      '<span class="badge badge-orange">' + items.length + '</span></div>' +
+      '<div class="reminder-list">' + items.map(function (r) {
+        return '<div class="reminder-item' + (r.level === 'urgent' ? ' is-urgent' : '') + '">' +
+          '<div class="reminder-text"><strong>' + esc(r.title) + '</strong><span>' + esc(r.body) + '</span></div>' +
+          '<button type="button" class="btn btn-quiet btn-small" data-action="dismiss-reminder" data-reminder="' + esc(r.key) + '">' + esc(t('gui.ui.reminders.dismiss')) + '</button>' +
+          '</div>';
+      }).join('') + '</div></section>';
+  }
+
+  function maybeNotifyReminders() {
+    if (!browserRemindersActive()) return;
+    var items = collectReminders();
+    if (!items.length) return;
+    var notified = state.reminders.notified || (state.reminders.notified = {});
+    var changed = false;
+    items.forEach(function (r) {
+      if (notified[r.key]) return;
+      try {
+        new Notification(r.title, { body: r.body, tag: r.key });
+        notified[r.key] = Date.now();
+        changed = true;
+      } catch (e) {}
+    });
+    if (changed) {
+      var cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+      Object.keys(notified).forEach(function (k) {
+        if (notified[k] < cutoff) delete notified[k];
+      });
+    }
   }
 
   function fetchAccounts() {
@@ -1022,6 +1597,16 @@
   }
 
   function overviewUpdatedHtml() {
+    if (state.quota.streaming) {
+      if (state.quota.streamTotal > 0) {
+        return '<span class="stream-pill"><span class="spinner spinner-xs" aria-hidden="true"></span><span>' +
+          esc(t('gui.ui.overview.streaming', state.quota.streamDone, state.quota.streamTotal)) + '</span></span>';
+      }
+      if (state.quota.cached) {
+        return '<span class="stream-pill"><span class="spinner spinner-xs" aria-hidden="true"></span><span>' +
+          esc(t('gui.ui.overview.cached_badge')) + '</span></span>';
+      }
+    }
     if (!state.quota.data) {
       if (state.quota.loading) return esc(t('gui.ui.loading'));
       return esc(t('gui.ui.overview.never_updated'));
@@ -1177,6 +1762,172 @@
     return latest;
   }
 
+  function tightestRemaining(acc) {
+    if (!acc || acc.error || acc.mode === 'payg') return null;
+    if (isExhausted(acc)) return 0;
+    var wins = accountWindows(acc);
+    var best = null;
+    for (var i = 0; i < wins.length; i++) {
+      var w = wins[i].window;
+      if (w.status !== 'ok' && w.status !== 'exhausted') continue;
+      var rem = w.status === 'exhausted' ? 0 : windowRemaining(w);
+      if (rem === null) continue;
+      if (best === null || rem < best) best = rem;
+    }
+    return best;
+  }
+
+  function managedInfoForQuotaAccount(acc) {
+    if (!acc || (acc.provider !== 'codex' && acc.provider !== 'antigravity')) return null;
+    var info = findAccountInfo(acc.provider, acc.account);
+    if (info && info.account) {
+      return {
+        managed: !!info.account.managed,
+        active: !!info.account.active,
+        providerDisplay: info.providerDisplay || acc.provider_display || acc.provider,
+        accountDisplay: info.accountDisplay || acc.account_display || acc.account
+      };
+    }
+    return null;
+  }
+
+  function recommendedSwitchesHtml(accounts) {
+    if (!Array.isArray(accounts) || !accounts.length) return '';
+    var providers = ['codex', 'antigravity'];
+    var banners = [];
+    for (var pIdx = 0; pIdx < providers.length; pIdx++) {
+      var pid = providers[pIdx];
+      var activeAcc = null;
+      var activeRem = null;
+      var bestAlt = null;
+      var bestAltRem = -1;
+      for (var i = 0; i < accounts.length; i++) {
+        var acc = accounts[i];
+        if (acc.provider !== pid) continue;
+        var mInfo = managedInfoForQuotaAccount(acc);
+        var rem = tightestRemaining(acc);
+        if (mInfo && mInfo.active) {
+          activeAcc = acc;
+          activeRem = rem;
+        } else if (mInfo && mInfo.managed && rem !== null && rem > bestAltRem) {
+          bestAlt = acc;
+          bestAltRem = rem;
+        }
+      }
+      if (!activeAcc || !bestAlt || activeRem === null) continue;
+      var shouldSuggest = (activeRem === 0 && bestAltRem > 0) || (activeRem < 20 && bestAltRem >= Math.max(25, activeRem + 15));
+      if (!shouldSuggest) continue;
+      var activeLabel = (activeAcc.provider_short || activeAcc.provider_display || pid) + ' · ' + (activeAcc.account_display || activeAcc.account);
+      var altLabel = bestAlt.account_display || bestAlt.account;
+      banners.push(
+        '<div class="recommend-banner">' +
+        '<div class="recommend-banner-main">' +
+        '<span class="recommend-icon">' + icon('swap', 16) + '</span>' +
+        '<span>' + esc(t('gui.ui.overview.recommended_switch', activeLabel, altLabel, formatPercentValue(bestAltRem))) + '</span>' +
+        '</div>' +
+        '<button type="button" class="btn btn-primary btn-small" data-action="open-switch" data-provider="' + esc(pid) + '" data-account="' + esc(bestAlt.account) + '" data-provider-display="' + esc(bestAlt.provider_display || pid) + '" data-display="' + esc(altLabel) + '">' +
+        icon('swap', 14) + '<span>' + esc(t('gui.ui.overview.recommended_action')) + '</span>' +
+        '</button>' +
+        '</div>'
+      );
+    }
+    return banners.join('');
+  }
+
+  function formatRunwayDuration(secs) {
+    var s = Number(secs);
+    if (!isFinite(s) || s <= 0) return '0m';
+    if (s < 3600) return Math.max(1, Math.round(s / 60)) + 'm';
+    if (s < 86400) {
+      var h = Math.floor(s / 3600);
+      var m = Math.round((s % 3600) / 60);
+      return m > 0 && h < 12 ? (h + 'h ' + m + 'm') : (h + 'h');
+    }
+    var d = Math.floor(s / 86400);
+    var rh = Math.floor((s % 86400) / 3600);
+    return rh > 0 ? (d + 'd ' + rh + 'h') : (d + 'd');
+  }
+
+  function sparklineSvgHtml(points, tone) {
+    if (!Array.isArray(points) || points.length < 2) return '';
+    var w = 72, h = 20, pad = 2;
+    var step = (w - pad * 2) / (points.length - 1);
+    var coords = [];
+    for (var i = 0; i < points.length; i++) {
+      var x = pad + i * step;
+      var v = clampNum(points[i], 0, 100);
+      var y = pad + (1 - v / 100) * (h - pad * 2);
+      coords.push(x.toFixed(1) + ',' + y.toFixed(1));
+    }
+    return '<svg class="sparkline tone-' + esc(tone) + '" viewBox="0 0 ' + w + ' ' + h + '" width="' + w + '" height="' + h + '" aria-hidden="true">' +
+      '<polyline fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="' + coords.join(' ') + '"/>' +
+      '</svg>';
+  }
+
+  function runwayLineHtml(acc) {
+    var runways = state.quota.data && state.quota.data.runways;
+    if (!runways || typeof runways !== 'object') return '';
+    var r = runways[accountPrefKey(acc.provider, acc.account)];
+    if (!r || typeof r !== 'object') return '';
+    var tone = 'blue';
+    var label = '';
+    var rate = Number(r.burn_rate_per_hour);
+    if (isFinite(rate) && rate > 0.05) {
+      var rateText = formatPercentValue(rate);
+      if (r.will_survive_reset === true) {
+        tone = 'green';
+        label = t('gui.ui.card.runway_safe', rateText);
+      } else {
+        tone = r.will_survive_reset === false ? 'orange' : 'blue';
+        label = t('gui.ui.card.runway_warn', formatRunwayDuration(r.estimated_deplete_secs), rateText);
+      }
+    } else if (Array.isArray(r.sparkline) && r.sparkline.length >= 2) {
+      tone = 'green';
+      label = t('gui.ui.card.runway_stable');
+    } else {
+      return '';
+    }
+    return '<div class="runway-row tone-' + tone + '">' +
+      '<span class="runway-label">' + esc(label) + '</span>' +
+      sparklineSvgHtml(r.sparkline, tone) +
+      '</div>';
+  }
+
+  function cardFooterActionsHtml(acc) {
+    var key = accountPrefKey(acc.provider, acc.account);
+    var isPinned = !!pinnedSet()[key];
+    var isHidden = !!hiddenSet()[key];
+    var mInfo = managedInfoForQuotaAccount(acc);
+    var left = [];
+    if (mInfo && mInfo.managed && !mInfo.active) {
+      left.push(
+        '<button type="button" class="btn btn-quiet btn-xs btn-card-switch" data-action="open-switch" data-provider="' + esc(acc.provider) + '" data-account="' + esc(acc.account) + '" data-provider-display="' + esc(mInfo.providerDisplay) + '" data-display="' + esc(mInfo.accountDisplay) + '">' +
+        icon('swap', 13) + '<span>' + esc(t('gui.ui.card.switch_here')) + '</span>' +
+        '</button>'
+      );
+    }
+    var right = [
+      '<button type="button" class="icon-btn icon-btn-xs' + (isPinned ? ' is-pinned' : '') + '" data-action="toggle-pin" data-provider="' + esc(acc.provider) + '" data-account="' + esc(acc.account) + '" data-pinned="' + (isPinned ? '1' : '0') + '" title="' + esc(t(isPinned ? 'gui.ui.card.unpin' : 'gui.ui.card.pin')) + '" aria-label="' + esc(t(isPinned ? 'gui.ui.card.unpin' : 'gui.ui.card.pin')) + '">' + icon('pin', 13) + '</button>',
+      '<button type="button" class="icon-btn icon-btn-xs" data-action="toggle-hide" data-provider="' + esc(acc.provider) + '" data-account="' + esc(acc.account) + '" data-hidden="' + (isHidden ? '1' : '0') + '" title="' + esc(t(isHidden ? 'gui.ui.card.unhide' : 'gui.ui.card.hide')) + '" aria-label="' + esc(t(isHidden ? 'gui.ui.card.unhide' : 'gui.ui.card.hide')) + '">' + icon(isHidden ? 'eye' : 'eyeOff', 13) + '</button>'
+    ];
+    return '<div class="quota-card-footer">' +
+      '<div class="quota-card-footer-left">' + left.join('') + '</div>' +
+      '<div class="quota-card-footer-right">' + right.join('') + '</div>' +
+      '</div>';
+  }
+
+  function handleToggleAccountPref(providerId, accountName, field, nextVal) {
+    var payload = { provider: providerId, account: accountName };
+    payload[field] = !!nextVal;
+    api('/actions/preferences/accounts', { method: 'POST', body: payload }).then(function (res) {
+      if (res) applyPrefLists(res.pinned_accounts, res.hidden_accounts);
+      updateQuotaDom();
+      showToast(t('gui.ui.card.prefs_saved'));
+    }).catch(function (e) {
+      showToast(errMessage(e), 'error');
+    });
+  }
+
   function quotaResultsHtml() {
     if (state.quota.loading && !state.quota.data) return skeletonCardsHtml();
     if (state.quota.error && !state.quota.data) {
@@ -1188,8 +1939,22 @@
     if (state.quota.error && data) {
       html += inlineErrorHtml(t('gui.ui.overview.error_title'), state.quota.error, 'retry-quota', t('gui.ui.error.retry'));
     }
+    html += recommendedSwitchesHtml(accounts);
+    var hidden = hiddenSet();
+    var pinned = pinnedSet();
+    var hiddenCount = 0;
+    for (var hi = 0; hi < accounts.length; hi++) {
+      if (hidden[accountPrefKey(accounts[hi].provider, accounts[hi].account)]) hiddenCount++;
+    }
+    if (hiddenCount > 0) {
+      html += '<div class="hidden-toggle-row"><button type="button" class="btn btn-quiet btn-small" data-action="toggle-show-hidden">' +
+        icon(state.showHiddenAccounts ? 'eyeOff' : 'eye', 14) +
+        '<span>' + esc(state.showHiddenAccounts ? t('gui.ui.overview.hide_hidden') : t('gui.ui.overview.show_hidden', hiddenCount)) + '</span>' +
+        '</button></div>';
+    }
     var query = state.search.trim();
     var filtered = accounts.filter(function (acc) {
+      if (!state.showHiddenAccounts && hidden[accountPrefKey(acc.provider, acc.account)]) return false;
       return filterMatch(acc, state.overviewFilter) && matchesSearch(acc, query);
     });
     if (filtered.length === 0) {
@@ -1200,9 +1965,22 @@
       html += emptyStateHtml(icon('search', 26), title, '');
       return html;
     }
+    var pinnedCards = [];
     var groups = {};
     GROUP_ORDER.forEach(function (g) { groups[g] = []; });
-    filtered.forEach(function (acc) { groups[groupKeyForAccount(acc)].push(acc); });
+    filtered.forEach(function (acc) {
+      if (pinned[accountPrefKey(acc.provider, acc.account)]) {
+        pinnedCards.push(acc);
+      } else {
+        groups[groupKeyForAccount(acc)].push(acc);
+      }
+    });
+    if (pinnedCards.length) {
+      html += '<section class="quota-group">' +
+        '<h2 class="group-title"><span>' + esc(t('gui.ui.overview.pinned_section')) + '</span><span class="group-count">' + pinnedCards.length + '</span></h2>' +
+        '<div class="quota-grid">' + pinnedCards.map(quotaCardHtml).join('') + '</div>' +
+        '</section>';
+    }
     if (groups.exhausted.length > 1) {
       groups.exhausted.sort(function (a, b) {
         var ta = exhaustedRecoveryMs(a);
@@ -1269,7 +2047,9 @@
   function cardHeadHtml(acc, rightHtml, extraBadges) {
     var display = acc.provider_display || acc.provider_short || acc.provider_code || acc.provider || '';
     var accountLine = accountLineText(acc);
+    var mInfo = managedInfoForQuotaAccount(acc);
     var badges = '';
+    if (mInfo && mInfo.active) badges += '<span class="badge badge-green">' + esc(t('gui.ui.card.active_now')) + '</span>';
     if (acc.plan_type) badges += '<span class="badge badge-blue">' + esc(formatPlanType(acc.plan_type)) + '</span>';
     if (extraBadges) badges += extraBadges;
     if (!badges) badges += modeBadgeHtml(acc.mode);
@@ -1330,6 +2110,7 @@
   }
 
   function quotaCardHtml(acc) {
+    var footer = cardFooterActionsHtml(acc);
     if (acc.error) {
       var errBadge = '<span class="badge badge-red">' + esc(t('gui.ui.card.error_badge')) + '</span>';
       return '<article class="card quota-card error-card">' +
@@ -1338,6 +2119,7 @@
         '<span class="card-error-icon">' + icon('alert', 18) + '</span>' +
         '<div class="card-error-text"><div>' + esc(acc.error) + '</div><div class="card-error-hint">' + esc(t('gui.ui.card.error_retry_hint')) + '</div></div>' +
         '</div>' +
+        footer +
         '</article>';
     }
     if (isExhausted(acc)) {
@@ -1358,7 +2140,7 @@
       return '<article class="card quota-card exhausted-card">' +
         cardHeadHtml(acc, '', '<span class="badge badge-red">' + esc(t('gui.ui.card.exhausted_badge')) + '</span>' + modeBadgeHtml(acc.mode)) +
         (chips ? '<div class="window-chips">' + chips + '</div>' : '') +
-        recovery + note +
+        recovery + note + resetCreditsSummaryHtml(acc) + footer +
         '</article>';
     }
     var quota = acc.quota || {};
@@ -1371,6 +2153,7 @@
         '<div class="balance-label">' + esc(t('gui.ui.card.balance')) + '</div>' +
         '<div class="balance-value">' + esc(noteText || '—') + '</div>' +
         '</div>' +
+        footer +
         '</article>';
     }
     var allWins = accountWindows(acc);
@@ -1386,7 +2169,9 @@
         bodyHtml += '<div class="window-none">' + esc(t('gui.ui.card.window.no_data')) + '</div>';
       }
     }
+    bodyHtml += runwayLineHtml(acc);
     if (quota.note) bodyHtml += '<div class="note-line">' + esc(quota.note) + '</div>';
+    bodyHtml += resetCreditsSummaryHtml(acc);
     var ringFocus = null;
     for (var j = 0; j < meaningful.length; j++) {
       var rem = windowRemaining(meaningful[j].window);
@@ -1397,6 +2182,7 @@
     return '<article class="card quota-card">' +
       cardHeadHtml(acc, right) +
       bodyHtml +
+      footer +
       '</article>';
   }
 
@@ -1440,6 +2226,7 @@
         '</div>' +
         '<div class="chip-row" role="group" aria-label="' + esc(t('gui.ui.overview.filter_label')) + '">' + chipsHtml() + '</div>' +
         '</div>' +
+        '<div id="ov-reminders">' + remindersHtml() + '</div>' +
         '<div id="ov-results">' + quotaResultsHtml() + '</div>' +
         '</div>';
     }
@@ -1457,6 +2244,8 @@
     if (state.screen !== 'app' || state.tab !== 'overview') return;
     var results = document.getElementById('ov-results');
     if (results) results.innerHTML = quotaResultsHtml();
+    var reminders = document.getElementById('ov-reminders');
+    if (reminders) reminders.innerHTML = remindersHtml();
     var stats = document.getElementById('ov-stats');
     if (stats) stats.innerHTML = statsHtml();
     var updated = document.getElementById('ov-updated');
@@ -2102,7 +2891,7 @@
     }
     return '<details class="card maint-card" open>' +
       '<summary class="maint-summary">' +
-      '<div class="maint-summary-text"><span class="maint-title">' + esc(t('gui.ui.sessions.title')) + '</span><span class="maint-desc">' + esc(t('gui.ui.sessions.hint')) + '</span></div>' +
+      '<div class="maint-summary-text"><span class="maint-title">' + esc(t('gui.ui.codex.sessions.friendly_title')) + '</span><span class="maint-desc">' + esc(t('gui.ui.codex.sessions.friendly_desc')) + '</span></div>' +
       '<span class="maint-chevron" aria-hidden="true">' + icon('chevronDown', 18) + '</span>' +
       '</summary>' +
       '<div class="maint-body">' + inner + '</div>' +
@@ -2465,6 +3254,49 @@
     if (!state.alias.loaded && !state.alias.inFlight && !state.alias.error && !state.alias.loading) fetchAlias(false);
   }
 
+  function fetchAutostart(force) {
+    if (state.autostart.loading) return Promise.resolve();
+    if (state.autostart.loaded && !force) return Promise.resolve();
+    state.autostart.loading = true;
+    return api('/autostart').then(function (data) {
+      state.autostart.data = data || { supported: false, enabled: false };
+      state.autostart.loaded = true;
+    }).catch(function () {
+      state.autostart.data = { supported: false, enabled: false };
+    }).then(function () {
+      state.autostart.loading = false;
+      if (state.screen === 'app' && state.tab === 'settings') renderSettings();
+    });
+  }
+
+  function handleToggleAutostart(nextVal) {
+    if (state.autostart.busy) return;
+    state.autostart.busy = true;
+    if (state.screen === 'app' && state.tab === 'settings') renderSettings();
+    api('/actions/autostart', { method: 'POST', body: { enabled: !!nextVal } }).then(function (data) {
+      state.autostart.data = data || { supported: true, enabled: !!nextVal };
+      state.autostart.loaded = true;
+      showToast(t(state.autostart.data.enabled ? 'gui.ui.settings.autostart_enabled' : 'gui.ui.settings.autostart_disabled'), 'success');
+    }).catch(function (e) {
+      showToast(errMessage(e), 'error');
+    }).then(function () {
+      state.autostart.busy = false;
+      if (state.screen === 'app' && state.tab === 'settings') renderSettings();
+    });
+  }
+
+  function autostartCardHtml() {
+    var as = state.autostart;
+    if (!as.loaded && !as.loading) fetchAutostart(false);
+    if (!as.data || !as.data.supported) return '';
+    return '<section class="card settings-card">' +
+      '<div class="settings-row">' +
+      '<div class="settings-row-text"><div class="settings-label">' + esc(t('gui.ui.settings.autostart_title')) + '</div><div class="settings-desc">' + esc(t('gui.ui.settings.autostart_desc')) + '</div></div>' +
+      '<label class="switch"><input type="checkbox" class="switch-input" data-action="toggle-autostart"' + (as.data.enabled ? ' checked' : '') + (as.busy ? ' disabled' : '') + '><span class="switch-track" aria-hidden="true"></span></label>' +
+      '</div>' +
+      '</section>';
+  }
+
   function renderSettings() {
     if (state.screen !== 'app') return;
     var main = document.getElementById('main');
@@ -2483,6 +3315,20 @@
       '</section>';
     var configExists = !!meta.config_exists;
     var keyringOk = !!meta.keyring_available;
+    var remindersSupported = browserRemindersSupported();
+    var remindersActive = browserRemindersActive();
+    var remindersCard = '<section class="card settings-card">' +
+      '<div class="settings-card-head">' +
+      '<div class="settings-row-text"><h2 class="card-title">' + esc(t('gui.ui.reminders.title')) + '</h2><p class="card-desc">' + esc(t('gui.ui.reminders.hint')) + '</p></div>' +
+      '</div>' +
+      '<div class="settings-row">' +
+      '<div class="settings-row-text"><div class="settings-label">' + esc(t('gui.ui.reminders.browser_status', t(remindersActive ? 'gui.ui.reminders.status_on' : 'gui.ui.reminders.status_off'))) + '</div></div>' +
+      '<div class="settings-row-actions">' +
+      '<button type="button" class="btn btn-secondary btn-small" data-action="reminders-enable"' + (!remindersSupported || remindersActive ? ' disabled' : '') + '>' + icon('clock', 15) + '<span>' + esc(t('gui.ui.reminders.browser_enable')) + '</span></button>' +
+      '<button type="button" class="btn btn-secondary btn-small" data-action="reminders-test"' + (!remindersSupported ? ' disabled' : '') + '>' + icon('info', 15) + '<span>' + esc(t('gui.ui.reminders.test')) + '</span></button>' +
+      '</div>' +
+      '</div>' +
+      '</section>';
     var environmentCard = '<section class="card settings-card">' +
       '<h2 class="card-title">' + esc(t('gui.ui.settings.environment')) + '</h2>' +
       '<div class="list-rows">' +
@@ -2522,7 +3368,7 @@
       '</section>';
     main.innerHTML = '<section class="page" id="page-settings">' +
       pageHeaderHtml({ title: t('gui.ui.settings.title'), subtitle: subtitle }) +
-      languageCard + environmentCard + masterCard + updateCardHtml() + cliIntegrationCardHtml() + backupCardHtml() + doctorCard + serverCard +
+      languageCard + autostartCardHtml() + remindersCard + environmentCard + masterCard + updateCardHtml() + cliIntegrationCardHtml() + backupCardHtml() + doctorCard + serverCard +
       '</section>';
     maybeLoadAlias();
   }
@@ -2880,8 +3726,20 @@
     var s = state.sheet;
     var body = '<p class="sheet-desc">' + esc(t('gui.ui.switch.body', s.providerDisplay, s.accountDisplay)) + '</p>' +
       '<div class="impact-list"><div class="impact-item">' + icon('info', 15) + '<span>' + esc(t('gui.ui.switch.hint')) + '</span></div></div>';
-    var footer = '<button type="button" class="btn btn-secondary" data-action="sheet-close">' + esc(t('gui.ui.action.cancel')) + '</button>' +
-      '<button type="button" class="btn btn-primary" data-submit data-action="confirm-switch">' + icon('swap', 16) + '<span>' + esc(t('gui.ui.switch.submit')) + '</span></button>';
+    var footer = '<button type="button" class="btn btn-secondary" data-action="sheet-close">' + esc(t('gui.ui.action.cancel')) + '</button>';
+    if (Array.isArray(s.blockingProcesses) && s.blockingProcesses.length > 0) {
+      var items = s.blockingProcesses.map(function (p) {
+        return '<li><span class="mono">PID ' + esc(String(p.pid || '')) + '</span> · <span class="mono">' + esc(p.command || '') + '</span></li>';
+      }).join('');
+      body += '<div class="notice-box notice-warn">' +
+        '<div class="notice-title">' + esc(t('gui.ui.switch.processes_title', s.blockingProcesses.length)) + '</div>' +
+        '<p class="notice-body">' + esc(t('gui.ui.switch.processes_body')) + '</p>' +
+        '<ul class="notes-list">' + items + '</ul>' +
+        '</div>';
+      footer += '<button type="button" class="btn btn-danger" data-submit data-action="confirm-switch-stop">' + icon('swap', 16) + '<span>' + esc(t('gui.ui.switch.stop_and_switch')) + '</span></button>';
+    } else {
+      footer += '<button type="button" class="btn btn-primary" data-submit data-action="confirm-switch">' + icon('swap', 16) + '<span>' + esc(t('gui.ui.switch.submit')) + '</span></button>';
+    }
     return sheetFrameHtml({ title: t('gui.ui.switch.title'), body: body, footer: footer });
   }
 
@@ -3483,6 +4341,8 @@
       html = aliasInstallSheetHtml();
     } else if (state.sheet.type === 'alias-uninstall') {
       html = aliasUninstallSheetHtml();
+    } else if (state.sheet.type === 'reset-credits') {
+      html = resetCreditsSheetHtml();
     } else if (state.sheet.type === 'completion') {
       html = completionSheetHtml();
     } else if (state.sheet.type === 'backup-import') {
@@ -3932,15 +4792,27 @@
     });
   }
 
-  function handleConfirmSwitch(btn) {
+  function handleConfirmSwitch(btn, stopProcesses) {
     var s = state.sheet;
     if (!s || s.type !== 'switch') return;
+    var payload = { provider: s.provider, account: s.account };
+    if (stopProcesses) {
+      payload.stop_processes = true;
+      payload.confirm = true;
+    }
     withSheetAction(btn, t('gui.ui.switch.working'), function (sheetRef) {
-      return api('/actions/accounts/switch', { method: 'POST', body: { provider: s.provider, account: s.account } }).then(function (data) {
+      return api('/actions/accounts/switch', { method: 'POST', body: payload }).then(function (data) {
         if (state.sheet === sheetRef) closeSheet();
         if (data && data.warning) showToast(data.warning, 'warning');
         else showToast(t('gui.ui.switch.success'), 'success');
         return refreshAfterMutation();
+      }).catch(function (err) {
+        if (err && err.code === 'processes_running' && err.body && Array.isArray(err.body.processes) && state.sheet === sheetRef) {
+          sheetRef.blockingProcesses = err.body.processes;
+          renderSheet(false);
+          return;
+        }
+        throw err;
       });
     });
   }
@@ -4492,6 +5364,20 @@
       switchTab(target.getAttribute('data-tab'));
     } else if (action === 'refresh-quota' || action === 'retry-quota') {
       fetchQuota(true);
+    } else if (action === 'open-reset-credits') {
+      openResetCreditsSheet(String(target.getAttribute('data-account') || ''));
+    } else if (action === 'reset-credits-refresh') {
+      refreshResetCreditsSheet();
+    } else if (action === 'dismiss-reminder') {
+      var reminderKey = target.getAttribute('data-reminder');
+      if (reminderKey) {
+        state.reminders.dismissed[reminderKey] = Date.now();
+        updateQuotaDom();
+      }
+    } else if (action === 'reminders-enable') {
+      enableBrowserReminders();
+    } else if (action === 'reminders-test') {
+      sendTestReminder();
     } else if (action === 'retry-accounts') {
       state.accounts.error = null;
       state.accounts.loading = !state.accounts.data;
@@ -4532,6 +5418,25 @@
         providerDisplay: target.getAttribute('data-provider-display'),
         display: target.getAttribute('data-display')
       });
+    } else if (action === 'toggle-pin') {
+      handleToggleAccountPref(
+        target.getAttribute('data-provider'),
+        target.getAttribute('data-account'),
+        'pinned',
+        target.getAttribute('data-pinned') !== '1'
+      );
+    } else if (action === 'toggle-hide') {
+      handleToggleAccountPref(
+        target.getAttribute('data-provider'),
+        target.getAttribute('data-account'),
+        'hidden',
+        target.getAttribute('data-hidden') !== '1'
+      );
+    } else if (action === 'toggle-show-hidden') {
+      state.showHiddenAccounts = !state.showHiddenAccounts;
+      updateQuotaDom();
+    } else if (action === 'toggle-autostart') {
+      handleToggleAutostart(!!target.checked);
     } else if (action === 'refresh-codex') {
       refreshCodexPage();
     } else if (action === 'retry-codex-sessions') {
@@ -4656,7 +5561,9 @@
     } else if (action === 'confirm-remove-provider') {
       handleConfirmRemoveProvider(target);
     } else if (action === 'confirm-switch') {
-      handleConfirmSwitch(target);
+      handleConfirmSwitch(target, false);
+    } else if (action === 'confirm-switch-stop') {
+      handleConfirmSwitch(target, true);
     } else if (action === 'confirm-quit') {
       handleConfirmQuit(target);
     } else if (action === 'confirm-skip-import') {
@@ -4832,11 +5739,12 @@
     }
   });
 
-  // Auto-refresh quota every 60s only while visible on the Overview tab.
+  // Auto-refresh cached quota every 60s while visible, so reminders can be
+  // evaluated from any page. Network requests still obey the backend TTL,
+  // per-account minimum interval and cooldown.
   setInterval(function () {
     if (state.screen !== 'app' || !state.token) return;
     if (document.visibilityState !== 'visible') return;
-    if (state.tab !== 'overview') return;
     if (!state.meta || state.meta.locked) return;
     if (state.sheet) return;
     if (state.quota.inFlight || state.quota.loading) return;
@@ -4866,6 +5774,26 @@
       try { sessionStorage.setItem(TOKEN_KEY, hashToken); } catch (e) {}
     } else {
       state.token = stored;
+    }
+    if (!state.token && window.go && window.go.main && window.go.main.App && typeof window.go.main.App.GetSessionToken === 'function') {
+      state.screen = 'loading';
+      renderSplash();
+      window.go.main.App.GetSessionToken().then(function (desktopToken) {
+        state.token = String(desktopToken || '').trim();
+        if (!state.token) {
+          state.screen = 'token';
+          state.tokenError = '';
+          renderTokenScreen();
+          return;
+        }
+        try { sessionStorage.setItem(TOKEN_KEY, state.token); } catch (e) {}
+        loadMeta();
+      }).catch(function () {
+        state.screen = 'token';
+        state.tokenError = '';
+        renderTokenScreen();
+      });
+      return;
     }
     if (!state.token) {
       state.screen = 'token';

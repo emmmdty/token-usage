@@ -20,6 +20,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/localtools"
 	"github.com/emmmdty/token-usage/internal/provider"
+	"github.com/emmmdty/token-usage/internal/usagehistory"
 	"github.com/emmmdty/token-usage/internal/version"
 )
 
@@ -150,6 +151,11 @@ func (b *guiBackend) routes() http.Handler {
 	mux.HandleFunc("/api/v1/meta", b.endpoint(http.MethodGet, true, false, b.handleMeta))
 	mux.HandleFunc("/api/v1/session/unlock", b.endpoint(http.MethodPost, true, false, b.handleUnlock))
 	mux.HandleFunc("/api/v1/quota", b.endpoint(http.MethodGet, false, false, b.handleQuota))
+	mux.HandleFunc("/api/v1/quota/cached", b.endpoint(http.MethodGet, false, false, b.handleQuotaCached))
+	mux.HandleFunc("/api/v1/quota/stream", b.endpoint(http.MethodGet, false, false, b.handleQuotaStream))
+	mux.HandleFunc("/api/v1/actions/preferences/accounts", b.endpoint(http.MethodPost, false, true, b.handleAccountPreferences))
+	mux.HandleFunc("/api/v1/autostart", b.endpoint(http.MethodGet, true, false, b.handleAutostartStatus))
+	mux.HandleFunc("/api/v1/actions/autostart", b.endpoint(http.MethodPost, false, true, b.handleAutostartSet))
 	mux.HandleFunc("/api/v1/accounts", b.endpoint(http.MethodGet, false, false, b.handleAccounts))
 	mux.HandleFunc("/api/v1/catalog", b.endpoint(http.MethodGet, true, false, b.handleCatalog))
 	mux.HandleFunc("/api/v1/actions/import/scan", b.endpoint(http.MethodPost, false, false, b.handleImportScan))
@@ -192,6 +198,8 @@ type guiMetaResponse struct {
 	FirstScanDone          bool              `json:"first_scan_done"`
 	AccountCount           int               `json:"account_count"`
 	Thresholds             guiThresholds     `json:"thresholds"`
+	PinnedAccounts         []string          `json:"pinned_accounts"`
+	HiddenAccounts         []string          `json:"hidden_accounts"`
 	Messages               map[string]string `json:"messages"`
 }
 
@@ -227,6 +235,8 @@ func (b *guiBackend) handleMeta(w http.ResponseWriter, r *http.Request, cfg *con
 		FirstScanDone:          cfg.FirstScanDone,
 		AccountCount:           len(unifiedAccountRefs(cfg, "")),
 		Thresholds:             guiThresholds{Warning: warning, Danger: danger},
+		PinnedAccounts:         cloneStringSliceNonNil(cfg.PinnedAccounts),
+		HiddenAccounts:         cloneStringSliceNonNil(cfg.HiddenAccounts),
 		Messages:               msgs,
 	})
 }
@@ -262,9 +272,13 @@ func (b *guiBackend) handleUnlock(w http.ResponseWriter, r *http.Request, cfg *c
 // --- GET /api/v1/quota ------------------------------------------------------
 
 type guiQuotaResponse struct {
-	Version   string          `json:"version"`
-	FetchedAt string          `json:"fetched_at"`
-	Accounts  []accountResult `json:"accounts"`
+	Version        string                          `json:"version"`
+	Cached         bool                            `json:"cached,omitempty"`
+	FetchedAt      string                          `json:"fetched_at,omitempty"`
+	Accounts       []accountResult                 `json:"accounts"`
+	Runways        map[string]*usagehistory.Runway `json:"runways,omitempty"`
+	PinnedAccounts []string                        `json:"pinned_accounts,omitempty"`
+	HiddenAccounts []string                        `json:"hidden_accounts,omitempty"`
 }
 
 func sanitizeGUIQuotaResult(r accountResult) accountResult {
@@ -310,9 +324,12 @@ func (b *guiBackend) handleQuota(w http.ResponseWriter, r *http.Request, cfg *co
 		accounts = append(accounts, sanitizeGUIQuotaResult(res))
 	}
 	writeJSON(w, http.StatusOK, guiQuotaResponse{
-		Version:   "2",
-		FetchedAt: time.Now().UTC().Format(time.RFC3339),
-		Accounts:  accounts,
+		Version:        "2",
+		FetchedAt:      time.Now().UTC().Format(time.RFC3339),
+		Accounts:       accounts,
+		Runways:        computeRunwaysForAccounts(accounts, time.Now().UTC()),
+		PinnedAccounts: cloneStringSliceNonNil(cfg.PinnedAccounts),
+		HiddenAccounts: cloneStringSliceNonNil(cfg.HiddenAccounts),
 	})
 }
 

@@ -37,6 +37,8 @@ var (
 	noColor         bool
 	langFlag        string
 	refreshCache    bool
+	cachedOnly      bool
+	quietRefresh    bool
 	updateCheckOnly bool
 )
 
@@ -527,6 +529,9 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&outputFile, "output", "o", "", "output to file")
 	rootCmd.PersistentFlags().BoolVar(&noColor, "no-color", false, "disable color output")
 	rootCmd.PersistentFlags().BoolVar(&refreshCache, "refresh", false, "bypass short-lived quota caches")
+	rootCmd.PersistentFlags().BoolVarP(&cachedOnly, "cached", "c", false, "show the cached quota snapshot immediately without network requests")
+	rootCmd.PersistentFlags().BoolVar(&quietRefresh, "quiet-refresh", false, "silently refresh the local quota snapshot cache")
+	_ = rootCmd.PersistentFlags().MarkHidden("quiet-refresh")
 	rootCmd.PersistentFlags().StringVar(&langFlag, "lang", "", "set display language (en|zh) for this run")
 	rootCmd.ValidArgsFunction = completeUnifiedAccountArgs(false)
 	updateCmd.Flags().BoolVar(&updateCheckOnly, "check", false, i18n.T("flag.check"))

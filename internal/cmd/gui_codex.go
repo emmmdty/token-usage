@@ -84,6 +84,91 @@ func guiCodexDaemonName(state codex.DaemonState) string {
 	return display.SanitizeControl(name)
 }
 
+type guiCodexResetCredit struct {
+	Status      string `json:"status,omitempty"`
+	ResetType   string `json:"reset_type,omitempty"`
+	GrantedAt   string `json:"granted_at,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type guiCodexResetCreditsResponse struct {
+	AccountDisplay string                `json:"account_display,omitempty"`
+	AvailableCount int                   `json:"available_count"`
+	NearestExpiry  string                `json:"nearest_expiry,omitempty"`
+	Credits        []guiCodexResetCredit `json:"credits"`
+}
+
+func guiCodexResetTime(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// handleCodexResetCredits exposes read-only reset-credit details for one
+// Codex account. It uses the same credential resolution, lock, pacer,
+// minimum interval and cooldown as quota queries; it never consumes a card.
+func (b *guiBackend) handleCodexResetCredits(w http.ResponseWriter, r *http.Request, cfg *config.Config, cfgPath string) {
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	if account == "" {
+		writeGUIError(w, newGUIError(http.StatusBadRequest, i18n.T("gui.api.account_name_invalid"), "bad_request"))
+		return
+	}
+	targets, _, err := buildTargets(cfg, "codex", account)
+	if err != nil {
+		writeGUIError(w, newGUIError(http.StatusBadRequest, display.SanitizeControl(err.Error()), "codex_failed"))
+		return
+	}
+	var chosen *queryTarget
+	for i := range targets {
+		t := &targets[i]
+		if t.ProviderID != "codex" || t.resetQuery == nil {
+			continue
+		}
+		if t.Account == account {
+			chosen = t
+			break
+		}
+		if chosen == nil {
+			chosen = t
+		}
+	}
+	if chosen == nil {
+		writeGUIError(w, newGUIError(http.StatusNotFound, i18n.T("gui.api.account_not_found"), "account_not_found"))
+		return
+	}
+	if r.URL.Query().Get("refresh") == "1" {
+		b.quotaMu.Lock()
+		defer b.quotaMu.Unlock()
+		provider.SetForceRefresh(true)
+		defer provider.SetForceRefresh(false)
+	}
+	details, err := chosen.resetQuery()
+	if err != nil {
+		writeGUIError(w, newGUIError(http.StatusBadGateway, display.SanitizeControl(err.Error()), "codex_reset_failed"))
+		return
+	}
+	resp := guiCodexResetCreditsResponse{
+		AccountDisplay: display.SanitizeControl(chosen.AccountLabel),
+		AvailableCount: details.AvailableCount,
+		NearestExpiry:  guiCodexResetTime(details.NearestExpiry),
+		Credits:        make([]guiCodexResetCredit, 0, len(details.Credits)),
+	}
+	for _, c := range details.Credits {
+		resp.Credits = append(resp.Credits, guiCodexResetCredit{
+			Status:      display.SanitizeControl(c.Status),
+			ResetType:   display.SanitizeControl(c.ResetType),
+			GrantedAt:   guiCodexResetTime(c.GrantedAt),
+			ExpiresAt:   guiCodexResetTime(c.ExpiresAt),
+			Title:       display.SanitizeControl(c.Title),
+			Description: display.SanitizeControl(c.Description),
+		})
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (b *guiBackend) handleCodexOverview(w http.ResponseWriter, r *http.Request, cfg *config.Config, cfgPath string) {
 	mgr, err := newCodexManager(cfg)
 	if err != nil {

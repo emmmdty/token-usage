@@ -5,7 +5,10 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/fsutil"
@@ -51,6 +54,83 @@ type Config struct {
 	// ScanWindows optionally includes Windows-side configs when running
 	// inside WSL. Nil means the user has not been asked yet.
 	ScanWindows *bool `yaml:"scan_windows,omitempty"`
+	// PinnedAccounts holds "provider/account" keys surfaced at the top of
+	// overview and statusline views.
+	PinnedAccounts []string `yaml:"pinned_accounts,omitempty"`
+	// HiddenAccounts holds "provider/account" keys collapsed/hidden from the
+	// default overview view.
+	HiddenAccounts []string `yaml:"hidden_accounts,omitempty"`
+	// WorkspaceBindings maps project directory prefixes to preferred managed
+	// Codex / Antigravity account names.
+	WorkspaceBindings []WorkspaceBinding `yaml:"workspace_bindings,omitempty"`
+}
+
+// WorkspaceBinding pins preferred managed accounts (e.g. codex -> work,
+// antigravity -> studio) to a project directory prefix.
+type WorkspaceBinding struct {
+	Path     string            `yaml:"path"`
+	Accounts map[string]string `yaml:"accounts"`
+}
+
+// NormalizeWorkspacePath returns a cleaned path representation suitable for
+// prefix matching on the current platform.
+func NormalizeWorkspacePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = expandUserPath(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return filepath.Clean(p)
+}
+
+func workspacePathMatches(dir, prefix string) bool {
+	if dir == "" || prefix == "" {
+		return false
+	}
+	d := NormalizeWorkspacePath(dir)
+	p := NormalizeWorkspacePath(prefix)
+	if runtime.GOOS == "windows" {
+		d = strings.ToLower(d)
+		p = strings.ToLower(p)
+	}
+	if d == p {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(p, sep) {
+		p += sep
+	}
+	return strings.HasPrefix(d, p)
+}
+
+// MatchWorkspaceBinding returns the deepest (longest-path) workspace binding
+// covering dir, or (nil, false) when none matches.
+func (c *Config) MatchWorkspaceBinding(dir string) (*WorkspaceBinding, bool) {
+	if c == nil || len(c.WorkspaceBindings) == 0 || strings.TrimSpace(dir) == "" {
+		return nil, false
+	}
+	var best *WorkspaceBinding
+	bestLen := -1
+	for i := range c.WorkspaceBindings {
+		wb := &c.WorkspaceBindings[i]
+		if len(wb.Accounts) == 0 {
+			continue
+		}
+		if workspacePathMatches(dir, wb.Path) {
+			normLen := len(NormalizeWorkspacePath(wb.Path))
+			if normLen > bestLen {
+				bestLen = normLen
+				best = wb
+			}
+		}
+	}
+	if best == nil {
+		return nil, false
+	}
+	return best, true
 }
 
 // PresetProvider is a built-in provider (opencode, claude, codex,

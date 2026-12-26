@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"path"
@@ -21,6 +22,17 @@ import (
 
 //go:embed assets
 var assetsFS embed.FS
+
+// AssetsFS returns the embedded frontend assets rooted at the assets directory
+// (index.html, app.css, app.js, icon.svg) so desktop shells can reuse them
+// without duplicating static files.
+func AssetsFS() fs.FS {
+	sub, err := fs.Sub(assetsFS, "assets")
+	if err != nil {
+		return assetsFS
+	}
+	return sub
+}
 
 const (
 	quitPath = "/api/v1/actions/quit"

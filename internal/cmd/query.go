@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 	"unicode"
 
@@ -36,6 +37,7 @@ type queryTarget struct {
 	Mode         providerMode
 	Name         string // row name: short display, plus " · account" when ambiguous
 	query        func() (*provider.Usage, error)
+	resetQuery   func() (*provider.CodexResetCredits, error)
 }
 
 // displayName maps a provider id + plan to its human-readable name.
@@ -306,49 +308,8 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	}
 	var codexManager *codex.Manager
 	var managedCodex []managedCodexEntry
-	if cx, ok := cfg.Providers["codex"]; ok && cx.Enabled && (providerFilter == "" || providerFilter == "codex") {
-		if mgr, err := codex.NewManager(cfg); err == nil {
-			codexManager = mgr
-			var activeDoc *codex.AuthDoc
-			if _, doc, err := codex.ReadAuthFile(mgr.ActivePath); err == nil {
-				activeDoc = doc
-			}
-			localActiveNames := codexActiveLocalAccounts(cfg, mgr.ActivePath)
-			stored, storeNotes, listErr := mgr.Store.ListAccounts()
-			for _, n := range storeNotes {
-				notes = append(notes, "codex/store: "+n)
-			}
-			if listErr != nil {
-				notes = append(notes, fmt.Sprintf("codex/store: %v", listErr))
-			} else {
-				for _, sa := range stored {
-					if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
-						continue
-					}
-					path := sa.Path
-					if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
-						path = mgr.ActivePath
-						coveredByConfig := false
-						for name := range localActiveNames {
-							if accountFilter == "" || matchAccount(name, accountFilter) {
-								coveredByConfig = true
-								break
-							}
-						}
-						if coveredByConfig {
-							continue
-						}
-					}
-					managedCodex = append(managedCodex, managedCodexEntry{acct: sa, path: path})
-				}
-			}
-		}
-	}
+	var codexNotes []string
 
-	// Managed agy snapshots behave like managed Codex accounts: they live
-	// outside config.yaml and are included automatically while the
-	// antigravity provider is enabled. The active identity is skipped when a
-	// config local antigravity account already queries the active login.
 	type managedAgyEntry struct {
 		acct     agy.StoredAccount
 		seedRaw  []byte
@@ -356,73 +317,129 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	}
 	var agyManager *agy.Manager
 	var managedAgy []managedAgyEntry
-	if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && (providerFilter == "" || providerFilter == "antigravity") {
-		if mgr, err := agy.NewManager(cfg); err == nil {
-			agyManager = mgr
-			activeRaw, activeDoc, _, activeErr := mgr.ReadActive()
-			if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
-				notes = append(notes, "agy/store: "+activeErr.Error())
-			}
-			localActiveNames := agyActiveLocalAccounts(cfg)
-			stored, storeNotes, listErr := mgr.Store.ListAccounts()
-			for _, n := range storeNotes {
-				notes = append(notes, "agy/store: "+n)
-			}
-			if listErr != nil {
-				notes = append(notes, fmt.Sprintf("agy/store: %v", listErr))
-			} else {
-				for _, sa := range stored {
-					if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
-						continue
-					}
-					entry := managedAgyEntry{acct: sa}
-					if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
-						coveredByConfig := false
-						for name := range localActiveNames {
-							if accountFilter == "" || matchAccount(name, accountFilter) {
-								coveredByConfig = true
-								break
-							}
-						}
-						if coveredByConfig {
+	var agyNotes []string
+
+	var mgrWG sync.WaitGroup
+	if cx, ok := cfg.Providers["codex"]; ok && cx.Enabled && (providerFilter == "" || providerFilter == "codex") {
+		mgrWG.Add(1)
+		go func() {
+			defer mgrWG.Done()
+			if mgr, err := codex.NewManager(cfg); err == nil {
+				codexManager = mgr
+				var activeDoc *codex.AuthDoc
+				if _, doc, err := codex.ReadAuthFile(mgr.ActivePath); err == nil {
+					activeDoc = doc
+				}
+				localActiveNames := codexActiveLocalAccounts(cfg, mgr.ActivePath)
+				stored, storeNotes, listErr := mgr.Store.ListAccounts()
+				for _, n := range storeNotes {
+					codexNotes = append(codexNotes, "codex/store: "+n)
+				}
+				if listErr != nil {
+					codexNotes = append(codexNotes, fmt.Sprintf("codex/store: %v", listErr))
+				} else {
+					for _, sa := range stored {
+						if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
 							continue
 						}
-						entry.isActive = true
-						entry.seedRaw = activeRaw
+						path := sa.Path
+						if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
+							path = mgr.ActivePath
+							coveredByConfig := false
+							for name := range localActiveNames {
+								if accountFilter == "" || matchAccount(name, accountFilter) {
+									coveredByConfig = true
+									break
+								}
+							}
+							if coveredByConfig {
+								continue
+							}
+						}
+						managedCodex = append(managedCodex, managedCodexEntry{acct: sa, path: path})
 					}
-					managedAgy = append(managedAgy, entry)
 				}
 			}
-		} else {
-			notes = append(notes, fmt.Sprintf("agy/store: %v", err))
-		}
+		}()
 	}
 
-	// Count accounts per provider so single-account providers can omit the
-	// account suffix in display names.
+	// Managed agy snapshots behave like managed Codex accounts: they live
+	// outside config.yaml and are included automatically while the
+	// antigravity provider is enabled. The active identity is skipped when a
+	// config local antigravity account already queries the active login.
+	if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && (providerFilter == "" || providerFilter == "antigravity") {
+		mgrWG.Add(1)
+		go func() {
+			defer mgrWG.Done()
+			if mgr, err := agy.NewManager(cfg); err == nil {
+				agyManager = mgr
+				activeRaw, activeDoc, _, activeErr := mgr.ReadActive()
+				if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
+					agyNotes = append(agyNotes, "agy/store: "+activeErr.Error())
+				}
+				localActiveNames := agyActiveLocalAccounts(cfg)
+				stored, storeNotes, listErr := mgr.Store.ListAccounts()
+				for _, n := range storeNotes {
+					agyNotes = append(agyNotes, "agy/store: "+n)
+				}
+				if listErr != nil {
+					agyNotes = append(agyNotes, fmt.Sprintf("agy/store: %v", listErr))
+				} else {
+					for _, sa := range stored {
+						if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
+							continue
+						}
+						entry := managedAgyEntry{acct: sa}
+						if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
+							coveredByConfig := false
+							for name := range localActiveNames {
+								if accountFilter == "" || matchAccount(name, accountFilter) {
+									coveredByConfig = true
+									break
+								}
+							}
+							if coveredByConfig {
+								continue
+							}
+							entry.isActive = true
+							entry.seedRaw = activeRaw
+						}
+						managedAgy = append(managedAgy, entry)
+					}
+				}
+			} else {
+				agyNotes = append(agyNotes, fmt.Sprintf("agy/store: %v", err))
+			}
+		}()
+	}
+
+	// Collect matching config accounts and resolve their credentials in
+	// parallel (opencode auth export, keyring reads, local file probes) so
+	// slow local sources do not serialize startup before network calls begin.
+	type configCandidate struct {
+		pa       config.ProviderAccount
+		custom   *config.CustomProvider
+		fullName string
+		short    string
+	}
+	allAccounts := cfg.AllAccounts()
 	accountCount := map[string]int{}
-	for _, pa := range cfg.AllAccounts() {
+	for _, pa := range allAccounts {
 		accountCount[pa.ProviderID]++
 	}
-	if len(managedCodex) > 0 {
-		accountCount["codex"] += len(managedCodex)
-	}
-	if len(managedAgy) > 0 {
-		accountCount["antigravity"] += len(managedAgy)
-	}
-
-	for _, pa := range cfg.AllAccounts() {
+	candidates := make([]configCandidate, 0, len(allAccounts))
+	for _, pa := range allAccounts {
 		if providerFilter != "" && pa.ProviderID != providerFilter {
 			continue
 		}
 		if accountFilter != "" && !matchAccount(pa.Account, accountFilter) {
 			continue
 		}
-
 		enabled := false
 		var custom *config.CustomProvider
 		if c, ok := cfg.Custom[pa.ProviderID]; ok {
-			custom = &c
+			cCopy := c
+			custom = &cCopy
 			enabled = c.Enabled
 		} else if p, ok := cfg.Providers[pa.ProviderID]; ok {
 			enabled = p.Enabled
@@ -430,7 +447,6 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		if !enabled {
 			continue
 		}
-
 		fullName := displayName(pa.ProviderID, pa.Data.Plan, custom)
 		short := presetShortName(pa.ProviderID, pa.Data.Plan)
 		if custom != nil {
@@ -438,70 +454,124 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			fullName = providerDisplayName(cfg, pa.ProviderID)
 			short = providerShortName(cfg, pa.ProviderID)
 		}
-		name := short
-		if accountCount[pa.ProviderID] > 1 {
-			name = short + " · " + display.MaskAccount(pa.Account)
-		}
+		candidates = append(candidates, configCandidate{
+			pa:       pa,
+			custom:   custom,
+			fullName: fullName,
+			short:    short,
+		})
+	}
 
-		mkQuery := func() (func() (*provider.Usage, error), error) {
-			switch {
-			case custom != nil:
-				return resolveCustomKey(*custom, pa.ProviderID, pa.Account)
-			case pa.Data.Source == config.SourceArkcli:
-				if pa.ProviderID != "volcengine" {
-					return nil, fmt.Errorf("%s", i18n.T("error.query.arkcli_source_only"))
-				}
-				if !arkcliAvailable() {
-					return nil, errors.New(i18n.T("provider.volcengine.arkcli_required"))
-				}
-				// Credential-free: arkcli's login state (selected via the
-				// account's profile) is the credential.
-				acc := cfg.Providers["volcengine"].Accounts[pa.Account]
-				plan, profile := volcenginePlanProfile(cfg, pa.Account)
-				p := provider.NewVolcengineProvider("", plan, profile, acc.ArkcliHome)
-				return func() (*provider.Usage, error) { return p.GetUsage() }, nil
-			case pa.Data.Source == config.SourceLocal, pa.Data.Source == config.SourceCLI:
-				// Both read a credential owned by an official tool; the
-				// local resolver picks the reader by provider id.
-				return resolveLocalKey(cfg, pa.ProviderID, pa.Account)
-			default:
-				key, err := resolveStoredKey(pa.ProviderID, pa.Account)
-				if err != nil {
-					return nil, err
-				}
-				if pa.ProviderID == "volcengine" {
-					acc := cfg.Providers["volcengine"].Accounts[pa.Account]
-					plan, profile := volcenginePlanProfile(cfg, pa.Account)
-					p := provider.NewVolcengineProvider(key, plan, profile, acc.ArkcliHome)
-					return func() (*provider.Usage, error) { return p.GetUsage() }, nil
-				}
-				if q, ok := provider.LookupKeyQuery(pa.ProviderID); ok {
-					endpoint := ""
-					if p, ok := cfg.Providers[pa.ProviderID]; ok {
-						endpoint = p.Endpoint
+	type resolvedConfigTarget struct {
+		query      func() (*provider.Usage, error)
+		resetQuery func() (*provider.CodexResetCredits, error)
+		note       string
+	}
+	resolved := make([]resolvedConfigTarget, len(candidates))
+	if len(candidates) > 0 {
+		resolveSem := make(chan struct{}, 8)
+		var resWG sync.WaitGroup
+		for i, cand := range candidates {
+			resWG.Add(1)
+			go func(idx int, c configCandidate) {
+				defer resWG.Done()
+				resolveSem <- struct{}{}
+				defer func() { <-resolveSem }()
+
+				pa := c.pa
+				custom := c.custom
+				var (
+					q   func() (*provider.Usage, error)
+					err error
+				)
+				switch {
+				case custom != nil:
+					q, err = resolveCustomKey(*custom, pa.ProviderID, pa.Account)
+				case pa.Data.Source == config.SourceArkcli:
+					if pa.ProviderID != "volcengine" {
+						err = fmt.Errorf("%s", i18n.T("error.query.arkcli_source_only"))
+					} else if !arkcliAvailable() {
+						err = errors.New(i18n.T("provider.volcengine.arkcli_required"))
+					} else {
+						// Credential-free: arkcli's login state (selected via
+						// the account's profile) is the credential.
+						acc := cfg.Providers["volcengine"].Accounts[pa.Account]
+						plan, profile := volcenginePlanProfile(cfg, pa.Account)
+						p := provider.NewVolcengineProvider("", plan, profile, acc.ArkcliHome)
+						q = func() (*provider.Usage, error) { return p.GetUsage() }
 					}
-					return func() (*provider.Usage, error) { return q(key, endpoint) }, nil
+				case pa.Data.Source == config.SourceLocal, pa.Data.Source == config.SourceCLI:
+					// Both read a credential owned by an official tool; the
+					// local resolver picks the reader by provider id.
+					q, err = resolveLocalKey(cfg, pa.ProviderID, pa.Account)
+				default:
+					var key string
+					key, err = resolveStoredKey(pa.ProviderID, pa.Account)
+					if err == nil {
+						if pa.ProviderID == "volcengine" {
+							acc := cfg.Providers["volcengine"].Accounts[pa.Account]
+							plan, profile := volcenginePlanProfile(cfg, pa.Account)
+							p := provider.NewVolcengineProvider(key, plan, profile, acc.ArkcliHome)
+							q = func() (*provider.Usage, error) { return p.GetUsage() }
+						} else if kq, ok := provider.LookupKeyQuery(pa.ProviderID); ok {
+							endpoint := ""
+							if p, ok := cfg.Providers[pa.ProviderID]; ok {
+								endpoint = p.Endpoint
+							}
+							q = func() (*provider.Usage, error) { return kq(key, endpoint) }
+						} else {
+							err = fmt.Errorf("%s", i18n.T("error.query.no_query_impl", pa.ProviderID))
+						}
+					}
 				}
-				return nil, fmt.Errorf("%s", i18n.T("error.query.no_query_impl", pa.ProviderID))
-			}
+				if err != nil {
+					resolved[idx].note = fmt.Sprintf("%s/%s: %v", pa.ProviderID, display.MaskAccount(pa.Account), err)
+					return
+				}
+				resolved[idx].query = q
+				if pa.ProviderID == "codex" {
+					if rq, rqErr := codexResetQueryForAccount(cfg, pa.Account); rqErr == nil {
+						resolved[idx].resetQuery = rq
+					}
+				}
+			}(i, cand)
 		}
+		resWG.Wait()
+	}
 
-		query, err := mkQuery()
-		if err != nil {
-			notes = append(notes, fmt.Sprintf("%s/%s: %v", pa.ProviderID, display.MaskAccount(pa.Account), err))
+	mgrWG.Wait()
+	notes = append(notes, codexNotes...)
+	notes = append(notes, agyNotes...)
+
+	if len(managedCodex) > 0 {
+		accountCount["codex"] += len(managedCodex)
+	}
+	if len(managedAgy) > 0 {
+		accountCount["antigravity"] += len(managedAgy)
+	}
+
+	for i, cand := range candidates {
+		res := resolved[i]
+		if res.note != "" {
+			notes = append(notes, res.note)
 			continue
 		}
-
+		pa := cand.pa
+		name := cand.short
+		if accountCount[pa.ProviderID] > 1 {
+			name = cand.short + " · " + display.MaskAccount(pa.Account)
+		}
 		targets = append(targets, queryTarget{
 			ProviderID:   pa.ProviderID,
 			Account:      pa.Account,
-			Display:      fullName,
-			ShortDisplay: short,
+			Display:      cand.fullName,
+			ShortDisplay: cand.short,
 			AccountLabel: display.MaskAccount(pa.Account),
 			Plan:         pa.Data.Plan,
 			Mode:         providerModeOf(cfg, pa.ProviderID),
 			Name:         name,
-			query:        query,
+			query:        res.query,
+			resetQuery:   res.resetQuery,
 		})
 	}
 
@@ -524,6 +594,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				p := provider.NewCodexProviderWithEndpoint(path, endpoint)
 				return p.GetUsage()
 			}
+			resetQuery := func() (*provider.CodexResetCredits, error) {
+				p := provider.NewCodexProviderWithEndpoint(path, endpoint)
+				return p.GetResetCredits()
+			}
 			targets = append(targets, queryTarget{
 				ProviderID:   "codex",
 				Account:      accountName,
@@ -534,6 +608,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				Mode:         providerModeOf(cfg, "codex"),
 				Name:         name,
 				query:        query,
+				resetQuery:   resetQuery,
 			})
 		}
 	}
@@ -580,6 +655,57 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	}
 	assignProviderCodes(targets)
 	return targets, notes, nil
+}
+
+// codexResetQueryForAccount builds the read-only reset-credit detail closure
+// for one configured Codex account. It mirrors the credential resolution in
+// resolveLocalKey/buildTargets so the detail endpoint uses the same account
+// identity and endpoint as the quota response.
+func codexResetQueryForAccount(cfg *config.Config, account string) (func() (*provider.CodexResetCredits, error), error) {
+	preset, ok := cfg.Providers["codex"]
+	if !ok {
+		return nil, errors.New(i18n.T("error.query.provider_no_local", "codex"))
+	}
+	acc, ok := preset.Accounts[account]
+	if !ok {
+		return nil, fmt.Errorf("%s", i18n.T("gui.api.account_not_found"))
+	}
+	endpoint := preset.Endpoint
+	if acc.LocalTool != "" {
+		secret, kind, err := localtools.Resolve(acc)
+		if err != nil {
+			return nil, err
+		}
+		if kind != localtools.KindOAuth {
+			return nil, errors.New(i18n.T("error.query.local_not_oauth", "codex"))
+		}
+		return func() (*provider.CodexResetCredits, error) {
+			return provider.NewCodexProviderWithToken(secret, endpoint).GetResetCredits()
+		}, nil
+	}
+	if acc.Source == config.SourceLocal || acc.Source == config.SourceCLI {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("%s", i18n.T("error.query.home", err))
+		}
+		credPath := preset.CredentialPath("codex", home)
+		if credPath == "" {
+			return nil, fmt.Errorf("%s", i18n.T("error.query.no_cred_path", "codex"))
+		}
+		if _, err := os.Stat(credPath); err != nil {
+			return nil, fmt.Errorf("%s", i18n.T("error.query.local_not_found", credPath))
+		}
+		return func() (*provider.CodexResetCredits, error) {
+			return provider.NewCodexProviderWithEndpoint(credPath, endpoint).GetResetCredits()
+		}, nil
+	}
+	key, err := resolveStoredKey("codex", account)
+	if err != nil {
+		return nil, err
+	}
+	return func() (*provider.CodexResetCredits, error) {
+		return provider.NewCodexProviderWithToken(key, endpoint).GetResetCredits()
+	}, nil
 }
 
 // agyActiveLocalAccounts returns config antigravity account names whose
@@ -732,6 +858,13 @@ var (
 )
 
 func runQueryTargets(cfg *config.Config, targets []queryTarget) []queryResult {
+	return runQueryTargetsStream(cfg, targets, nil)
+}
+
+// runQueryTargetsStream runs all targets concurrently and invokes onResult
+// on the collector goroutine as each target finishes (or times out). The
+// returned slice stays in the stable target order.
+func runQueryTargetsStream(cfg *config.Config, targets []queryTarget, onResult func(idx int, res queryResult, done, total int)) []queryResult {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -765,18 +898,26 @@ func runQueryTargets(cfg *config.Config, targets []queryTarget) []queryResult {
 		}(i)
 	}
 
-	for done := 0; done < len(targets); {
+	total := len(targets)
+	for done := 0; done < total; {
 		select {
 		case msg := <-msgs:
 			results[msg.idx] = msg.res
 			completed[msg.idx] = true
 			done++
+			if onResult != nil {
+				onResult(msg.idx, msg.res, done, total)
+			}
 		case <-deadline:
 			for i := range results {
 				if !completed[i] {
 					results[i] = queryResult{
 						Target: targets[i],
 						Err:    fmt.Errorf("%s", i18n.T("error.query.timeout", queryOverallTimeout)),
+					}
+					done++
+					if onResult != nil {
+						onResult(i, results[i], done, total)
 					}
 				}
 			}

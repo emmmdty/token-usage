@@ -15,10 +15,18 @@ live in [`architecture.md`](architecture.md).
 
 ## Command and lifecycle
 
-- Command: `token-usage gui` with alias `web`.
-- Flags: `--port <int>` (default `0` picks a free ephemeral port),
-  `--no-open` (do not launch the browser). Global `--lang` and `--no-color`
-  are accepted.
+- Command: `token-usage gui` with alias `web`, plus resident `token-usage tray` (aliases `daemon`, `bg`).
+- Flags (`gui`): `--port <int>` (default `0` picks a free ephemeral port),
+  `--no-open` (do not launch the browser), `--app` (open in a standalone
+  chromeless Edge/Chrome `--app=` window when available, falling back to the
+  default browser). Global `--lang` and `--no-color` are accepted.
+- Resident mode (`tray`): acquires a single-instance lock
+  (`~/.config/token-usage/cache/tray.lock`), hosts the same loopback GUI
+  server, periodically warms `overview-snapshot.json` (`--interval`, default
+  `5m`, min `1m`), and sends deduplicated OS notifications (Windows tray
+  balloon / Linux `notify-send`, disable with `--no-notify`). On Windows,
+  `tray` attaches a pure-Go Win32 system tray icon with left-click standalone
+  dashboard launch and right-click Codex/agy quick switching.
 - Startup:
   1. The command sets the master-password prompt callback to return
      `auth.ErrMasterPasswordLocked`, so a locked vault never tries to read the
@@ -40,6 +48,17 @@ live in [`architecture.md`](architecture.md).
   `cmd.exe /c start "" <url>`, then falls back to the Linux path. The process
   is started with `exec.Command` without shell concatenation of the URL, and
   the server does not wait for the browser to exit.
+
+- **Standalone Wails v2 Desktop App (`desktop/`)**: lives in an isolated Go
+  sub-module (`desktop/go.mod`) importing `desktopcore`, reusing 100% of the
+  embedded frontend assets (`internal/webui/assets`) and authenticated
+  `/api/v1/*` backend without pulling Wails or CGO into the CLI binary. On
+  boot, the WebView retrieves the per-process random token via the Wails IPC
+  binding `App.GetSessionToken()` (never exposed to any external browser),
+  closing the window hides it to the system tray, and Settings exposes a
+  one-click **Launch at login** toggle (`GET /api/v1/autostart`,
+  `POST /api/v1/actions/autostart`; Windows `HKCU\...\Run` and Linux
+  `~/.config/autostart/token-usage.desktop`).
 
 ## Architecture
 
@@ -178,9 +197,9 @@ external fonts, styles, scripts, or images.
   plain local reads: `/quota` queries providers (with the normal short-lived
   caches, bypassed by `?refresh=1` up to per-account minimum intervals),
   `/update/check` contacts GitHub Releases, `/doctor` runs its network
-  reachability check, and `/codex`, `/agy`, and `/codex/sessions` inspect
-  daemon/process/session state read-only. `POST /actions/import/scan` is also
-  read-only.
+  reachability check, and `/codex`, `/codex/reset-credits`, `/agy`, and
+  `/codex/sessions` inspect daemon/process/session state and cached quota
+  metadata read-only. `POST /actions/import/scan` is also read-only.
 - **Write actions**: writes reuse existing CLI paths: cross-process locks,
   atomic 0600 writes, rollback on save failures (including secret deletion),
   same name validation, and process/daemon checks for managed Codex/agy
@@ -271,7 +290,10 @@ files (see network exceptions above).
 | --- | --- | --- |
 | `GET /meta` | UI bootstrap metadata | No lock; loads config read-only. Returns version, language/languages, platform/is_wsl, config path/existence, keyring/master-password state, first-scan flag, visible account count, color thresholds, and `gui.*` messages. |
 | `POST /session/unlock` | Unlock master password | No lock. Body `{"password":"..."}`; validates/caches in memory via `auth.SubmitMasterPassword`. |
-| `GET /quota` | Quota overview | Optional `?refresh=1` bypasses short-lived caches (respecting per-account minimum intervals). Serializes concurrently with a mutex because the force-refresh flag is process-global; resets it after the request. |
+| `GET /quota` | Quota overview | Optional `?refresh=1` bypasses short-lived caches (respecting per-account minimum intervals). Serializes concurrently with a mutex because the force-refresh flag is process-global; resets it after the request. Includes optional `runways`, `pinned_accounts`, and `hidden_accounts`. |
+| `GET /quota/cached` | Cached quota snapshot | Strictly read-only; returns the last sanitized overview snapshot from disk without making network calls (`cached: false` when absent). |
+| `GET /quota/stream` | Streaming quota overview (NDJSON) | Emits newline-delimited JSON frames over authenticated `fetch()`: an immediate `snapshot` frame when cached (unless `?refresh=1`), per-account `item` frames as queries complete, and a final sorted `done` frame with `runways`. |
+| `POST /actions/preferences/accounts` | Pin or hide overview accounts | Body `{"provider":"...","account":"...","pinned":true,"hidden":false}`. Persists `pinned_accounts`/`hidden_accounts` in `config.yaml` (pinning auto-unhides; hiding auto-unpins). |
 | `GET /accounts` | Accounts/providers view | Read-only; no config creation/writes. Lists configured providers plus managed Codex/agy snapshots with masked identities, statuses, key suffix, default/active flags. |
 | `GET /catalog` | Add account/provider catalog | Read-only. Existing key-accepting providers, unconfigured templates, custom query type, and CLI provider availability/plans. |
 | `POST /actions/import/scan` | Scan local logins | Read-only scan; body `{"include_windows":false}` (defaults to configured behavior; WSL default false). Returns candidates without secrets and notes. |
@@ -281,7 +303,7 @@ files (see network exceptions above).
 | `POST /actions/accounts/rename` | Rename account | Body `{"provider":"...","account":"...","new_name":"..."}`. Config accounts and managed Codex/agy snapshots; same validation and key-move rollback as CLI. |
 | `POST /actions/accounts/default` | Set default account | Body `{"provider":"...","account":"..."}`. Config accounts only; managed returns not supported. |
 | `POST /actions/accounts/remove` | Remove account | Body `{"provider":"...","account":"...","confirm":true}`. Requires `confirm`; removes managed snapshot or config account + manual key with rollback. |
-| `POST /actions/accounts/switch` | Switch managed Codex/agy login | Body `{"provider":"codex\|antigravity","account":"..."}`. Uses existing manager (`Switch`), preserves process/daemon checks and warnings. |
+| `POST /actions/accounts/switch` | Switch managed Codex/agy login | Body `{"provider":"codex\|antigravity","account":"...","stop_processes":false,"confirm":false}`. Uses existing manager (`Switch`), preserves process/daemon checks and warnings. When active Codex processes block switching, returns `409` `processes_running` with sanitized `processes`; passing `stop_processes: true` requires `confirm: true` (`400 confirm_required` otherwise). |
 | `POST /actions/providers/enable` | Enable/disable provider | Body `{"provider":"...","enabled":true}`. Presets and custom providers. |
 | `POST /actions/providers/remove` | Remove/disable provider | Body `{"provider":"...","confirm":true}`. Requires `confirm`; custom removes provider and stored keys with rollback; preset is disabled only. |
 | `POST /actions/providers/add` | Create/enable custom provider definition | Body `{"provider_id":"my-glm","query_type":"zai-glm","base_url":"...","display_name":""}`. No account is created; uses the same validations as non-interactive `provider add`; saves config. |
@@ -295,6 +317,7 @@ files (see network exceptions above).
 | `POST /actions/codex/login` | Start official Codex login | Body `{"name":"","device_auth":false}`. Starts async job `codex_login`; returns `{"job_id":"..."}`. Missing CLI -> `400` `gui.api.cli_unavailable` (`codex`). |
 | `POST /actions/codex/eval` | Start low-token eval | Body `{"model":"","deep":false,"confirm":true}`. Requires `confirm: true` (else `400` `confirm_required`, no probes). Validates active auth like `codex eval`, starts async job `codex_eval`; returns `{"job_id":"..."}`. |
 | `GET /codex` | Codex status/accounts | Read-only. Combines manager `List` + `Status`: active auth, plans/status, daemon/processes, managed/discovery/conflict counts, warnings/notes, accounts. |
+| `GET /codex/reset-credits` | Codex reset-credit details | Query `?account=<name>` required; optional `?refresh=1` (respects per-account minimum interval). Read-only: returns sanitized card count, nearest expiry, and available-card details. Never consumes cards; shares the Codex per-account lock, pacer, cache, and 429 cooldown with quota queries. |
 | `GET /codex/sessions` | Session audit | Read-only. Returns session counts, creator fields, legacy/unsupported/risk counters, daemon/processes, SQLite availability/rows, backup summary, pending recovery, warnings. |
 | `POST /actions/codex/sessions/unscope` | Preview/apply unscoping | Body `{"dry_run":false,"all":true,"sessions":["id"],"backup_id":"","confirm":false}`. `dry_run` previews; non-dry-run requires `confirm: true`; returns sanitized `SessionOperationResult`. |
 | `POST /actions/codex/sessions/repair` | Preview/apply legacy repair | Same body/confirmation rules; repairs legacy-modified rollout files with the manager safety checks. |
@@ -382,6 +405,9 @@ Tracked async job kinds are `codex_login`, `codex_eval`, and `agy_login`.
 ```
 
 - `accounts` is always an array (`[]` when empty).
+- Codex accounts may include `quota.resetCredits.availableCount` (from the
+  usage response). The GUI card shows the count and nearest expiry by loading
+  sanitized details lazily from `/codex/reset-credits`.
 - `quota.rolling`/`weekly`/`monthly` use `{status, percent, remaining?,
   resetsAt}`; `remaining` is omitted for `none`/`idle`/unknown windows.
 - `percent` and `remaining` are JSON numbers (`float64`) that may be
@@ -579,6 +605,33 @@ the GUI server process stops.
 Arrays are never null (`[]` when empty). Active account, identities, and
 warnings are masked/sanitized; raw Codex `AccountID` values are omitted.
 
+`GET /api/v1/codex/reset-credits?account=local` (abridged):
+
+```json
+{
+  "account_display": "local",
+  "available_count": 2,
+  "nearest_expiry": "2026-12-25T12:00:00Z",
+  "credits": [
+    {
+      "status": "available",
+      "reset_type": "codex_rate_limits",
+      "granted_at": "2026-12-21T00:00:00Z",
+      "expires_at": "2026-12-25T12:00:00Z",
+      "title": "...",
+      "description": "..."
+    }
+  ]
+}
+```
+
+Only currently usable (unredeemed, locally unexpired) credits are returned.
+The response is cached per account (short TTL with jitter; `?refresh=1`
+still respects the per-account minimum interval and cooldowns), shares the
+pacer and 429 cooldown with quota queries, and never exposes credit IDs or
+tokens. Detail failures are supplemental: the card keeps the summary count
+from `/quota` and shows expiry as unavailable.
+
 `POST /api/v1/actions/codex/adopt`: body `{"path":"...","name":"..."}` calls
 the manager's `Adopt`; response
 `{"ok":true,"account":{"name":"...","identity":"masked","plan":"..."}}`.
@@ -774,9 +827,14 @@ instead of overflowing).
 - **Overview**: quota cards grouped by billing mode plus the muted exhausted
   group sorted by recovery time; decimal percent/remaining display; search,
   mode filters, and summary; manual refresh (`?refresh=1`) and automatic
-  refresh every 60 seconds only while the document is visible and Overview is
-  the active tab (paused while hidden). Empty-onboarding state when no accounts
-  exist.
+  refresh every 60 seconds while the document is visible (paused while
+  hidden). Codex cards show available reset-card count + nearest expiry with
+  a **View cards** sheet; the sheet lists usable cards with grant/expiry
+  times and refreshes through the cached endpoint. Reminders evaluate from
+  cached data (reset cards expiring within 24h, including an urgent 6h
+  state; quota windows with >=50% remaining resetting within 6h) and render
+  a dismissible in-app banner from any page. Empty-onboarding state when no
+  accounts exist.
 - **Accounts**: providers and accounts with enable switches, add-key form
   backed by the catalog/templates/custom query types, add-CLI form backed by
   catalog availability and plans, rename, set-default, remove, and managed
@@ -844,6 +902,10 @@ instead of overflowing).
     discovered/active accounts (adopt sheet with path/name), reusing the
     generic endpoints with provider `antigravity`; refreshes after operations.
 - **Settings**:
+  - **Quota reminders**: in-app reminders evaluate from cached quota data on
+    every page while the GUI is open; **Enable browser notifications**
+    requests permission and **Send test notification** verifies it. Browser
+    notifications are opt-in and never require a background daemon.
   - **Software update**: current version; **Check for updates** calls
     `GET /update/check` and shows up-to-date, skipped-newer, or update
     available with the latest version and **Install update**. Installation
@@ -957,7 +1019,8 @@ operations. `help` is documentation, and `gui`/`web` starts this UI.
   scan/apply, rename/default/remove/switch, language persistence, doctor
   output, async job lifecycle/cancel/output sanitization and cap, Codex
   login/eval confirmation and auth validation, session dry-run/confirm
-  behavior, Codex/agy status/adopt, update gating, alias install/uninstall
+  behavior, Codex/agy status/adopt, Codex reset-credit summary/detail endpoint
+  caching/sanitization, update gating, alias install/uninstall
   including foreign-alias/Windows errors, completion generation, export/import
   JSON without key leakage, and provider definitions with isolated
   config/HOME seams. `internal/auth` tests cover the prompt callback/locked

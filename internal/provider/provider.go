@@ -48,6 +48,30 @@ const (
 	PlanAgent  = "agent"
 )
 
+// CodexResetCreditsSummary mirrors the optional reset-credit count in the
+// Codex usage response. The count alone is cached with Usage.
+type CodexResetCreditsSummary struct {
+	AvailableCount int `json:"availableCount"`
+}
+
+// CodexResetCredit describes one rate-limit reset credit (reset card).
+type CodexResetCredit struct {
+	Status      string     `json:"status,omitempty"`
+	ResetType   string     `json:"resetType,omitempty"`
+	GrantedAt   *time.Time `json:"grantedAt,omitempty"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	Title       string     `json:"title,omitempty"`
+	Description string     `json:"description,omitempty"`
+}
+
+// CodexResetCredits is the cached detail payload: currently usable reset
+// credits (not redeemed and not expired) plus their nearest expiry.
+type CodexResetCredits struct {
+	AvailableCount int                `json:"availableCount"`
+	NearestExpiry  *time.Time         `json:"nearestExpiry,omitempty"`
+	Credits        []CodexResetCredit `json:"credits"`
+}
+
 // Usage 表示配额使用情况
 type Usage struct {
 	Provider string      `json:"provider"`
@@ -61,8 +85,10 @@ type Usage struct {
 	// Account is the real account identity the provider could read at
 	// query time (e.g. arkcli whoami name, key tail from a probe), used
 	// for display; empty when nothing readable is available.
-	Account string      `json:"account,omitempty"`
-	RawData interface{} `json:"rawData,omitempty"`
+	Account string `json:"account,omitempty"`
+	// ResetCredits is Codex-only summary metadata from the usage response.
+	ResetCredits *CodexResetCreditsSummary `json:"resetCredits,omitempty"`
+	RawData      interface{}               `json:"rawData,omitempty"`
 }
 
 // Provider 定义了获取用量数据的接口

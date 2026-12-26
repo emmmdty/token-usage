@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/99designs/keyring"
 	"github.com/emmmdty/token-usage/internal/i18n"
@@ -22,6 +24,9 @@ var (
 	// keyringDisabled lets tests force the encrypted-file backend without
 	// touching a real system keyring.
 	keyringDisabled bool
+	// keyringProbeTimeout bounds the initial system-keyring probe so a
+	// sluggish or unresponsive D-Bus / keychain daemon cannot stall startup.
+	keyringProbeTimeout = 1500 * time.Millisecond
 )
 
 // keyringDisabledByEnv reports whether the system keyring probe should be
@@ -31,12 +36,24 @@ func keyringDisabledByEnv() bool {
 	return os.Getenv("TOKEN_USAGE_KEYRING_DISABLED") != ""
 }
 
+// linuxHeadlessNoKeyring returns true on Linux when neither a D-Bus session
+// nor a keyring file password is configured. In that environment (typical
+// WSL / SSH / container shells), probing 99designs/keyring cannot succeed and
+// can stall waiting on D-Bus timeouts before falling back anyway.
+func linuxHeadlessNoKeyring() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	return strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" &&
+		strings.TrimSpace(os.Getenv("TOKEN_USAGE_KEYRING_PASSWORD")) == ""
+}
+
 // ensureKeyring lazily opens the system keyring and probes it with a
 // write/read cycle. Keeping this out of init() makes importing the package
 // side-effect free (important for tests and headless environments).
 func ensureKeyring() {
 	keyringOnce.Do(func() {
-		if keyringDisabled || keyringDisabledByEnv() {
+		if keyringDisabled || keyringDisabledByEnv() || linuxHeadlessNoKeyring() {
 			return
 		}
 
@@ -45,30 +62,45 @@ func ensureKeyring() {
 			return
 		}
 
-		cfg := keyring.Config{
-			ServiceName: "token-usage",
-			FilePasswordFunc: func(prompt string) (string, error) {
-				if pwd := os.Getenv("TOKEN_USAGE_KEYRING_PASSWORD"); pwd != "" {
-					return pwd, nil
-				}
-				return "", errors.New(i18n.T("error.auth.keyring_password"))
-			},
+		type probeResult struct {
+			r keyring.Keyring
 		}
-		cfg.FileDir = filepath.Join(homeDir, ".config", "token-usage", "keyring")
+		done := make(chan probeResult, 1)
+		go func() {
+			cfg := keyring.Config{
+				ServiceName: "token-usage",
+				FilePasswordFunc: func(prompt string) (string, error) {
+					if pwd := os.Getenv("TOKEN_USAGE_KEYRING_PASSWORD"); pwd != "" {
+						return pwd, nil
+					}
+					return "", errors.New(i18n.T("error.auth.keyring_password"))
+				},
+			}
+			cfg.FileDir = filepath.Join(homeDir, ".config", "token-usage", "keyring")
 
-		r, err := keyring.Open(cfg)
-		if err != nil {
-			return
+			r, err := keyring.Open(cfg)
+			if err != nil {
+				done <- probeResult{}
+				return
+			}
+
+			testKey := "__token_usage_test__"
+			if err := r.Set(keyring.Item{Key: testKey, Data: []byte("test")}); err != nil {
+				done <- probeResult{}
+				return
+			}
+			_ = r.Remove(testKey)
+			done <- probeResult{r: r}
+		}()
+
+		select {
+		case res := <-done:
+			if res.r != nil {
+				ring = res.r
+				keyringAvailable = true
+			}
+		case <-time.After(keyringProbeTimeout):
 		}
-
-		testKey := "__token_usage_test__"
-		if err := r.Set(keyring.Item{Key: testKey, Data: []byte("test")}); err != nil {
-			return
-		}
-		_ = r.Remove(testKey)
-
-		ring = r
-		keyringAvailable = true
 	})
 }
 

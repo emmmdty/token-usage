@@ -30,6 +30,7 @@ func (b *guiBackend) registerExtraRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("/api/v1/codex", b.endpoint(http.MethodGet, false, false, b.handleCodexOverview))
+	mux.HandleFunc("/api/v1/codex/reset-credits", b.endpoint(http.MethodGet, false, false, b.handleCodexResetCredits))
 	mux.HandleFunc("/api/v1/actions/codex/adopt", b.endpoint(http.MethodPost, false, true, b.handleCodexAdopt))
 	mux.HandleFunc("/api/v1/actions/codex/login", b.endpoint(http.MethodPost, false, true, b.handleCodexLogin))
 	mux.HandleFunc("/api/v1/actions/codex/eval", b.endpoint(http.MethodPost, false, true, b.handleCodexEval))

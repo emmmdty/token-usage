@@ -1516,6 +1516,169 @@ button {
   font-weight: 600;
 }
 
+.reset-credit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+
+.reset-credit-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.reset-credit-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.reset-credit-label .icon {
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.reset-credit-count.is-active {
+  color: var(--blue);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.reset-credit-expiry {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.reset-credit-expiry.is-muted {
+  color: var(--text-tertiary);
+}
+
+.reminder-banner {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-color: rgba(255, 149, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reminder-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--orange);
+}
+
+.reminder-title {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.reminder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--orange-soft);
+}
+
+.reminder-item.is-urgent {
+  background: var(--red-soft);
+}
+
+.reminder-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.reminder-text strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.reset-credit-sheet-summary {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.reset-credit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.reset-credit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: var(--fill);
+}
+
+.reset-credit-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reset-credit-item-title {
+  font-size: 14px;
+  font-weight: 650;
+  word-break: break-word;
+}
+
+.reset-credit-item-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.reset-credit-item-meta {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.reset-credit-empty {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--fill);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 .balance-box {
   background: var(--fill);
   border-radius: 16px;
@@ -4001,4 +4164,135 @@ button {
   .skeleton {
     animation: none !important;
   }
+}
+
+/* Streaming indicator, smart switch banner, runway sparkline, and card footer */
+.stream-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.spinner-xs {
+  width: 11px;
+  height: 11px;
+  border-width: 1.8px;
+}
+
+.recommend-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--blue-soft);
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, transparent);
+}
+
+.recommend-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.recommend-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.hidden-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.runway-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--sep);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.runway-row.tone-green .runway-label { color: var(--green); }
+.runway-row.tone-orange .runway-label { color: var(--orange); }
+.runway-row.tone-blue .runway-label { color: var(--blue); }
+
+.sparkline {
+  flex-shrink: 0;
+  display: block;
+}
+
+.sparkline.tone-green { color: var(--green); }
+.sparkline.tone-orange { color: var(--orange); }
+.sparkline.tone-blue { color: var(--blue); }
+
+.quota-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sep);
+}
+
+.quota-card-footer-left,
+.quota-card-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-xs {
+  padding: 4px 10px;
+  font-size: 12px;
+  min-height: 28px;
+  border-radius: 9px;
+}
+
+.btn-card-switch {
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.icon-btn-xs {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  opacity: 0.65;
+}
+
+.icon-btn-xs:hover,
+.icon-btn-xs.is-pinned {
+  opacity: 1;
+}
+
+.icon-btn-xs.is-pinned {
+  color: var(--blue);
+  background: var(--blue-soft);
 }

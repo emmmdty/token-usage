@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -16,10 +17,12 @@ import (
 )
 
 var (
-	codexLoginName   string
-	codexLoginDevice bool
-	codexAdoptName   string
-	codexRemoveYes   bool
+	codexLoginName       string
+	codexLoginDevice     bool
+	codexAdoptName       string
+	codexSwitchStopProcs bool
+	codexSwitchYes       bool
+	codexRemoveYes       bool
 )
 
 // newCodexManager is a test seam for command wiring.
@@ -285,9 +288,44 @@ running before). OAuth tokens are copied as raw bytes and never refreshed.`,
 				pickedBrief = &brief
 			}
 		}
-		res, err := mgr.Switch(commandContext(cmd), name)
+		ctx := commandContext(cmd)
+		res, err := mgr.Switch(ctx, name)
 		if err != nil {
-			return err
+			var procErr *codex.ProcessesRunningError
+			if errors.As(err, &procErr) && len(procErr.Processes) > 0 {
+				if !jsonOutput {
+					fmt.Fprintln(os.Stderr, err.Error())
+					for _, p := range procErr.Processes {
+						fmt.Fprintf(os.Stderr, "  PID %d  %s\n", p.PID, display.SanitizeControl(p.Command))
+					}
+				}
+				shouldStop := false
+				if codexSwitchStopProcs {
+					ok, confirmErr := confirmDestructive(newStdinReader(), i18n.T("prompt.codex.stop_processes_switch", len(procErr.Processes), display.MaskAccount(name)), codexSwitchYes)
+					if confirmErr != nil {
+						return confirmErr
+					}
+					shouldStop = ok
+				} else if !jsonOutput && stdinIsTerminal() {
+					ok, confirmErr := confirmDestructive(newStdinReader(), i18n.T("prompt.codex.stop_processes_switch", len(procErr.Processes), display.MaskAccount(name)), false)
+					if confirmErr != nil {
+						return confirmErr
+					}
+					shouldStop = ok
+				}
+				if !shouldStop {
+					return err
+				}
+				if _, stopErr := mgr.TerminateProcesses(ctx); stopErr != nil {
+					return stopErr
+				}
+				res, err = mgr.Switch(ctx, name)
+				if err != nil {
+					return err
+				}
+			} else {
+				return err
+			}
 		}
 		res.Identity = display.MaskAccount(res.Identity)
 		var brief quotaBrief
@@ -525,6 +563,8 @@ func init() {
 	codexLoginCmd.Flags().BoolVar(&codexLoginDevice, "device-auth", false, i18n.T("flag.device_auth"))
 	codexAdoptCmd.Flags().StringVar(&codexAdoptName, "name", "", i18n.T("flag.name"))
 	codexRemoveCmd.Flags().BoolVar(&codexRemoveYes, "yes", false, i18n.T("flag.yes"))
+	codexSwitchCmd.Flags().BoolVar(&codexSwitchStopProcs, "stop-processes", false, "stop running Codex processes after confirmation before switching")
+	codexSwitchCmd.Flags().BoolVar(&codexSwitchYes, "yes", false, "skip interactive confirmation (required when not a TTY)")
 	codexSwitchCmd.ValidArgsFunction = completeManagedAccountNames("codex")
 	codexRemoveCmd.ValidArgsFunction = completeManagedAccountNames("codex")
 

@@ -59,6 +59,7 @@ type Manager struct {
 	Now             func() time.Time
 	IsTTY           func() bool
 	SQLite          SQLiteRunner
+	StopProcess     func(pid int) error
 
 	Stdin  io.Reader
 	Stdout io.Writer
@@ -639,7 +640,7 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		}
 		if len(procs) > 0 {
 			restartDaemon()
-			return fmt.Errorf("%s", i18n.T("codex.error.processes_running", len(procs)))
+			return &ProcessesRunningError{Processes: procs}
 		}
 
 		if activeExists {

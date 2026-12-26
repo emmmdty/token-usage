@@ -63,10 +63,14 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   or raw secrets — only key suffixes (`key_id`), masked identities
   (`display.MaskAccount`), and sanitized strings. GETs never create config or
   session files or mutate credentials; network/process-bearing read-only GETs
-  are limited to quota queries (normal short-lived caches), update check, and
-  doctor checks, plus read-only Codex/agy status/daemon/process/session
-  inspection. Writes keep CLI locks, atomic writes, rollbacks, process/daemon
-  checks, and explicit confirmation (`confirm: true` on removal and other
+  are limited to quota queries (normal short-lived caches), the lazy Codex
+  reset-credit detail endpoint (same per-account lock/pacer/cooldown and a
+  short cache; read-only, never consumes cards), update check, and doctor
+  checks, plus read-only Codex/agy status/daemon/process/session inspection.
+  GUI quota reminders evaluate from cached data only while the page is open;
+  browser notifications are opt-in and no background daemon is added. Writes
+  keep CLI locks, atomic writes, rollbacks, process/daemon checks, and
+  explicit confirmation (`confirm: true` on removal and other
   high-risk endpoints). Codex/Gemini login and eval run as in-memory, bounded,
   cancelable background jobs whose lifetimes are independent of request
   contexts; Codex login runs the official CLI with an empty stdin (no terminal
@@ -86,8 +90,9 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   Manager; WSL/Linux uses the WSL/Linux environment (no cross-environment file
   access). See [`gui.md`](gui.md) for the API, UI, and operation mapping.
 - **Caches** live under `~/.config/token-usage/` (provider CLI caches, Codex
-  per-account quota cache, Claude cache/debug log when enabled). They are
-  short-lived best-effort artifacts and never contain full secrets in names.
+  per-account quota + reset-credit detail cache, Claude cache/debug log when
+  enabled). They are short-lived best-effort artifacts and never contain full
+  secrets in names or raw tokens.
 
 ## Safety invariants
 
