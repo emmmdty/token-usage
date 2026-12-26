@@ -39,6 +39,7 @@ jobs:
           $gobin = "$(go env GOPATH)\bin"
           Add-Content -Path $env:GITHUB_PATH -Value $gobin
           choco install nsis -y --no-progress
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files (x86)\NSIS'
 
       - name: Build Windows Desktop (amd64 NSIS installer + portable)
         shell: pwsh
