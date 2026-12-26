@@ -229,6 +229,19 @@ func Resolve(acc config.Account) (string, Kind, error) {
 	return "", "", fmt.Errorf("unsupported local tool %q", acc.LocalTool)
 }
 
+// IsActive reports whether a local-tool account is currently marked active in
+// its owning tool (for example OpenCode 2's active credential flag in
+// opencode.db). It is read-only and reuses the in-process export cache.
+func IsActive(acc config.Account) bool {
+	if acc.Source != config.SourceLocal {
+		return false
+	}
+	if acc.LocalTool == "opencode" {
+		return isOpenCodeActive(acc)
+	}
+	return false
+}
+
 // AccountName returns the default account name for a candidate. Readable
 // identities win; otherwise the source tool name is used, falling back to
 // "local" when the source is the same tool as the provider.

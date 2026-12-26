@@ -494,14 +494,14 @@ button {
   text-transform: uppercase;
 }
 
-.emblem.e0 { background: linear-gradient(135deg, #0A84FF, #5856D6); }
-.emblem.e1 { background: linear-gradient(135deg, #34C759, #30B0C7); }
-.emblem.e2 { background: linear-gradient(135deg, #FF9F0A, #FF3B30); }
-.emblem.e3 { background: linear-gradient(135deg, #AF52DE, #5856D6); }
-.emblem.e4 { background: linear-gradient(135deg, #FF2D55, #AF52DE); }
-.emblem.e5 { background: linear-gradient(135deg, #30B0C7, #0A84FF); }
-.emblem.e6 { background: linear-gradient(135deg, #5856D6, #BF5AF2); }
-.emblem.e7 { background: linear-gradient(135deg, #FFB340, #FF9500); }
+.emblem.e0, .provider-dot.e0 { background: linear-gradient(135deg, #0A84FF, #5856D6); }
+.emblem.e1, .provider-dot.e1 { background: linear-gradient(135deg, #34C759, #30B0C7); }
+.emblem.e2, .provider-dot.e2 { background: linear-gradient(135deg, #FF9F0A, #FF3B30); }
+.emblem.e3, .provider-dot.e3 { background: linear-gradient(135deg, #AF52DE, #5856D6); }
+.emblem.e4, .provider-dot.e4 { background: linear-gradient(135deg, #FF2D55, #AF52DE); }
+.emblem.e5, .provider-dot.e5 { background: linear-gradient(135deg, #30B0C7, #0A84FF); }
+.emblem.e6, .provider-dot.e6 { background: linear-gradient(135deg, #5856D6, #BF5AF2); }
+.emblem.e7, .provider-dot.e7 { background: linear-gradient(135deg, #FFB340, #FF9500); }
 
 /* ---------- switch ---------- */
 
@@ -4601,4 +4601,146 @@ body.compact-mode .note-line {
 body.compact-mode .quota-card-footer {
   margin-top: 6px;
   padding-top: 6px;
+}
+
+/* ---------- overview provider sections, active card highlight, payg drawer ---------- */
+
+.toolbar-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.group-by-segmented {
+  width: auto;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 10px;
+}
+
+.group-by-segmented .seg-btn {
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.group-title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 11px 2px;
+}
+
+.group-title-bar .group-title {
+  margin: 0;
+  text-transform: none;
+  letter-spacing: -0.015em;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.provider-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+
+.provider-section-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quota-card.is-active-account {
+  border-color: color-mix(in srgb, var(--green) 44%, var(--card-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 22%, transparent), var(--shadow-card);
+}
+
+.quota-card.is-active-account:hover {
+  border-color: color-mix(in srgb, var(--green) 58%, var(--card-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 32%, transparent), var(--shadow-card-hover);
+}
+
+.badge-active-live {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.payg-drawer {
+  margin-top: 22px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--card-muted);
+  box-shadow: none;
+  border-color: var(--separator);
+}
+
+.payg-drawer-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.payg-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.payg-drawer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.payg-drawer-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+
+.payg-drawer-preview {
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 520px;
+}
+
+.payg-drawer-chevron {
+  color: var(--text-tertiary);
+  display: inline-flex;
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+}
+
+.payg-drawer[open] .payg-drawer-chevron {
+  transform: rotate(180deg);
+}
+
+.payg-drawer-body {
+  padding: 0 16px 16px;
+  border-top: 1px solid var(--separator);
+  padding-top: 14px;
 }

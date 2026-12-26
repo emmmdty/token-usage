@@ -1758,5 +1758,13 @@
   "gui.ui.update.desktop_hint": "桌面端请从 GitHub Releases 下载最新版安装程序或便携版 TokenUsage.exe 完成更新。",
   "gui.ui.overview.compact_mode": "紧凑",
   "gui.ui.overview.full_mode": "完整",
+  "gui.ui.overview.group_by": "分组方式",
+  "gui.ui.overview.group_by.provider": "按服务商",
+  "gui.ui.overview.group_by.type": "按类型",
+  "gui.ui.overview.single_subscriptions": "单账号订阅",
+  "gui.ui.overview.provider_active_summary": "当前: %s",
+  "gui.ui.overview.provider_best_left": "最高剩余 %s",
+  "gui.ui.overview.payg_drawer_title": "按量计费余额",
+  "gui.ui.card.default_badge": "默认",
   "gui.ui.reminders.dismiss_all": "全部忽略"
 }

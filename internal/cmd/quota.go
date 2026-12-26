@@ -28,6 +28,8 @@ type accountResult struct {
 	AccountDisplay  string        `json:"account_display,omitempty"`
 	Name            string        `json:"name"`
 	PlanType        string        `json:"plan_type,omitempty"`
+	Active          bool          `json:"active,omitempty"`
+	Default         bool          `json:"default,omitempty"`
 	Usage           *models.Usage `json:"quota,omitempty"`
 	Error           string        `json:"error,omitempty"`
 }
@@ -53,6 +55,8 @@ func accountResultFromQuery(r queryResult) accountResult {
 		Account:         r.Target.Account,
 		AccountDisplay:  accountDisplay(r.Target.Account, usageAccount(r.Usage)),
 		Name:            r.Target.Name,
+		Active:          r.Target.Active,
+		Default:         r.Target.Default,
 	}
 	if r.Err != nil {
 		ar.Error = r.Err.Error()

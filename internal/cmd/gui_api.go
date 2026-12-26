@@ -462,6 +462,10 @@ func (b *guiBackend) handleAccounts(w http.ResponseWriter, r *http.Request, cfg 
 					statusCode = "stale"
 				}
 			}
+			isActive := ref.Active
+			if !isActive && !ref.Managed && acc.Source == config.SourceLocal && acc.LocalTool == "opencode" {
+				isActive = localtools.IsActive(acc)
+			}
 			accounts = append(accounts, guiAccount{
 				Provider:          display.SanitizeControl(id),
 				Account:           display.SanitizeControl(ref.Account),
@@ -475,7 +479,7 @@ func (b *guiBackend) handleAccounts(w http.ResponseWriter, r *http.Request, cfg 
 				LastVerifiedLabel: display.SanitizeControl(lastVerifiedLabel),
 				KeyID:             display.SanitizeControl(acc.KeyID),
 				Default:           ref.Default,
-				Active:            ref.Active,
+				Active:            isActive,
 				Managed:           ref.Managed,
 				ManagedProvider:   display.SanitizeControl(ref.ManagedProvider),
 				Plan:              display.SanitizeControl(plan),

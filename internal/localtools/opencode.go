@@ -555,6 +555,39 @@ func resolveOpenCode(acc config.Account) (string, Kind, error) {
 	return "", "", fmt.Errorf("unknown OpenCode reference %q", ref)
 }
 
+func isOpenCodeActive(acc config.Account) bool {
+	home := acc.LocalHome
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	ref := acc.LocalRef
+	switch {
+	case strings.HasPrefix(ref, "cred:"):
+		rest := strings.TrimPrefix(ref, "cred:")
+		parts := strings.SplitN(rest, ":", 2)
+		if len(parts) != 2 {
+			return false
+		}
+		bin, err := exec.LookPath("opencode")
+		if err != nil {
+			return false
+		}
+		entries, err := exportOpenCodeCached(bin, home)
+		if err != nil {
+			return false
+		}
+		for _, e := range entries {
+			if e.IntegrationID == parts[0] && e.ID == parts[1] {
+				return e.Active
+			}
+		}
+		return false
+	case strings.HasPrefix(ref, "auth:"), strings.HasPrefix(ref, "config:"):
+		return true
+	}
+	return false
+}
+
 func stripJSONComments(data []byte) []byte {
 	var out bytes.Buffer
 	inString := false

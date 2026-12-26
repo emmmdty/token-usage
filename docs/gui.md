@@ -60,7 +60,13 @@ live in [`architecture.md`](architecture.md).
   and exits cleanly on headless-tray Linux builds (`TraySupported() == false`).
   Overview supports a one-click **Compact** density toggle (which also snaps
   the Wails window between `1180×780` and `440×740` via
-  `App.ToggleCompactWindow()`), and Settings exposes **Appearance**
+  `App.ToggleCompactWindow()`), defaults to **By provider** grouping (dedicated
+  provider sections with active/best-remaining summaries for multi-account
+  providers such as Codex, Antigravity, and OpenCode, a shared grid for
+  single-account subscriptions, and a collapsed pay-as-you-go balance drawer at
+  the bottom, with a one-click toggle back to **By plan**), highlights active
+  accounts across managed and local-active providers (`active`/`default` fields
+  in quota/account responses), and Settings exposes **Appearance**
   (System / Light / Dark), **Launch at login** (`GET /api/v1/autostart`,
   `POST /api/v1/actions/autostart`), **Quota alert thresholds**
   (`POST /api/v1/actions/settings/thresholds`), and **Workspace bindings**

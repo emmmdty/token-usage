@@ -1758,5 +1758,13 @@
   "gui.ui.update.desktop_hint": "Desktop builds are updated via the latest TokenUsage installer or portable executable from GitHub Releases.",
   "gui.ui.overview.compact_mode": "Compact",
   "gui.ui.overview.full_mode": "Expanded",
+  "gui.ui.overview.group_by": "Group by",
+  "gui.ui.overview.group_by.provider": "By provider",
+  "gui.ui.overview.group_by.type": "By plan",
+  "gui.ui.overview.single_subscriptions": "Single-account subscriptions",
+  "gui.ui.overview.provider_active_summary": "Active: %s",
+  "gui.ui.overview.provider_best_left": "Best %s left",
+  "gui.ui.overview.payg_drawer_title": "Pay-as-you-go balances",
+  "gui.ui.card.default_badge": "Default",
   "gui.ui.reminders.dismiss_all": "Dismiss all"
 }

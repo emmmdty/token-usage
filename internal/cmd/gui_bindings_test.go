@@ -15,6 +15,8 @@ import (
 	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/i18n"
+	"github.com/emmmdty/token-usage/internal/localtools"
+	"github.com/emmmdty/token-usage/internal/provider"
 )
 
 func TestGUIThresholdsEndpoint(t *testing.T) {
@@ -229,5 +231,30 @@ func TestDesktopSessionMetaFlagAndTraySupported(t *testing.T) {
 	}
 	if !payload.DesktopApp {
 		t.Fatalf("expected desktop_app=true in desktop session meta")
+	}
+}
+
+func TestAccountResultPreservesActiveAndDefaultAndLocalToolsIsActive(t *testing.T) {
+	ar := accountResultFromQuery(queryResult{
+		Target: queryTarget{
+			ProviderID: "opencode",
+			Account:    "main",
+			Name:       "OpenCode · main",
+			Mode:       providerModeTokenPlan,
+			Active:     true,
+			Default:    true,
+		},
+		Usage: &provider.Usage{PlanType: "Go"},
+	})
+	san := sanitizeGUIQuotaResult(ar)
+	if !san.Active || !san.Default {
+		t.Fatalf("expected Active=true, Default=true preserved, got %+v", san)
+	}
+
+	if !localtools.IsActive(config.Account{Source: config.SourceLocal, LocalTool: "opencode", LocalRef: "auth:opencode-go"}) {
+		t.Fatalf("expected opencode auth: local account to report active")
+	}
+	if localtools.IsActive(config.Account{Source: config.SourceManual, LocalTool: "opencode", LocalRef: "auth:opencode-go"}) {
+		t.Fatalf("expected manual account not to report local active")
 	}
 }

@@ -36,6 +36,8 @@ type queryTarget struct {
 	Plan         string // volcengine: coding | agent
 	Mode         providerMode
 	Name         string // row name: short display, plus " · account" when ambiguous
+	Active       bool   // true when this account is currently active in the owning tool
+	Default      bool   // true when this account is the provider's configured default
 	query        func() (*provider.Usage, error)
 	resetQuery   func() (*provider.CodexResetCredits, error)
 }
@@ -303,12 +305,14 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	// such target exists, or the user filtered directly by the managed name,
 	// the target reads the active file itself instead of a stale snapshot.
 	type managedCodexEntry struct {
-		acct codex.StoredAccount
-		path string
+		acct     codex.StoredAccount
+		path     string
+		isActive bool
 	}
 	var codexManager *codex.Manager
 	var managedCodex []managedCodexEntry
 	var codexNotes []string
+	var codexLocalActive map[string]bool
 
 	type managedAgyEntry struct {
 		acct     agy.StoredAccount
@@ -331,6 +335,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 					activeDoc = doc
 				}
 				localActiveNames := codexActiveLocalAccounts(cfg, mgr.ActivePath)
+				codexLocalActive = localActiveNames
 				stored, storeNotes, listErr := mgr.Store.ListAccounts()
 				for _, n := range storeNotes {
 					codexNotes = append(codexNotes, "codex/store: "+n)
@@ -343,7 +348,8 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 							continue
 						}
 						path := sa.Path
-						if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
+						isActive := activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey()
+						if isActive {
 							path = mgr.ActivePath
 							coveredByConfig := false
 							for name := range localActiveNames {
@@ -356,7 +362,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 								continue
 							}
 						}
-						managedCodex = append(managedCodex, managedCodexEntry{acct: sa, path: path})
+						managedCodex = append(managedCodex, managedCodexEntry{acct: sa, path: path, isActive: isActive})
 					}
 				}
 			}
@@ -550,6 +556,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		accountCount["antigravity"] += len(managedAgy)
 	}
 
+	agyLocalActive := agyActiveLocalAccounts(cfg)
 	for i, cand := range candidates {
 		res := resolved[i]
 		if res.note != "" {
@@ -561,6 +568,16 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		if accountCount[pa.ProviderID] > 1 {
 			name = cand.short + " · " + display.MaskAccount(pa.Account)
 		}
+		isDef := pa.Account == defaultAccountFor(cfg, pa.ProviderID)
+		isActive := false
+		switch {
+		case pa.ProviderID == "codex" && codexLocalActive[pa.Account]:
+			isActive = true
+		case pa.ProviderID == "antigravity" && agyLocalActive[pa.Account]:
+			isActive = true
+		case pa.Data.Source == config.SourceLocal && pa.Data.LocalTool == "opencode":
+			isActive = localtools.IsActive(pa.Data)
+		}
 		targets = append(targets, queryTarget{
 			ProviderID:   pa.ProviderID,
 			Account:      pa.Account,
@@ -570,6 +587,8 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			Plan:         pa.Data.Plan,
 			Mode:         providerModeOf(cfg, pa.ProviderID),
 			Name:         name,
+			Active:       isActive,
+			Default:      isDef,
 			query:        res.query,
 			resetQuery:   res.resetQuery,
 		})
@@ -607,6 +626,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				Plan:         sa.Doc.Plan,
 				Mode:         providerModeOf(cfg, "codex"),
 				Name:         name,
+				Active:       entry.isActive,
 				query:        query,
 				resetQuery:   resetQuery,
 			})
@@ -649,6 +669,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				AccountLabel: display.MaskAccount(sa.Name),
 				Mode:         providerModeOf(cfg, "antigravity"),
 				Name:         name,
+				Active:       entry.isActive,
 				query:        query,
 			})
 		}

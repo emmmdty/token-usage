@@ -4,6 +4,7 @@
   var TOKEN_KEY = 'tu.gui.token';
   var THEME_KEY = 'tu.gui.theme';
   var COMPACT_KEY = 'tu.gui.compact';
+  var GROUP_BY_KEY = 'tu.gui.group_by';
   var appEl = document.getElementById('app');
   var sheetEl = document.getElementById('sheet-root');
   var toastEl = document.getElementById('toast-root');
@@ -181,6 +182,7 @@
     thresholdsForm: { warning: '', danger: '', busy: false, error: '' },
     theme: 'system',
     compactMode: false,
+    groupBy: 'provider',
     completion: makeCompletionState(),
     backup: makeBackupState(),
     resetCredits: {},
@@ -213,6 +215,28 @@
     try { savedCompact = localStorage.getItem(COMPACT_KEY) === '1'; } catch (e) {}
     state.compactMode = savedCompact;
     if (document.body) document.body.classList.toggle('compact-mode', savedCompact);
+
+    var savedGroupBy = 'provider';
+    try { savedGroupBy = localStorage.getItem(GROUP_BY_KEY) || 'provider'; } catch (e) {}
+    if (savedGroupBy !== 'type') savedGroupBy = 'provider';
+    state.groupBy = savedGroupBy;
+  }
+
+  function setGroupBy(next) {
+    var val = next === 'type' ? 'type' : 'provider';
+    if (state.groupBy === val) return;
+    state.groupBy = val;
+    try { localStorage.setItem(GROUP_BY_KEY, val); } catch (e) {}
+    if (state.screen === 'app' && state.tab === 'overview') {
+      var btns = document.querySelectorAll('.seg-btn[data-group-by]');
+      for (var i = 0; i < btns.length; i++) {
+        var active = btns[i].getAttribute('data-group-by') === val;
+        btns[i].classList.toggle('is-active', active);
+        btns[i].setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+      var results = document.getElementById('ov-results');
+      if (results) results.innerHTML = quotaResultsHtml();
+    }
   }
 
   function applyThemeDom(theme) {
@@ -2001,6 +2025,113 @@
     });
   }
 
+  function isAccountActive(acc) {
+    if (!acc) return false;
+    if (acc.active) return true;
+    var info = findAccountInfo(acc.provider, acc.account);
+    return !!(info && info.account && info.account.active);
+  }
+
+  function isAccountDefault(acc) {
+    if (!acc) return false;
+    if (acc.default) return true;
+    var info = findAccountInfo(acc.provider, acc.account);
+    return !!(info && info.account && info.account.default);
+  }
+
+  function providerAccountCounts(accounts) {
+    var counts = {};
+    if (!Array.isArray(accounts)) return counts;
+    for (var i = 0; i < accounts.length; i++) {
+      var pid = String(accounts[i].provider || '').toLowerCase();
+      if (!pid) continue;
+      counts[pid] = (counts[pid] || 0) + 1;
+    }
+    return counts;
+  }
+
+  function sortProviderCards(cards) {
+    return cards.slice().sort(function (a, b) {
+      var aAct = isAccountActive(a) ? 1 : 0;
+      var bAct = isAccountActive(b) ? 1 : 0;
+      if (aAct !== bAct) return bAct - aAct;
+      var aDef = isAccountDefault(a) ? 1 : 0;
+      var bDef = isAccountDefault(b) ? 1 : 0;
+      if (aDef !== bDef) return bDef - aDef;
+      var aErr = a.error ? 1 : 0;
+      var bErr = b.error ? 1 : 0;
+      if (aErr !== bErr) return aErr - bErr;
+      var aExh = isExhausted(a) ? 1 : 0;
+      var bExh = isExhausted(b) ? 1 : 0;
+      if (aExh !== bExh) return aExh - bExh;
+      var aRem = tightestRemaining(a);
+      var bRem = tightestRemaining(b);
+      if (aRem !== null && bRem !== null && aRem !== bRem) return bRem - aRem;
+      return 0;
+    });
+  }
+
+  function providerSectionHeaderHtml(pid, cards) {
+    var first = cards[0] || {};
+    var title = first.provider_display || first.provider_short || first.provider_code || pid;
+    var activeAcc = null;
+    var bestRem = null;
+    for (var i = 0; i < cards.length; i++) {
+      if (!activeAcc && isAccountActive(cards[i])) activeAcc = cards[i];
+      var rem = tightestRemaining(cards[i]);
+      if (rem !== null && (bestRem === null || rem > bestRem)) bestRem = rem;
+    }
+    var meta = [];
+    if (activeAcc) {
+      var actLabel = activeAcc.account_display || activeAcc.account || '';
+      if (actLabel) {
+        meta.push('<span class="badge badge-active-live"><span class="status-dot status-green"></span><span>' + esc(t('gui.ui.overview.provider_active_summary', actLabel)) + '</span></span>');
+      }
+    }
+    if (bestRem !== null) {
+      var tone = toneForRemaining(bestRem, bestRem === 0);
+      var badgeCls = tone === 'green' ? 'badge-green' : tone === 'orange' ? 'badge-orange' : 'badge-red';
+      meta.push('<span class="badge ' + badgeCls + '">' + esc(t('gui.ui.overview.provider_best_left', formatPercentValue(bestRem))) + '</span>');
+    }
+    return '<div class="group-title-bar">' +
+      '<h2 class="group-title">' +
+      '<span class="provider-dot ' + emblemClass(pid || title) + '" aria-hidden="true">' + esc(initials({ provider_short: first.provider_short, provider_display: title, provider: pid })) + '</span>' +
+      '<span>' + esc(title) + '</span>' +
+      '<span class="group-count">' + cards.length + '</span>' +
+      '</h2>' +
+      (meta.length ? '<div class="provider-section-meta">' + meta.join('') + '</div>' : '') +
+      '</div>';
+  }
+
+  function paygBalanceText(acc) {
+    var quota = acc && acc.quota;
+    var noteText = quota && typeof quota.note === 'string' ? quota.note.trim() : '';
+    noteText = noteText.replace(/^\s*(balance|余额)\s*[:：]\s*/i, '');
+    return noteText || '—';
+  }
+
+  function paygDrawerHtml(paygCards, openByDefault, countsMap) {
+    if (!paygCards.length) return '';
+    var previews = paygCards.slice(0, 3).map(function (acc) {
+      var label = acc.provider_short || acc.provider_display || acc.provider || '';
+      return label + ' ' + paygBalanceText(acc);
+    });
+    var previewText = previews.join(' · ') + (paygCards.length > 3 ? ' …' : '');
+    return '<details class="card payg-drawer"' + (openByDefault ? ' open' : '') + '>' +
+      '<summary class="payg-drawer-summary">' +
+      '<div class="payg-drawer-left">' +
+      '<span class="payg-drawer-title">' + esc(t('gui.ui.overview.payg_drawer_title')) + '</span>' +
+      '<span class="group-count">' + paygCards.length + '</span>' +
+      '<span class="payg-drawer-preview">' + esc(previewText) + '</span>' +
+      '</div>' +
+      '<span class="payg-drawer-chevron" aria-hidden="true">' + icon('chevronDown', 16) + '</span>' +
+      '</summary>' +
+      '<div class="payg-drawer-body"><div class="quota-grid">' +
+      paygCards.map(function (acc) { return quotaCardHtml(acc, countsMap); }).join('') +
+      '</div></div>' +
+      '</details>';
+  }
+
   function quotaResultsHtml() {
     if (state.quota.loading && !state.quota.data) return skeletonCardsHtml();
     if (state.quota.error && !state.quota.data) {
@@ -2015,6 +2146,7 @@
     html += recommendedSwitchesHtml(accounts);
     var hidden = hiddenSet();
     var pinned = pinnedSet();
+    var countsMap = providerAccountCounts(accounts);
     var hiddenCount = 0;
     for (var hi = 0; hi < accounts.length; hi++) {
       if (hidden[accountPrefKey(accounts[hi].provider, accounts[hi].account)]) hiddenCount++;
@@ -2038,24 +2170,103 @@
       html += emptyStateHtml(icon('search', 26), title, '');
       return html;
     }
+
     var pinnedCards = [];
-    var groups = {};
-    GROUP_ORDER.forEach(function (g) { groups[g] = []; });
+    var rest = [];
     filtered.forEach(function (acc) {
-      if (pinned[accountPrefKey(acc.provider, acc.account)]) {
-        pinnedCards.push(acc);
-      } else {
-        groups[groupKeyForAccount(acc)].push(acc);
-      }
+      if (pinned[accountPrefKey(acc.provider, acc.account)]) pinnedCards.push(acc);
+      else rest.push(acc);
     });
     if (pinnedCards.length) {
       html += '<section class="quota-group">' +
         '<h2 class="group-title"><span>' + esc(t('gui.ui.overview.pinned_section')) + '</span><span class="group-count">' + pinnedCards.length + '</span></h2>' +
-        '<div class="quota-grid">' + pinnedCards.map(quotaCardHtml).join('') + '</div>' +
+        '<div class="quota-grid">' + sortProviderCards(pinnedCards).map(function (acc) { return quotaCardHtml(acc, countsMap); }).join('') + '</div>' +
         '</section>';
     }
-    if (groups.exhausted.length > 1) {
-      groups.exhausted.sort(function (a, b) {
+
+    if (state.groupBy === 'type') {
+      var groups = {};
+      GROUP_ORDER.forEach(function (g) { groups[g] = []; });
+      rest.forEach(function (acc) {
+        groups[groupKeyForAccount(acc)].push(acc);
+      });
+      if (groups.exhausted.length > 1) {
+        groups.exhausted.sort(function (a, b) {
+          var ta = exhaustedRecoveryMs(a);
+          var tb = exhaustedRecoveryMs(b);
+          if (ta === null && tb === null) return 0;
+          if (ta === null) return 1;
+          if (tb === null) return -1;
+          return ta - tb;
+        });
+      }
+      GROUP_ORDER.forEach(function (g) {
+        if (!groups[g].length) return;
+        html += '<section class="quota-group">' +
+          '<h2 class="group-title"><span>' + esc(t('gui.ui.group.' + g)) + '</span><span class="group-count">' + groups[g].length + '</span></h2>' +
+          '<div class="quota-grid">' + groups[g].map(function (acc) { return quotaCardHtml(acc, countsMap); }).join('') + '</div>' +
+          '</section>';
+      });
+      return html;
+    }
+
+    // Default 'provider' grouping (Option A):
+    // 1) Multi-account subscription providers each get a dedicated section
+    //    (all accounts kept together, active first, best backup next).
+    // 2) Single-account subscriptions share a compact 2-column section.
+    // 3) Exhausted single-account subscriptions appear below healthy ones.
+    // 4) Pay-as-you-go balances collapse into a low-noise drawer at bottom.
+    var multiBuckets = {};
+    var multiOrder = [];
+    var singleSubs = [];
+    var singleExhausted = [];
+    var paygCards = [];
+
+    rest.forEach(function (acc) {
+      if (acc.mode === 'payg') {
+        paygCards.push(acc);
+        return;
+      }
+      var pid = String(acc.provider || '').toLowerCase();
+      if ((countsMap[pid] || 0) >= 2) {
+        if (!multiBuckets[pid]) {
+          multiBuckets[pid] = [];
+          multiOrder.push(pid);
+        }
+        multiBuckets[pid].push(acc);
+      } else if (isExhausted(acc)) {
+        singleExhausted.push(acc);
+      } else {
+        singleSubs.push(acc);
+      }
+    });
+
+    // Prioritize primary multi-account coding providers first.
+    var priorityRank = { codex: 1, antigravity: 2, opencode: 3, claude: 4 };
+    multiOrder.sort(function (a, b) {
+      var ra = priorityRank[a] || 99;
+      var rb = priorityRank[b] || 99;
+      if (ra !== rb) return ra - rb;
+      return multiBuckets[b].length - multiBuckets[a].length;
+    });
+
+    multiOrder.forEach(function (pid) {
+      var cards = sortProviderCards(multiBuckets[pid]);
+      html += '<section class="quota-group provider-section" data-provider-section="' + esc(pid) + '">' +
+        providerSectionHeaderHtml(pid, cards) +
+        '<div class="quota-grid">' + cards.map(function (acc) { return quotaCardHtml(acc, countsMap); }).join('') + '</div>' +
+        '</section>';
+    });
+
+    if (singleSubs.length) {
+      html += '<section class="quota-group">' +
+        '<h2 class="group-title"><span>' + esc(t('gui.ui.overview.single_subscriptions')) + '</span><span class="group-count">' + singleSubs.length + '</span></h2>' +
+        '<div class="quota-grid">' + singleSubs.map(function (acc) { return quotaCardHtml(acc, countsMap); }).join('') + '</div>' +
+        '</section>';
+    }
+
+    if (singleExhausted.length) {
+      singleExhausted.sort(function (a, b) {
         var ta = exhaustedRecoveryMs(a);
         var tb = exhaustedRecoveryMs(b);
         if (ta === null && tb === null) return 0;
@@ -2063,14 +2274,15 @@
         if (tb === null) return -1;
         return ta - tb;
       });
-    }
-    GROUP_ORDER.forEach(function (g) {
-      if (!groups[g].length) return;
       html += '<section class="quota-group">' +
-        '<h2 class="group-title"><span>' + esc(t('gui.ui.group.' + g)) + '</span><span class="group-count">' + groups[g].length + '</span></h2>' +
-        '<div class="quota-grid">' + groups[g].map(quotaCardHtml).join('') + '</div>' +
+        '<h2 class="group-title"><span>' + esc(t('gui.ui.group.exhausted')) + '</span><span class="group-count">' + singleExhausted.length + '</span></h2>' +
+        '<div class="quota-grid">' + singleExhausted.map(function (acc) { return quotaCardHtml(acc, countsMap); }).join('') + '</div>' +
         '</section>';
-    });
+    }
+
+    var hasSubs = pinnedCards.length > 0 || multiOrder.length > 0 || singleSubs.length > 0 || singleExhausted.length > 0;
+    var openPayg = state.overviewFilter === 'payg' || !!query || !hasSubs;
+    html += paygDrawerHtml(paygCards, openPayg, countsMap);
     return html;
   }
 
@@ -2117,12 +2329,18 @@
     return title;
   }
 
-  function cardHeadHtml(acc, rightHtml, extraBadges) {
+  function cardHeadHtml(acc, rightHtml, extraBadges, countsMap) {
     var display = acc.provider_display || acc.provider_short || acc.provider_code || acc.provider || '';
     var accountLine = accountLineText(acc);
-    var mInfo = managedInfoForQuotaAccount(acc);
+    var active = isAccountActive(acc);
+    var pid = String(acc.provider || '').toLowerCase();
+    var isMulti = countsMap && (countsMap[pid] || 0) >= 2;
     var badges = '';
-    if (mInfo && mInfo.active) badges += '<span class="badge badge-green">' + esc(t('gui.ui.card.active_now')) + '</span>';
+    if (active) {
+      badges += '<span class="badge badge-active-live"><span class="status-dot status-green"></span><span>' + esc(t('gui.ui.card.active_now')) + '</span></span>';
+    } else if (isMulti && isAccountDefault(acc)) {
+      badges += '<span class="badge badge-yellow">' + icon('star', 11) + '<span>' + esc(t('gui.ui.card.default_badge')) + '</span></span>';
+    }
     if (acc.plan_type) badges += '<span class="badge badge-blue">' + esc(formatPlanType(acc.plan_type)) + '</span>';
     if (extraBadges) badges += extraBadges;
     if (!badges) badges += modeBadgeHtml(acc.mode);
@@ -2182,12 +2400,13 @@
       '</div>';
   }
 
-  function quotaCardHtml(acc) {
+  function quotaCardHtml(acc, countsMap) {
     var footer = cardFooterActionsHtml(acc);
+    var activeCls = isAccountActive(acc) ? ' is-active-account' : '';
     if (acc.error) {
       var errBadge = '<span class="badge badge-red">' + esc(t('gui.ui.card.error_badge')) + '</span>';
-      return '<article class="card quota-card error-card">' +
-        cardHeadHtml(acc, '', errBadge) +
+      return '<article class="card quota-card error-card' + activeCls + '">' +
+        cardHeadHtml(acc, '', errBadge, countsMap) +
         '<div class="card-error-box">' +
         '<span class="card-error-icon">' + icon('alert', 18) + '</span>' +
         '<div class="card-error-text"><div>' + esc(acc.error) + '</div><div class="card-error-hint">' + esc(t('gui.ui.card.error_retry_hint')) + '</div></div>' +
@@ -2211,21 +2430,19 @@
         : '<div class="recovery-line">' + icon('clock', 16) + '<span class="recovery-label">' + esc(t('gui.ui.card.recovery')) + '</span><strong>' + esc(t('gui.ui.card.recovery_unknown')) + '</strong></div>';
       var note = acc.quota && acc.quota.note ? '<div class="note-line">' + esc(acc.quota.note) + '</div>' : '';
       var showModeBadge = !acc.plan_type || formatPlanType(acc.plan_type).toLowerCase() !== modeLabel(acc.mode).toLowerCase();
-      return '<article class="card quota-card exhausted-card">' +
-        cardHeadHtml(acc, '', '<span class="badge badge-red">' + esc(t('gui.ui.card.exhausted_badge')) + '</span>' + (showModeBadge ? modeBadgeHtml(acc.mode) : '')) +
+      return '<article class="card quota-card exhausted-card' + activeCls + '">' +
+        cardHeadHtml(acc, '', '<span class="badge badge-red">' + esc(t('gui.ui.card.exhausted_badge')) + '</span>' + (showModeBadge ? modeBadgeHtml(acc.mode) : ''), countsMap) +
         (chips ? '<div class="window-chips">' + chips + '</div>' : '') +
         recovery + note + resetCreditsSummaryHtml(acc) + footer +
         '</article>';
     }
     var quota = acc.quota || {};
     if (acc.mode === 'payg') {
-      var noteText = typeof quota.note === 'string' ? quota.note.trim() : '';
-      noteText = noteText.replace(/^\s*(balance|余额)\s*[:：]\s*/i, '');
-      return '<article class="card quota-card payg-card">' +
-        cardHeadHtml(acc, '') +
+      return '<article class="card quota-card payg-card' + activeCls + '">' +
+        cardHeadHtml(acc, '', '', countsMap) +
         '<div class="balance-box">' +
         '<div class="balance-label">' + esc(t('gui.ui.card.balance')) + '</div>' +
-        '<div class="balance-value">' + esc(noteText || '—') + '</div>' +
+        '<div class="balance-value">' + esc(paygBalanceText(acc)) + '</div>' +
         '</div>' +
         footer +
         '</article>';
@@ -2253,8 +2470,8 @@
       if (!ringFocus || rem < ringFocus.rem) ringFocus = { rem: rem, exhausted: meaningful[j].window.status === 'exhausted' };
     }
     var right = ringFocus ? ringHtml(ringFocus.rem, toneForRemaining(ringFocus.rem, ringFocus.exhausted), ringFocus.exhausted) : '';
-    return '<article class="card quota-card">' +
-      cardHeadHtml(acc, right) +
+    return '<article class="card quota-card' + activeCls + '">' +
+      cardHeadHtml(acc, right, '', countsMap) +
       bodyHtml +
       footer +
       '</article>';
@@ -2292,13 +2509,20 @@
     if (onboarding) {
       body = onboardingHtml();
     } else {
+      var groupByHtml = '<div class="segmented group-by-segmented" role="group" aria-label="' + esc(t('gui.ui.overview.group_by')) + '">' +
+        '<button type="button" class="seg-btn' + (state.groupBy === 'provider' ? ' is-active' : '') + '" data-action="set-group-by" data-group-by="provider" aria-pressed="' + (state.groupBy === 'provider' ? 'true' : 'false') + '">' + esc(t('gui.ui.overview.group_by.provider')) + '</button>' +
+        '<button type="button" class="seg-btn' + (state.groupBy === 'type' ? ' is-active' : '') + '" data-action="set-group-by" data-group-by="type" aria-pressed="' + (state.groupBy === 'type' ? 'true' : 'false') + '">' + esc(t('gui.ui.overview.group_by.type')) + '</button>' +
+        '</div>';
       body = '<div id="ov-body">' +
         '<div id="ov-stats" class="stat-grid">' + statsHtml() + '</div>' +
         '<div class="toolbar">' +
         '<div class="search-wrap">' + icon('search', 18) +
         '<input id="ov-search" class="search-input" type="search" autocomplete="off" spellcheck="false" aria-label="' + esc(t('gui.ui.overview.search_label')) + '" placeholder="' + esc(t('gui.ui.overview.search_placeholder')) + '" value="' + esc(state.search) + '">' +
         '</div>' +
+        '<div class="toolbar-bar">' +
         '<div class="chip-row" role="group" aria-label="' + esc(t('gui.ui.overview.filter_label')) + '">' + chipsHtml() + '</div>' +
+        groupByHtml +
+        '</div>' +
         '</div>' +
         '<div id="ov-reminders">' + remindersHtml() + '</div>' +
         '<div id="ov-results">' + quotaResultsHtml() + '</div>' +
@@ -5719,6 +5943,8 @@
       cycleTheme();
     } else if (action === 'toggle-compact') {
       toggleCompactMode();
+    } else if (action === 'set-group-by') {
+      setGroupBy(target.getAttribute('data-group-by'));
     } else if (action === 'bindings-retry') {
       state.bindings.error = null;
       fetchBindings(true);
