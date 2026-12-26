@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -207,9 +208,10 @@ func TestDesktopSessionMetaFlagAndTraySupported(t *testing.T) {
 	}
 	defer sess.Close()
 
-	// On Linux, headlessTray reports TraySupported() == false.
-	if sess.TraySupported() {
-		t.Fatalf("expected TraySupported()=false on non-Windows platform")
+	// Windows attaches a native Win32 system tray; other platforms use headlessTray.
+	wantTray := runtime.GOOS == "windows"
+	if sess.TraySupported() != wantTray {
+		t.Fatalf("TraySupported() = %v, want %v on %s", sess.TraySupported(), wantTray, runtime.GOOS)
 	}
 
 	rec := httptest.NewRecorder()
