@@ -87,7 +87,7 @@ func NewDesktopSession(parent context.Context, opts DesktopSessionOptions) (*Des
 	})
 
 	ctx, cancel := context.WithCancel(parent)
-	backend := &guiBackend{baseCtx: ctx}
+	backend := &guiBackend{baseCtx: ctx, desktopApp: true}
 
 	s := &DesktopSession{
 		ctx:       ctx,
@@ -134,6 +134,12 @@ func NewDesktopSession(parent context.Context, opts DesktopSessionOptions) (*Des
 // Token returns the per-process random token exposed only to the desktop
 // WebView via IPC binding.
 func (s *DesktopSession) Token() string { return s.token }
+
+// TraySupported reports whether the current platform attaches a native system
+// tray icon that can restore or quit a hidden window.
+func (s *DesktopSession) TraySupported() bool {
+	return s != nil && s.tray != nil && s.tray.NativeSupported()
+}
 
 // APIHandler returns the token-protected /api/v1/* handler for Wails'
 // AssetServer.

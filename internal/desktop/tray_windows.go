@@ -26,6 +26,7 @@ var (
 	procPostMessageW     = user32.NewProc("PostMessageW")
 	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
 	procLoadIconW        = user32.NewProc("LoadIconW")
+	procLoadImageW       = user32.NewProc("LoadImageW")
 	procCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
 	procDestroyMenu      = user32.NewProc("DestroyMenu")
 	procAppendMenuW      = user32.NewProc("AppendMenuW")
@@ -60,6 +61,10 @@ const (
 	niifInfo = 0x00000001
 
 	idiApplication = 32512
+
+	imageIcon     = 1
+	lrDefaultSize = 0x0040
+	lrShared      = 0x8000
 
 	mfString    = 0x00000000
 	mfGrayed    = 0x00000001
@@ -250,7 +255,7 @@ func (t *windowsTray) runMessageLoop(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	icon, _, _ := procLoadIconW.Call(0, idiApplication)
+	icon := loadTrayIcon(hInst)
 
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
@@ -437,6 +442,25 @@ func (t *windowsTray) dispatchMenuCommand(id uint32) {
 			go t.cb.OnSwitchAccount(acct.Provider, acct.Account)
 		}
 	}
+}
+
+// loadTrayIcon loads the application's embedded icon resource from the
+// executable (Wails/winres embeds RT_GROUP_ICON as ID 3; standard rsrc tools
+// often use ID 1) and falls back to the system default icon when running as a
+// plain CLI binary without embedded resources.
+func loadTrayIcon(hInst uintptr) uintptr {
+	if hInst != 0 {
+		for _, id := range []uintptr{3, 1} {
+			if h, _, _ := procLoadImageW.Call(hInst, id, imageIcon, 0, 0, lrDefaultSize|lrShared); h != 0 {
+				return h
+			}
+			if h, _, _ := procLoadIconW.Call(hInst, id); h != 0 {
+				return h
+			}
+		}
+	}
+	h, _, _ := procLoadIconW.Call(0, idiApplication)
+	return h
 }
 
 func fallbackLabel(v, def string) string {

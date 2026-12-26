@@ -15,6 +15,7 @@ type App struct {
 	ctx      context.Context
 	session  *desktopcore.Session
 	quitting atomic.Bool
+	compact  atomic.Bool
 }
 
 func newApp(session *desktopcore.Session) *App {
@@ -28,6 +29,13 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) beforeClose(ctx context.Context) bool {
 	if a.quitting.Load() {
+		return false
+	}
+	// Only hide to tray when the platform actually renders a native tray icon
+	// (Windows). On headless-tray platforms (Linux), closing the window exits
+	// cleanly so the user is never stranded with an invisible process.
+	if a.session == nil || !a.session.TraySupported() {
+		a.quitting.Store(true)
 		return false
 	}
 	wailsRuntime.WindowHide(ctx)
@@ -60,6 +68,21 @@ func (a *App) ShowWindow() {
 	}
 	wailsRuntime.WindowUnminimise(a.ctx)
 	wailsRuntime.WindowShow(a.ctx)
+}
+
+// ToggleCompactWindow switches the desktop window between the full dashboard
+// layout and a slim always-handy compact monitor size, returning the new mode.
+func (a *App) ToggleCompactWindow() bool {
+	next := !a.compact.Load()
+	a.compact.Store(next)
+	if a.ctx != nil {
+		if next {
+			wailsRuntime.WindowSetSize(a.ctx, 440, 740)
+		} else {
+			wailsRuntime.WindowSetSize(a.ctx, 1180, 780)
+		}
+	}
+	return next
 }
 
 // QuitApp exits the resident desktop application cleanly (removing the system

@@ -2,6 +2,8 @@
   'use strict';
 
   var TOKEN_KEY = 'tu.gui.token';
+  var THEME_KEY = 'tu.gui.theme';
+  var COMPACT_KEY = 'tu.gui.compact';
   var appEl = document.getElementById('app');
   var sheetEl = document.getElementById('sheet-root');
   var toastEl = document.getElementById('toast-root');
@@ -69,7 +71,11 @@
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
     pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
     eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>',
-    eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'
+    eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    compact: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/>'
   };
 
   var FALLBACK_MESSAGES = {
@@ -171,6 +177,10 @@
     update: makeUpdateState(),
     alias: makeAliasState(),
     autostart: { loaded: false, loading: false, busy: false, data: null },
+    bindings: { loaded: false, loading: false, busy: false, data: null, error: null, form: { path: '', provider: 'codex', account: '' } },
+    thresholdsForm: { warning: '', danger: '', busy: false, error: '' },
+    theme: 'system',
+    compactMode: false,
     completion: makeCompletionState(),
     backup: makeBackupState(),
     resetCredits: {},
@@ -191,6 +201,56 @@
     toastTimer: null
   };
   state.messages = FALLBACK_MESSAGES[state.lang] || FALLBACK_MESSAGES.en;
+
+  function loadInitialThemeAndCompact() {
+    var savedTheme = 'system';
+    try { savedTheme = localStorage.getItem(THEME_KEY) || 'system'; } catch (e) {}
+    if (savedTheme !== 'light' && savedTheme !== 'dark') savedTheme = 'system';
+    state.theme = savedTheme;
+    applyThemeDom(savedTheme);
+
+    var savedCompact = false;
+    try { savedCompact = localStorage.getItem(COMPACT_KEY) === '1'; } catch (e) {}
+    state.compactMode = savedCompact;
+    if (document.body) document.body.classList.toggle('compact-mode', savedCompact);
+  }
+
+  function applyThemeDom(theme) {
+    if (theme === 'light' || theme === 'dark') {
+      document.documentElement.setAttribute('data-theme', theme);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+  }
+
+  function setTheme(next) {
+    var val = (next === 'light' || next === 'dark') ? next : 'system';
+    state.theme = val;
+    try { localStorage.setItem(THEME_KEY, val); } catch (e) {}
+    applyThemeDom(val);
+    if (state.screen === 'app') {
+      renderChrome();
+      if (state.tab === 'settings') renderSettings();
+    }
+  }
+
+  function cycleTheme() {
+    var order = ['system', 'dark', 'light'];
+    var idx = order.indexOf(state.theme);
+    setTheme(order[(idx + 1) % order.length]);
+  }
+
+  function toggleCompactMode() {
+    state.compactMode = !state.compactMode;
+    try { localStorage.setItem(COMPACT_KEY, state.compactMode ? '1' : '0'); } catch (e) {}
+    if (document.body) document.body.classList.toggle('compact-mode', state.compactMode);
+    if (window.go && window.go.main && window.go.main.App && typeof window.go.main.App.ToggleCompactWindow === 'function') {
+      try { window.go.main.App.ToggleCompactWindow(); } catch (e) {}
+    }
+    if (state.screen === 'app' && state.tab === 'overview') renderOverview();
+  }
+
+  loadInitialThemeAndCompact();
 
   // ---------- basic helpers ----------
 
@@ -585,6 +645,8 @@
     state.catalog = { loading: false, data: null, error: null };
     state.update = makeUpdateState();
     state.alias = makeAliasState();
+    state.bindings = { loaded: false, loading: false, busy: false, data: null, error: null, form: { path: '', provider: 'codex', account: '' } };
+    state.thresholdsForm = { warning: '', danger: '', busy: false, error: '' };
     state.completion = makeCompletionState();
     state.backup = makeBackupState();
     state.resetCredits = {};
@@ -1055,7 +1117,7 @@
     if (count > 0) {
       var exp = detail && detail.nearest_expiry ? parseDate(detail.nearest_expiry) : null;
       if (exp) {
-        expiryHtml = '<span class="reset-credit-expiry">' + esc(t('gui.ui.reset_credits.nearest_expiry', resetCreditExpiryText(detail.nearest_expiry))) + '</span>';
+        expiryHtml = '<span class="reset-credit-expiry">' + esc(t('gui.ui.reset_credits.nearest_expiry', formatDateTime(exp))) + '</span>';
       } else if (detail) {
         expiryHtml = '<span class="reset-credit-expiry is-muted">' + esc(t('gui.ui.reset_credits.no_expiry')) + '</span>';
       } else if (st.inFlight || st.loading) {
@@ -1254,12 +1316,15 @@
       }
       var quota = acc.quota || {};
       WINDOW_DEFS.forEach(function (def) {
+        // Skip 5-hour rolling windows: they always reset within 5 hours, so
+        // alerting <=6h before reset spams every healthy account.
+        if (def.key === 'rolling') return;
         var w = quota[def.key];
         if (!w || w.status !== 'ok') return;
         var reset = parseDate(w.resetsAt);
         if (!reset) return;
         var ms = reset.getTime() - now;
-        if (ms <= 0 || ms > 6 * 3600 * 1000) return;
+        if (ms <= 0 || ms > 12 * 3600 * 1000) return;
         var rem = windowRemaining(w);
         if (rem === null || rem < 50) return;
         var dedupe = 'window:' + key + ':' + def.key + ':' + (w.resetsAt || '');
@@ -1280,10 +1345,13 @@
   function remindersHtml() {
     var items = collectReminders();
     if (!items.length) return '';
+    var dismissAllBtn = items.length > 1
+      ? '<button type="button" class="btn btn-quiet btn-xs" data-action="dismiss-all-reminders">' + esc(t('gui.ui.reminders.dismiss_all')) + '</button>'
+      : '';
     return '<section class="card reminder-banner" aria-live="polite">' +
       '<div class="reminder-head">' + icon('clock', 18) +
       '<span class="reminder-title">' + esc(t('gui.ui.reminders.banner_title')) + '</span>' +
-      '<span class="badge badge-orange">' + items.length + '</span></div>' +
+      '<span class="badge badge-orange">' + items.length + '</span>' + dismissAllBtn + '</div>' +
       '<div class="reminder-list">' + items.map(function (r) {
         return '<div class="reminder-item' + (r.level === 'urgent' ? ' is-urgent' : '') + '">' +
           '<div class="reminder-text"><strong>' + esc(r.title) + '</strong><span>' + esc(r.body) + '</span></div>' +
@@ -1510,6 +1578,8 @@
     var tabbar = document.getElementById('tabbar');
     var meta = state.meta || {};
     if (sidebar) {
+      var themeIcon = state.theme === 'light' ? 'sun' : state.theme === 'dark' ? 'moon' : 'monitor';
+      var themeLabel = t('gui.ui.settings.theme.' + (state.theme || 'system'));
       sidebar.innerHTML = '<div class="brand">' +
         '<img class="brand-mark" src="/assets/icon.svg" alt="" width="42" height="42">' +
         '<div class="brand-text">' +
@@ -1519,6 +1589,9 @@
         '</div>' +
         '<nav class="side-nav" aria-label="' + esc(t('gui.ui.nav.primary')) + '">' + navItemsHtml(false) + '</nav>' +
         '<div class="sidebar-foot">' +
+        '<div class="sidebar-theme-row">' +
+        '<button type="button" class="theme-quick-btn" data-action="cycle-theme" title="' + esc(t('gui.ui.settings.theme')) + '">' + icon(themeIcon, 14) + '<span>' + esc(themeLabel) + '</span></button>' +
+        '</div>' +
         '<div class="foot-row">' +
         '<span class="env-pill" title="' + esc(meta.config_path || '') + '">' + icon('monitor', 14) + '<span>' + esc(platformLabel()) + '</span></span>' +
         '<span class="foot-version">' + esc(t('gui.ui.app.version_label', meta.version || '—')) + '</span>' +
@@ -2137,8 +2210,9 @@
         ? '<div class="recovery-line">' + icon('clock', 16) + '<span class="recovery-label">' + esc(t('gui.ui.card.recovery')) + '</span><strong>' + esc(formatDateTime(latest)) + '</strong></div>'
         : '<div class="recovery-line">' + icon('clock', 16) + '<span class="recovery-label">' + esc(t('gui.ui.card.recovery')) + '</span><strong>' + esc(t('gui.ui.card.recovery_unknown')) + '</strong></div>';
       var note = acc.quota && acc.quota.note ? '<div class="note-line">' + esc(acc.quota.note) + '</div>' : '';
+      var showModeBadge = !acc.plan_type || formatPlanType(acc.plan_type).toLowerCase() !== modeLabel(acc.mode).toLowerCase();
       return '<article class="card quota-card exhausted-card">' +
-        cardHeadHtml(acc, '', '<span class="badge badge-red">' + esc(t('gui.ui.card.exhausted_badge')) + '</span>' + modeBadgeHtml(acc.mode)) +
+        cardHeadHtml(acc, '', '<span class="badge badge-red">' + esc(t('gui.ui.card.exhausted_badge')) + '</span>' + (showModeBadge ? modeBadgeHtml(acc.mode) : '')) +
         (chips ? '<div class="window-chips">' + chips + '</div>' : '') +
         recovery + note + resetCreditsSummaryHtml(acc) + footer +
         '</article>';
@@ -2230,11 +2304,15 @@
         '<div id="ov-results">' + quotaResultsHtml() + '</div>' +
         '</div>';
     }
+    var compactBtn = '<button type="button" id="ov-compact-btn" class="btn btn-secondary" data-action="toggle-compact" aria-pressed="' + (state.compactMode ? 'true' : 'false') + '">' +
+      icon('compact', 16) +
+      '<span>' + esc(t(state.compactMode ? 'gui.ui.overview.full_mode' : 'gui.ui.overview.compact_mode')) + '</span>' +
+      '</button>';
     main.innerHTML = '<section class="page" id="page-overview">' +
       pageHeaderHtml({
         title: t('gui.ui.overview.title'),
         subtitle: subtitle,
-        actions: onboarding ? '' : refreshButtonHtml()
+        actions: onboarding ? '' : (compactBtn + refreshButtonHtml())
       }) +
       body +
       '</section>';
@@ -2348,10 +2426,9 @@
     var removeFull = p.custom ? t('gui.ui.accounts.remove_provider_custom') : t('gui.ui.accounts.disable_provider');
     var removeShort = p.custom ? t('gui.ui.accounts.remove_short') : t('gui.ui.accounts.disable_short');
     var toggleLabel = t('gui.ui.accounts.toggle_provider', display);
-    // A preset that is already disabled only needs its enable switch; the
-    // disable button would be a redundant action. Custom providers can
-    // always be removed, enabled or not.
-    var providerRemoveHtml = (p.custom || p.enabled)
+    // Preset providers already expose an inline enable/disable toggle switch,
+    // so only custom providers render the destructive Remove button.
+    var providerRemoveHtml = p.custom
       ? '<button type="button" class="btn btn-quiet btn-small btn-remove-provider" data-action="open-remove-provider" data-provider="' + esc(p.id) + '" aria-label="' + esc(removeFull) + '" title="' + esc(removeFull) + '">' + icon('trash', 15) + '<span>' + esc(removeShort) + '</span></button>'
       : '';
     var rows = accounts.length
@@ -2703,9 +2780,10 @@
 
   function statusOverviewCardHtml(opts) {
     var data = opts.data || {};
+    var gridCls = opts.balancedGrid ? 'metric-grid metric-grid-balanced' : 'metric-grid';
     var html = '<section class="card token-status-card">' +
       '<div class="card-head-row"><div><h2 class="card-title">' + esc(opts.title) + '</h2></div></div>' +
-      '<div class="metric-grid">';
+      '<div class="' + gridCls + '">';
     opts.metrics.forEach(function (m) {
       html += metricCardHtml(m.label, m.valueHtml);
     });
@@ -2786,9 +2864,12 @@
 
   function codexStatusCardHtml(data) {
     var daemon = data.daemon || 'unknown';
+    var activeVal = '<span class="metric-text">' + esc(data.active_account || '—') + '</span>';
+    if (data.active_plan) {
+      activeVal += ' <span class="badge badge-blue">' + esc(formatPlanType(data.active_plan)) + '</span>';
+    }
     var metrics = [
-      { label: t('gui.ui.status_card.active_account'), valueHtml: '<span class="metric-text">' + esc(data.active_account || '—') + '</span>' },
-      { label: t('gui.ui.status_card.active_plan'), valueHtml: '<span class="metric-text">' + esc(data.active_plan ? formatPlanType(data.active_plan) : '—') + '</span>' },
+      { label: t('gui.ui.status_card.active_account'), valueHtml: activeVal },
       { label: t('gui.ui.status_card.active_status'), valueHtml: tokenStatusBadgeHtml(data.active_status || 'unknown') },
       { label: t('gui.ui.status_card.daemon'), valueHtml: daemonBadgeHtml(daemon) },
       { label: t('gui.ui.status_card.managed_count'), valueHtml: esc(Number(data.managed_count || 0)) },
@@ -2800,6 +2881,7 @@
     return statusOverviewCardHtml({
       title: t('gui.ui.status_card.title'),
       data: data,
+      balancedGrid: true,
       metrics: metrics,
       listRows: listRows,
       processes: data.processes,
@@ -2817,17 +2899,22 @@
 
   function sessionsSummaryHtml(d) {
     var backups = (d && d.backups && typeof d.backups === 'object') ? d.backups : {};
-    var metrics = [
+    var primaryMetrics = [
       { label: t('gui.ui.sessions.total'), value: Number(d.total_sessions || 0) },
       { label: t('gui.ui.sessions.scoped'), value: Number(d.scoped || 0) },
       { label: t('gui.ui.sessions.unscoped'), value: Number(d.unscoped || 0) },
-      { label: t('gui.ui.sessions.creator_fields'), value: Number(d.creator_fields || 0) },
-      { label: t('gui.ui.sessions.legacy_modified'), value: Number(d.legacy_modified || 0) },
-      { label: t('gui.ui.sessions.projection_risk'), value: Number(d.projection_risk || 0) },
-      { label: t('gui.ui.sessions.invalid'), value: Number(d.invalid || 0) }
+      { label: t('gui.ui.sessions.backups_total'), value: Number(backups.total || 0) }
     ];
-    var html = '<div class="metric-grid">' + metrics.map(function (m) {
+    var html = '<div class="metric-grid">' + primaryMetrics.map(function (m) {
       return metricCardHtml(m.label, esc(m.value));
+    }).join('') + '</div>';
+    html += noticesHtml(d.warnings, 'warn');
+    html += '<div class="ops-grid">' + SESSION_OPS.map(function (op) {
+      return '<div class="op-card">' +
+        '<div class="op-title">' + esc(t('gui.ui.sessions.op.' + op)) + '</div>' +
+        '<p class="op-desc">' + esc(t('gui.ui.sessions.op.' + op + '_hint')) + '</p>' +
+        '<button type="button" class="btn btn-secondary btn-small" data-action="open-session-op" data-op="' + esc(op) + '">' + esc(t('gui.ui.sessions.open')) + '</button>' +
+        '</div>';
     }).join('') + '</div>';
 
     var sqliteAvailable = !!d.sqlite_available;
@@ -2839,6 +2926,10 @@
     if (d.codex_home) rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.codex_home')) + '</span><span class="list-value"><span class="mono-path">' + esc(d.codex_home) + '</span></span></div>');
     rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.daemon')) + '</span><span class="list-value">' + daemonBadgeHtml(d.daemon || 'unknown') + '</span></div>');
     if (resumeCheck !== null) rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.resume_check')) + '</span><span class="list-value"><span class="badge ' + (resumeCheck ? 'badge-green' : 'badge-gray') + '">' + esc(t(resumeCheck ? 'gui.ui.sessions.resume_check_on' : 'gui.ui.sessions.resume_check_off')) + '</span></span></div>');
+    rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.creator_fields')) + '</span><span class="list-value">' + esc(Number(d.creator_fields || 0)) + '</span></div>');
+    rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.legacy_modified')) + '</span><span class="list-value">' + esc(Number(d.legacy_modified || 0)) + '</span></div>');
+    rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.projection_risk')) + '</span><span class="list-value">' + esc(Number(d.projection_risk || 0)) + '</span></div>');
+    rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.invalid')) + '</span><span class="list-value">' + esc(Number(d.invalid || 0)) + '</span></div>');
     rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.sqlite')) + '</span><span class="list-value"><span class="badge ' + (sqliteAvailable ? 'badge-green' : 'badge-gray') + '">' + esc(t(sqliteAvailable ? 'gui.ui.sessions.sqlite_available' : 'gui.ui.sessions.sqlite_unavailable')) + '</span><span class="badge ' + (sqliteRows > 0 ? 'badge-orange' : 'badge-gray') + '">' + esc(t('gui.ui.sessions.sqlite_rows_value', sqliteValue)) + '</span></span></div>');
     if (typeof d.thread_history_present === 'boolean') rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.thread_history')) + '</span><span class="list-value"><span class="badge ' + (d.thread_history_present ? 'badge-green' : 'badge-gray') + '">' + esc(t(d.thread_history_present ? 'gui.ui.sessions.thread_present' : 'gui.ui.sessions.thread_absent')) + '</span></span></div>');
     rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.skipped_symlinks')) + '</span><span class="list-value">' + esc(Number(d.skipped_symlinks || 0)) + '</span></div>');
@@ -2846,7 +2937,6 @@
     rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.unsupported_archived')) + '</span><span class="list-value">' + esc(Number(d.unsupported_archived || 0)) + '</span></div>');
     rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.legacy_backup')) + '</span><span class="list-value">' + esc(d.legacy_backup_present ? t('gui.ui.sessions.legacy_backup_present', Number(d.legacy_backup_entries || 0)) : t('gui.ui.sessions.legacy_backup_absent')) + '</span></div>');
     rows.push('<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.pending_recovery')) + '</span><span class="list-value">' + esc(Number(d.pending_recovery || 0)) + '</span></div>');
-    html += '<div class="list-rows">' + rows.join('') + '</div>';
 
     var latestDate = parseDate(backups.latest_created_at);
     var latestText = backups.latest_backup_id
@@ -2858,14 +2948,19 @@
       { label: t('gui.ui.sessions.backups_pending'), value: Number(backups.pending || 0) },
       { label: t('gui.ui.sessions.backups_corrupt'), value: Number(backups.corrupt || 0) }
     ];
-    html += '<div class="sub-card"><div class="sub-card-title">' + esc(t('gui.ui.sessions.backups_title')) + '</div>' +
+    var techBody = '<div class="list-rows">' + rows.join('') + '</div>' +
+      '<div class="sub-card"><div class="sub-card-title">' + esc(t('gui.ui.sessions.backups_title')) + '</div>' +
       '<div class="metric-grid metric-grid-compact">' + backupMetrics.map(function (m) { return metricCardHtml(m.label, esc(m.value)); }).join('') + '</div>' +
       '<div class="list-rows">' +
       (backups.root ? '<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.backups_root')) + '</span><span class="list-value"><span class="mono-path">' + esc(backups.root) + '</span></span></div>' : '') +
       '<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.backups_latest')) + '</span><span class="list-value"><span class="mono-path">' + esc(latestText) + '</span></span></div>' +
       '<div class="list-row"><span class="list-label">' + esc(t('gui.ui.sessions.modified_files')) + '</span><span class="list-value">' + esc(Number(backups.modified_files || 0)) + '</span></div>' +
       '</div></div>';
-    html += noticesHtml(d.warnings, 'warn');
+
+    html += '<details class="tech-details">' +
+      '<summary><span>' + esc(t('gui.ui.codex.sessions.advanced_details')) + '</span>' + icon('chevronDown', 16) + '</summary>' +
+      '<div class="tech-details-body">' + techBody + '</div>' +
+      '</details>';
     return html;
   }
 
@@ -2879,17 +2974,10 @@
     } else if (s.data) {
       if (s.error) inner += inlineErrorHtml(t('gui.ui.sessions.error'), s.error, 'retry-codex-sessions', t('gui.ui.error.retry'));
       inner += sessionsSummaryHtml(s.data);
-      inner += '<div class="ops-grid">' + SESSION_OPS.map(function (op) {
-        return '<div class="op-card">' +
-          '<div class="op-title">' + esc(t('gui.ui.sessions.op.' + op)) + '</div>' +
-          '<p class="op-desc">' + esc(t('gui.ui.sessions.op.' + op + '_hint')) + '</p>' +
-          '<button type="button" class="btn btn-secondary btn-small" data-action="open-session-op" data-op="' + esc(op) + '">' + esc(t('gui.ui.sessions.open')) + '</button>' +
-          '</div>';
-      }).join('') + '</div>';
     } else {
       inner = '<div class="sheet-loading"><span class="spinner" aria-hidden="true"></span><span>' + esc(t('gui.ui.sessions.loading')) + '</span></div>';
     }
-    return '<details class="card maint-card" open>' +
+    return '<details class="card maint-card">' +
       '<summary class="maint-summary">' +
       '<div class="maint-summary-text"><span class="maint-title">' + esc(t('gui.ui.codex.sessions.friendly_title')) + '</span><span class="maint-desc">' + esc(t('gui.ui.codex.sessions.friendly_desc')) + '</span></div>' +
       '<span class="maint-chevron" aria-hidden="true">' + icon('chevronDown', 18) + '</span>' +
@@ -2987,6 +3075,7 @@
     return statusOverviewCardHtml({
       title: t('gui.ui.status_card.title'),
       data: data,
+      balancedGrid: true,
       metrics: metrics,
       listRows: listRows,
       processes: null,
@@ -3111,7 +3200,11 @@
         inner += noticeBoxHtml('info', t('gui.ui.update.skipped_newer'));
       } else if (d.update_available) {
         inner += noticeBoxHtml('warn', t('gui.ui.update.available', (d.release_tag || d.latest || '').replace(/^v/, '') || d.latest || ''));
-        inner += '<div class="inline-actions"><button type="button" class="btn btn-primary btn-small" data-action="open-update-install">' + icon('download', 15) + '<span>' + esc(t('gui.ui.update.install')) + '</span></button></div>';
+        if (meta.desktop_app) {
+          inner += noticeBoxHtml('info', t('gui.ui.update.desktop_hint'));
+        } else {
+          inner += '<div class="inline-actions"><button type="button" class="btn btn-primary btn-small" data-action="open-update-install">' + icon('download', 15) + '<span>' + esc(t('gui.ui.update.install')) + '</span></button></div>';
+        }
       }
     }
     var rows = '<div class="list-rows">' +
@@ -3297,6 +3390,240 @@
       '</section>';
   }
 
+  function themeCardHtml() {
+    var cur = state.theme || 'system';
+    return '<section class="card settings-card">' +
+      '<div class="settings-row">' +
+      '<div class="settings-row-text"><div class="settings-label">' + esc(t('gui.ui.settings.theme')) + '</div><div class="settings-desc">' + esc(t('gui.ui.settings.theme_hint')) + '</div></div>' +
+      '<div class="segmented theme-segmented" role="group" aria-label="' + esc(t('gui.ui.settings.theme')) + '">' +
+      '<button type="button" class="seg-btn' + (cur === 'system' ? ' is-active' : '') + '" data-action="set-theme" data-theme="system" aria-pressed="' + (cur === 'system' ? 'true' : 'false') + '">' + esc(t('gui.ui.settings.theme.system')) + '</button>' +
+      '<button type="button" class="seg-btn' + (cur === 'light' ? ' is-active' : '') + '" data-action="set-theme" data-theme="light" aria-pressed="' + (cur === 'light' ? 'true' : 'false') + '">' + esc(t('gui.ui.settings.theme.light')) + '</button>' +
+      '<button type="button" class="seg-btn' + (cur === 'dark' ? ' is-active' : '') + '" data-action="set-theme" data-theme="dark" aria-pressed="' + (cur === 'dark' ? 'true' : 'false') + '">' + esc(t('gui.ui.settings.theme.dark')) + '</button>' +
+      '</div>' +
+      '</div>' +
+      '</section>';
+  }
+
+  function thresholdsCardHtml() {
+    var th = thresholds();
+    var tf = state.thresholdsForm;
+    var warnVal = tf.warning !== '' ? tf.warning : String(th.warning);
+    var dangerVal = tf.danger !== '' ? tf.danger : String(th.danger);
+    return '<section class="card settings-card">' +
+      '<div class="settings-card-head">' +
+      '<div class="settings-row-text"><h2 class="card-title">' + esc(t('gui.ui.settings.thresholds')) + '</h2><p class="card-desc">' + esc(t('gui.ui.settings.thresholds_hint')) + '</p></div>' +
+      '</div>' +
+      '<form class="threshold-form" data-form="thresholds" novalidate>' +
+      '<div class="threshold-grid">' +
+      '<div class="field"><label class="field-label" for="th-warning">' + esc(t('gui.ui.settings.thresholds_warning')) + '</label>' +
+      '<input id="th-warning" class="input input-mono" type="number" min="1" max="98" data-threshold-field="warning" value="' + esc(warnVal) + '"></div>' +
+      '<div class="field"><label class="field-label" for="th-danger">' + esc(t('gui.ui.settings.thresholds_danger')) + '</label>' +
+      '<input id="th-danger" class="input input-mono" type="number" min="2" max="99" data-threshold-field="danger" value="' + esc(dangerVal) + '"></div>' +
+      '</div>' +
+      (tf.error ? '<div class="form-error" role="alert">' + esc(tf.error) + '</div>' : '') +
+      '<div class="inline-actions"><button type="submit" class="btn btn-secondary btn-small"' + (tf.busy ? ' disabled' : '') + '>' +
+      (tf.busy ? '<span class="spinner" aria-hidden="true"></span>' : icon('check', 15)) +
+      '<span>' + esc(t('gui.ui.settings.thresholds_save')) + '</span></button></div>' +
+      '</form>' +
+      '</section>';
+  }
+
+  function handleThresholdsSubmit() {
+    var tf = state.thresholdsForm;
+    if (tf.busy) return;
+    var th = thresholds();
+    var w = parseInt(tf.warning !== '' ? tf.warning : String(th.warning), 10);
+    var d = parseInt(tf.danger !== '' ? tf.danger : String(th.danger), 10);
+    if (!isFinite(w) || !isFinite(d) || w < 1 || w > 98 || d <= w || d > 99) {
+      tf.error = t('gui.ui.settings.thresholds_invalid');
+      if (state.tab === 'settings') renderSettings();
+      return;
+    }
+    tf.busy = true;
+    tf.error = '';
+    if (state.tab === 'settings') renderSettings();
+    api('/actions/settings/thresholds', { method: 'POST', body: { warning: w, danger: d } }).then(function (res) {
+      tf.busy = false;
+      tf.error = '';
+      tf.warning = String(w);
+      tf.danger = String(d);
+      if (state.meta) {
+        state.meta.thresholds = (res && res.thresholds) || { warning: w, danger: d };
+      }
+      showToast(t('gui.ui.settings.thresholds_saved'), 'success');
+      if (state.tab === 'settings') renderSettings();
+    }).catch(function (e) {
+      tf.busy = false;
+      if (!isAuthError(e)) tf.error = errMessage(e);
+      if (state.tab === 'settings') renderSettings();
+    });
+  }
+
+  function fetchBindings(force) {
+    if (!state.meta || state.meta.locked) return Promise.resolve();
+    if (state.bindings.loading) return Promise.resolve();
+    if (state.bindings.loaded && !force) return Promise.resolve();
+    state.bindings.loading = true;
+    state.bindings.error = null;
+    return api('/bindings').then(function (data) {
+      state.bindings.data = data || { bindings: [], managed: { codex: [], antigravity: [] } };
+      state.bindings.loaded = true;
+      var prov = state.bindings.form.provider || 'codex';
+      var opts = (state.bindings.data.managed && state.bindings.data.managed[prov]) || [];
+      if (!state.bindings.form.account && opts.length) {
+        state.bindings.form.account = opts[0].account;
+      }
+    }).catch(function (e) {
+      if (!isAuthError(e)) state.bindings.error = errMessage(e);
+    }).then(function () {
+      state.bindings.loading = false;
+      if (state.screen === 'app' && state.tab === 'settings') renderSettings();
+    });
+  }
+
+  function bindingsCardHtml() {
+    var b = state.bindings;
+    if (!b.loaded && !b.loading && !b.error) fetchBindings(false);
+    var inner = '';
+    if (b.loading && !b.data) {
+      inner = '<div class="doctor-skeleton" aria-hidden="true"><div class="skeleton sk-line w55"></div><div class="skeleton sk-line w75"></div></div>';
+    } else if (b.error && !b.data) {
+      inner = inlineErrorHtml(t('gui.ui.settings.bindings'), b.error, 'bindings-retry', t('gui.ui.error.retry'));
+    } else {
+      var list = (b.data && Array.isArray(b.data.bindings)) ? b.data.bindings : [];
+      var managed = (b.data && b.data.managed) || { codex: [], antigravity: [] };
+      if (list.length === 0) {
+        inner += '<p class="doctor-empty">' + esc(t('gui.ui.settings.bindings_empty')) + '</p>';
+      } else {
+        inner += '<div class="binding-list">' + list.map(function (entry) {
+          var badges = (entry.accounts || []).map(function (a) {
+            return '<span class="badge badge-blue">' + esc(a.provider + ' · ' + (a.account_display || a.account)) + '</span>';
+          }).join('');
+          return '<div class="binding-row">' +
+            '<div class="binding-main"><span class="mono-path">' + esc(entry.path) + '</span><div class="badges">' + badges + '</div></div>' +
+            '<div class="binding-actions">' +
+            '<button type="button" class="btn btn-action btn-action-blue" data-action="open-binding-apply" data-path="' + esc(entry.path) + '">' + icon('swap', 14) + '<span>' + esc(t('gui.ui.settings.bindings_apply')) + '</span></button>' +
+            '<button type="button" class="btn btn-action btn-action-danger" data-action="binding-remove" data-path="' + esc(entry.path) + '">' + icon('trash', 14) + '<span>' + esc(t('gui.ui.settings.bindings_remove')) + '</span></button>' +
+            '</div>' +
+            '</div>';
+        }).join('') + '</div>';
+      }
+      var curProv = b.form.provider || 'codex';
+      var acctOpts = Array.isArray(managed[curProv]) ? managed[curProv] : [];
+      var acctSelectHtml = acctOpts.length
+        ? '<div class="select-wrap"><select id="binding-account" class="select" data-change="binding-account">' +
+          acctOpts.map(function (opt) {
+            return '<option value="' + esc(opt.account) + '"' + (b.form.account === opt.account ? ' selected' : '') + '>' + esc(opt.account_display || opt.account) + '</option>';
+          }).join('') + '</select>' + icon('chevronDown', 16) + '</div>'
+        : '<input id="binding-account" class="input" type="text" disabled value="' + esc(t('gui.ui.settings.bindings_no_managed')) + '">';
+
+      inner += '<form class="binding-form" data-form="binding-add" novalidate>' +
+        '<div class="field"><label class="field-label" for="binding-path">' + esc(t('gui.ui.settings.bindings_path')) + '</label>' +
+        '<input id="binding-path" class="input input-mono" type="text" autocomplete="off" spellcheck="false" data-binding-field="path" placeholder="' + esc(t('gui.ui.settings.bindings_path_placeholder')) + '" value="' + esc(b.form.path || '') + '"></div>' +
+        '<div class="field"><label class="field-label" for="binding-provider">' + esc(t('gui.ui.settings.bindings_provider')) + '</label>' +
+        '<div class="select-wrap"><select id="binding-provider" class="select" data-change="binding-provider">' +
+        '<option value="codex"' + (curProv === 'codex' ? ' selected' : '') + '>Codex</option>' +
+        '<option value="antigravity"' + (curProv === 'antigravity' ? ' selected' : '') + '>Gemini (Antigravity)</option>' +
+        '</select>' + icon('chevronDown', 16) + '</div></div>' +
+        '<div class="field"><label class="field-label" for="binding-account">' + esc(t('gui.ui.settings.bindings_account')) + '</label>' + acctSelectHtml + '</div>' +
+        '<button type="submit" class="btn btn-primary btn-small"' + (b.busy || acctOpts.length === 0 ? ' disabled' : '') + '>' + icon('plus', 15) + '<span>' + esc(t('gui.ui.settings.bindings_add')) + '</span></button>' +
+        '</form>';
+    }
+    return '<section class="card settings-card">' +
+      '<div class="settings-card-head">' +
+      '<div class="settings-row-text"><h2 class="card-title">' + esc(t('gui.ui.settings.bindings')) + '</h2><p class="card-desc">' + esc(t('gui.ui.settings.bindings_hint')) + '</p></div>' +
+      '</div>' +
+      inner +
+      '</section>';
+  }
+
+  function handleBindingAddSubmit() {
+    var b = state.bindings;
+    if (b.busy) return;
+    var path = String(b.form.path || '').trim();
+    var prov = b.form.provider || 'codex';
+    var acct = String(b.form.account || '').trim();
+    if (!acct && b.data && b.data.managed && b.data.managed[prov] && b.data.managed[prov].length) {
+      acct = b.data.managed[prov][0].account;
+    }
+    if (!path || !acct) {
+      showToast(t('gui.ui.error.request_failed'), 'error');
+      return;
+    }
+    b.busy = true;
+    if (state.tab === 'settings') renderSettings();
+    api('/actions/bindings/set', { method: 'POST', body: { path: path, provider: prov, account: acct } }).then(function (data) {
+      b.busy = false;
+      b.data = data || b.data;
+      b.form.path = '';
+      showToast(t('gui.ui.settings.bindings_saved'), 'success');
+      if (state.tab === 'settings') renderSettings();
+    }).catch(function (e) {
+      b.busy = false;
+      if (!isAuthError(e)) showToast(errMessage(e), 'error');
+      if (state.tab === 'settings') renderSettings();
+    });
+  }
+
+  function handleBindingRemove(path) {
+    var b = state.bindings;
+    if (!path || b.busy) return;
+    b.busy = true;
+    if (state.tab === 'settings') renderSettings();
+    api('/actions/bindings/remove', { method: 'POST', body: { path: path } }).then(function (data) {
+      b.busy = false;
+      b.data = data || b.data;
+      showToast(t('gui.ui.settings.bindings_removed'), 'success');
+      if (state.tab === 'settings') renderSettings();
+    }).catch(function (e) {
+      b.busy = false;
+      if (!isAuthError(e)) showToast(errMessage(e), 'error');
+      if (state.tab === 'settings') renderSettings();
+    });
+  }
+
+  function bindingApplySheetHtml() {
+    var s = state.sheet;
+    var body = '<p class="sheet-desc">' + esc(t('gui.ui.settings.bindings_apply_body', s.path || '')) + '</p>' +
+      '<div class="impact-list"><div class="impact-item">' + icon('info', 15) + '<span>' + esc(t('gui.ui.switch.hint')) + '</span></div></div>';
+    var footer = '<button type="button" class="btn btn-secondary" data-action="sheet-close">' + esc(t('gui.ui.action.cancel')) + '</button>';
+    if (Array.isArray(s.blockingProcesses) && s.blockingProcesses.length > 0) {
+      var items = s.blockingProcesses.map(function (p) {
+        return '<li><span class="mono">PID ' + esc(String(p.pid || '')) + '</span> · <span class="mono">' + esc(p.command || '') + '</span></li>';
+      }).join('');
+      body += '<div class="notice-box notice-warn notice-stack">' +
+        '<div class="notice-stack-head">' + icon('alert', 16) + '<span>' + esc(t('gui.ui.switch.processes_title', s.blockingProcesses.length)) + '</span></div>' +
+        '<p class="notice-body">' + esc(t('gui.ui.switch.processes_body')) + '</p>' +
+        '<ul class="notes-list">' + items + '</ul>' +
+        '</div>';
+      footer += '<button type="button" class="btn btn-danger" data-submit data-action="confirm-binding-apply-stop">' + icon('swap', 16) + '<span>' + esc(t('gui.ui.switch.stop_and_switch')) + '</span></button>';
+    } else {
+      footer += '<button type="button" class="btn btn-primary" data-submit data-action="confirm-binding-apply">' + icon('swap', 16) + '<span>' + esc(t('gui.ui.settings.bindings_apply')) + '</span></button>';
+    }
+    return sheetFrameHtml({ title: t('gui.ui.settings.bindings_apply_title'), body: body, footer: footer });
+  }
+
+  function handleConfirmBindingApply(btn, stopProcesses) {
+    var s = state.sheet;
+    if (!s || s.type !== 'binding-apply') return;
+    var payload = { path: s.path, confirm: true };
+    if (stopProcesses) payload.stop_processes = true;
+    withSheetAction(btn, t('gui.ui.switch.working'), function (sheetRef) {
+      return api('/actions/bindings/apply', { method: 'POST', body: payload }).then(function () {
+        if (state.sheet === sheetRef) closeSheet();
+        showToast(t('gui.ui.settings.bindings_applied'), 'success');
+        return refreshAfterMutation();
+      }).catch(function (e) {
+        if (e && e.status === 409 && e.code === 'processes_running' && e.body && Array.isArray(e.body.processes) && state.sheet === sheetRef) {
+          sheetRef.blockingProcesses = e.body.processes;
+          renderSheet(false);
+          return;
+        }
+        throw e;
+      });
+    });
+  }
+
   function renderSettings() {
     if (state.screen !== 'app') return;
     var main = document.getElementById('main');
@@ -3360,17 +3687,22 @@
       '</div>' +
       doctorBodyHtml() +
       '</section>';
+    var isDesktop = !!meta.desktop_app;
+    var quitTitle = isDesktop ? t('gui.ui.settings.desktop_app') : t('gui.ui.settings.server');
+    var quitDesc = isDesktop ? t('gui.ui.settings.desktop_app_hint') : t('gui.ui.settings.server_hint');
+    var quitBtn = isDesktop ? t('gui.ui.settings.desktop_quit') : t('gui.ui.settings.quit');
     var serverCard = '<section class="card settings-card">' +
       '<div class="settings-row">' +
-      '<div class="settings-row-text"><div class="settings-label">' + esc(t('gui.ui.settings.server')) + '</div><div class="settings-desc">' + esc(t('gui.ui.settings.server_hint')) + '</div></div>' +
-      '<button type="button" class="btn btn-danger-soft" data-action="open-quit">' + icon('power', 16) + '<span>' + esc(t('gui.ui.settings.quit')) + '</span></button>' +
+      '<div class="settings-row-text"><div class="settings-label">' + esc(quitTitle) + '</div><div class="settings-desc">' + esc(quitDesc) + '</div></div>' +
+      '<button type="button" class="btn btn-danger-soft" data-action="open-quit">' + icon('power', 16) + '<span>' + esc(quitBtn) + '</span></button>' +
       '</div>' +
       '</section>';
+    var cliCard = (isDesktop && String(meta.platform || '').toLowerCase() === 'windows') ? '' : cliIntegrationCardHtml();
     main.innerHTML = '<section class="page" id="page-settings">' +
       pageHeaderHtml({ title: t('gui.ui.settings.title'), subtitle: subtitle }) +
-      languageCard + autostartCardHtml() + remindersCard + environmentCard + masterCard + updateCardHtml() + cliIntegrationCardHtml() + backupCardHtml() + doctorCard + serverCard +
+      languageCard + themeCardHtml() + autostartCardHtml() + thresholdsCardHtml() + bindingsCardHtml() + remindersCard + environmentCard + masterCard + updateCardHtml() + cliCard + backupCardHtml() + doctorCard + serverCard +
       '</section>';
-    maybeLoadAlias();
+    if (cliCard) maybeLoadAlias();
   }
 
   // ---------- sheets ----------
@@ -3731,8 +4063,8 @@
       var items = s.blockingProcesses.map(function (p) {
         return '<li><span class="mono">PID ' + esc(String(p.pid || '')) + '</span> · <span class="mono">' + esc(p.command || '') + '</span></li>';
       }).join('');
-      body += '<div class="notice-box notice-warn">' +
-        '<div class="notice-title">' + esc(t('gui.ui.switch.processes_title', s.blockingProcesses.length)) + '</div>' +
+      body += '<div class="notice-box notice-warn notice-stack">' +
+        '<div class="notice-stack-head">' + icon('alert', 16) + '<span>' + esc(t('gui.ui.switch.processes_title', s.blockingProcesses.length)) + '</span></div>' +
         '<p class="notice-body">' + esc(t('gui.ui.switch.processes_body')) + '</p>' +
         '<ul class="notes-list">' + items + '</ul>' +
         '</div>';
@@ -4319,6 +4651,8 @@
       html = removeProviderSheetHtml();
     } else if (state.sheet.type === 'switch') {
       html = switchSheetHtml();
+    } else if (state.sheet.type === 'binding-apply') {
+      html = bindingApplySheetHtml();
     } else if (state.sheet.type === 'quit') {
       html = quitSheetHtml();
     } else if (state.sheet.type === 'skip-import') {
@@ -5374,6 +5708,29 @@
         state.reminders.dismissed[reminderKey] = Date.now();
         updateQuotaDom();
       }
+    } else if (action === 'dismiss-all-reminders') {
+      collectReminders().forEach(function (r) {
+        state.reminders.dismissed[r.key] = Date.now();
+      });
+      updateQuotaDom();
+    } else if (action === 'set-theme') {
+      setTheme(target.getAttribute('data-theme'));
+    } else if (action === 'cycle-theme') {
+      cycleTheme();
+    } else if (action === 'toggle-compact') {
+      toggleCompactMode();
+    } else if (action === 'bindings-retry') {
+      state.bindings.error = null;
+      fetchBindings(true);
+    } else if (action === 'open-binding-apply') {
+      var bPath = target.getAttribute('data-path');
+      if (bPath) setSheet({ type: 'binding-apply', path: bPath }, false);
+    } else if (action === 'confirm-binding-apply') {
+      handleConfirmBindingApply(target, false);
+    } else if (action === 'confirm-binding-apply-stop') {
+      handleConfirmBindingApply(target, true);
+    } else if (action === 'binding-remove') {
+      handleBindingRemove(target.getAttribute('data-path'));
     } else if (action === 'reminders-enable') {
       enableBrowserReminders();
     } else if (action === 'reminders-test') {
@@ -5659,6 +6016,14 @@
         state.completion.error = null;
         if (state.tab === 'settings') renderSettings();
       }
+    } else if (change === 'binding-provider') {
+      var nextProv = target.value === 'antigravity' ? 'antigravity' : 'codex';
+      state.bindings.form.provider = nextProv;
+      var opts = (state.bindings.data && state.bindings.data.managed && state.bindings.data.managed[nextProv]) || [];
+      state.bindings.form.account = opts.length ? opts[0].account : '';
+      if (state.tab === 'settings') renderSettings();
+    } else if (change === 'binding-account') {
+      state.bindings.form.account = target.value || '';
     } else if (change === 'backup-import-file') {
       handleBackupFileSelected(target);
     }
@@ -5698,6 +6063,15 @@
       state.codexEvalForm.model = target.value;
       return;
     }
+    if (target.hasAttribute && target.hasAttribute('data-threshold-field')) {
+      state.thresholdsForm[target.getAttribute('data-threshold-field')] = target.value;
+      state.thresholdsForm.error = '';
+      return;
+    }
+    if (target.hasAttribute && target.hasAttribute('data-binding-field')) {
+      state.bindings.form[target.getAttribute('data-binding-field')] = target.value;
+      return;
+    }
     if (target.hasAttribute && target.hasAttribute('data-session-field')) {
       var s = state.sheet;
       if (s && s.type === 'session-op') {
@@ -5728,6 +6102,10 @@
       handleCodexLoginSubmit(form);
     } else if (name === 'agy-login') {
       handleAgyLoginSubmit(form);
+    } else if (name === 'thresholds') {
+      handleThresholdsSubmit();
+    } else if (name === 'binding-add') {
+      handleBindingAddSubmit();
     }
   });
 

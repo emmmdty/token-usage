@@ -31,7 +31,8 @@ const guiMaxBodyBytes = 64 << 10
 // a write mutex for config/credential mutations, and a mutex keeping
 // auth-global configuration consistent across requests.
 type guiBackend struct {
-	baseCtx context.Context
+	baseCtx    context.Context
+	desktopApp bool
 
 	quotaMu sync.Mutex
 	writeMu sync.Mutex
@@ -169,6 +170,11 @@ func (b *guiBackend) routes() http.Handler {
 	mux.HandleFunc("/api/v1/actions/providers/enable", b.endpoint(http.MethodPost, false, true, b.handleProviderEnable))
 	mux.HandleFunc("/api/v1/actions/providers/remove", b.endpoint(http.MethodPost, false, true, b.handleProviderRemove))
 	mux.HandleFunc("/api/v1/actions/settings/language", b.endpoint(http.MethodPost, true, true, b.handleLanguage))
+	mux.HandleFunc("/api/v1/actions/settings/thresholds", b.endpoint(http.MethodPost, false, true, b.handleThresholds))
+	mux.HandleFunc("/api/v1/bindings", b.endpoint(http.MethodGet, false, false, b.handleBindingsList))
+	mux.HandleFunc("/api/v1/actions/bindings/set", b.endpoint(http.MethodPost, false, true, b.handleBindingsSet))
+	mux.HandleFunc("/api/v1/actions/bindings/remove", b.endpoint(http.MethodPost, false, true, b.handleBindingsRemove))
+	mux.HandleFunc("/api/v1/actions/bindings/apply", b.endpoint(http.MethodPost, false, true, b.handleBindingsApply))
 	mux.HandleFunc("/api/v1/doctor", b.handleDoctor)
 	b.registerExtraRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +196,7 @@ type guiMetaResponse struct {
 	Languages              []string          `json:"languages"`
 	Platform               string            `json:"platform"`
 	IsWSL                  bool              `json:"is_wsl"`
+	DesktopApp             bool              `json:"desktop_app"`
 	ConfigPath             string            `json:"config_path"`
 	ConfigExists           bool              `json:"config_exists"`
 	KeyringAvailable       bool              `json:"keyring_available"`
@@ -227,6 +234,7 @@ func (b *guiBackend) handleMeta(w http.ResponseWriter, r *http.Request, cfg *con
 		Languages:              []string{"en", "zh"},
 		Platform:               runtime.GOOS,
 		IsWSL:                  localtools.IsWSL(),
+		DesktopApp:             b.desktopApp,
 		ConfigPath:             display.SanitizeControl(cfgPath),
 		ConfigExists:           cfgExists,
 		KeyringAvailable:       auth.IsKeyringAvailable(),

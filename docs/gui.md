@@ -52,13 +52,20 @@ live in [`architecture.md`](architecture.md).
 - **Standalone Wails v2 Desktop App (`desktop/`)**: lives in an isolated Go
   sub-module (`desktop/go.mod`) importing `desktopcore`, reusing 100% of the
   embedded frontend assets (`internal/webui/assets`) and authenticated
-  `/api/v1/*` backend without pulling Wails or CGO into the CLI binary. On
-  boot, the WebView retrieves the per-process random token via the Wails IPC
-  binding `App.GetSessionToken()` (never exposed to any external browser),
-  closing the window hides it to the system tray, and Settings exposes a
-  one-click **Launch at login** toggle (`GET /api/v1/autostart`,
-  `POST /api/v1/actions/autostart`; Windows `HKCU\...\Run` and Linux
-  `~/.config/autostart/token-usage.desktop`).
+  `/api/v1/*` backend (`desktop_app: true` in `/api/v1/meta`) without pulling
+  Wails or CGO into the CLI binary. On boot, the WebView retrieves the
+  per-process random token via the Wails IPC binding `App.GetSessionToken()`
+  (never exposed to any external browser). Closing the window hides it to the
+  native system tray on Windows (using the embedded application icon resource)
+  and exits cleanly on headless-tray Linux builds (`TraySupported() == false`).
+  Overview supports a one-click **Compact** density toggle (which also snaps
+  the Wails window between `1180×780` and `440×740` via
+  `App.ToggleCompactWindow()`), and Settings exposes **Appearance**
+  (System / Light / Dark), **Launch at login** (`GET /api/v1/autostart`,
+  `POST /api/v1/actions/autostart`), **Quota alert thresholds**
+  (`POST /api/v1/actions/settings/thresholds`), and **Workspace bindings**
+  (`GET /api/v1/bindings`, `POST /api/v1/actions/bindings/{set,remove,apply}`
+  with explicit `confirm: true` and running-process conflict protection).
 
 ## Architecture
 
