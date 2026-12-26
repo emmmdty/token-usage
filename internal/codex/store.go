@@ -262,6 +262,59 @@ func emailAccountNameBase(doc *AuthDoc) string {
 	return sanitizeAccountName(doc.Email[:at])
 }
 
+// DefaultAccountName derives a readable non-empty account name from the auth
+// document (email local-part when available, else a short opaque prefix).
+func (d *AuthDoc) DefaultAccountName() string {
+	if d == nil {
+		return ""
+	}
+	if base := emailAccountNameBase(d); base != "" {
+		return base
+	}
+	return "codex-" + d.ID()[:8]
+}
+
+func uniqueDerivedName(base string, taken map[string]bool) string {
+	if base == "" {
+		return ""
+	}
+	if !taken[strings.ToLower(base)] {
+		return base
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", base, i)
+		if !taken[strings.ToLower(candidate)] {
+			return candidate
+		}
+	}
+}
+
+// LiveAccountName returns the up-to-date display name for a managed account
+// when an active auth document carries an updated email while the stored name
+// was auto-derived (preserving user-chosen aliases).
+func LiveAccountName(existingName string, oldDoc, newDoc *AuthDoc, taken map[string]bool) string {
+	if existingName == "" {
+		return uniqueDerivedName(newDoc.DefaultAccountName(), taken)
+	}
+	if oldDoc == nil || newDoc == nil {
+		return existingName
+	}
+	newBase := emailAccountNameBase(newDoc)
+	if newBase == "" {
+		return existingName
+	}
+	if strings.EqualFold(oldDoc.Email, newDoc.Email) {
+		return existingName
+	}
+	if !isDerivedDefaultName(existingName, oldDoc) {
+		return existingName
+	}
+	if strings.EqualFold(emailAccountNameBase(oldDoc), newBase) {
+		return existingName
+	}
+	return uniqueDerivedName(newBase, taken)
+}
+
 func isDerivedDefaultName(name string, doc *AuthDoc) bool {
 	if name == "" || doc == nil {
 		return false

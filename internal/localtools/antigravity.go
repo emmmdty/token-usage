@@ -3,6 +3,9 @@ package localtools
 import (
 	"os/exec"
 	"path/filepath"
+	"strings"
+
+	"github.com/emmmdty/token-usage/internal/agy"
 )
 
 // scanAntigravity discovers the official Antigravity CLI login. The CLI owns
@@ -18,19 +21,42 @@ func scanAntigravity(homes []string) ([]Candidate, []string) {
 		home = homes[0]
 	}
 	tokenPath := ""
+	accountHint := ""
 	if home != "" {
-		tokenPath = filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		unified := filepath.Join(dir, "antigravity-oauth-token-unified")
+		legacy := filepath.Join(dir, "antigravity-oauth-token")
+		tokenPath = legacy
+		for _, candidatePath := range []string{unified, legacy} {
+			if data, readErr := readLocalToolFile(candidatePath); readErr == nil {
+				tokenPath = candidatePath
+				if doc, parseErr := agy.ParseAuth(data); parseErr == nil {
+					accountHint = doc.DefaultAccountName()
+					break
+				}
+			}
+		}
+	}
+	if accountHint == "" && sameHome(home) {
+		if email := strings.TrimSpace(agy.CurrentActiveEmail()); email != "" {
+			if at := strings.IndexByte(email, '@'); at > 0 {
+				accountHint = email[:at]
+			} else {
+				accountHint = email
+			}
+		}
 	}
 	return []Candidate{{
-		Tool:       "antigravity",
-		ToolLabel:  "Antigravity",
-		Target:     Target{Preset: true, ProviderID: "antigravity"},
-		SourcePath: tokenPath,
-		LocalRef:   "cli:" + bin,
-		LocalHome:  home,
-		Secret:     "cli",
-		Kind:       KindPlatform,
-		Active:     true,
-		Supported:  true,
+		Tool:        "antigravity",
+		ToolLabel:   "Antigravity",
+		Target:      Target{Preset: true, ProviderID: "antigravity"},
+		SourcePath:  tokenPath,
+		LocalRef:    "cli:" + bin,
+		LocalHome:   home,
+		AccountHint: accountHint,
+		Secret:      "cli",
+		Kind:        KindPlatform,
+		Active:      true,
+		Supported:   true,
 	}}, nil
 }

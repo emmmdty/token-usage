@@ -100,7 +100,7 @@ func TestBuildTargetsIncludesManagedAgyAndDedupesActive(t *testing.T) {
 	for _, tg := range targets {
 		names[tg.Account] = true
 	}
-	if len(targets) != 2 || !names["local"] || !names["bob"] || names["alice"] {
+	if len(targets) != 2 || !names["alice"] || !names["bob"] || names["local"] {
 		t.Fatalf("dedupe targets = %+v", targets)
 	}
 
@@ -185,5 +185,69 @@ func TestAgyLoginCLISavesIsolatedAccount(t *testing.T) {
 	}
 	if payload["name"] != "work" || payload["status"] != "saved" || strings.Contains(string(out), "fourth@example.com") {
 		t.Fatalf("json output = %s", out)
+	}
+}
+
+func TestAgyLiveAccountNameReplacesLocalAndUpdatesOnLoginChange(t *testing.T) {
+	isolateHome(t)
+	origAgyAvailable := antigravityAvailable
+	antigravityAvailable = func() bool { return true }
+	t.Cleanup(func() { antigravityAvailable = origAgyAvailable })
+
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(dir, "antigravity-oauth-token-unified")
+	if err := os.WriteFile(tokenPath, cmdTestAgyToken(t, "alpha@example.com", "r-alpha"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultTestConfig()
+	ant := cfg.Providers["antigravity"]
+	ant.Enabled = true
+	ant.Accounts = map[string]config.Account{"local": {Source: config.SourceLocal}}
+	cfg.Providers["antigravity"] = ant
+
+	targets, _, err := buildTargets(cfg, "antigravity", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Account != "alpha" {
+		t.Fatalf("unmanaged active targets = %+v, want account alpha", targets)
+	}
+	refs := unifiedAccountRefs(cfg, "antigravity")
+	if len(refs) != 1 || refs[0].displayAccount() != "alpha" {
+		t.Fatalf("unmanaged refs = %+v, want displayAccount alpha", refs)
+	}
+	if listOut := renderAccountList(cfg, "antigravity"); strings.Contains(listOut, "antigravity/local") || !strings.Contains(listOut, "antigravity/al*ha") {
+		t.Fatalf("list output = %s", listOut)
+	}
+
+	// Switching the active token to a different account updates the live name immediately.
+	if err := os.WriteFile(tokenPath, cmdTestAgyToken(t, "beta@example.com", "r-beta"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	targets, _, err = buildTargets(cfg, "antigravity", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Account != "beta" {
+		t.Fatalf("updated active targets = %+v, want account beta", targets)
+	}
+
+	// Once managed, the config local placeholder is hidden completely from refs and list.
+	store, err := agy.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBeta := cmdTestAgyToken(t, "beta@example.com", "r-beta")
+	if _, err := store.SaveAccount(rawBeta, "beta-managed"); err != nil {
+		t.Fatal(err)
+	}
+	refs = unifiedAccountRefs(cfg, "antigravity")
+	if len(refs) != 1 || !refs[0].Managed || refs[0].Account != "beta-managed" {
+		t.Fatalf("managed deduped refs = %+v, want only beta-managed", refs)
 	}
 }

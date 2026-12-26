@@ -469,7 +469,7 @@ func (b *guiBackend) handleAccounts(w http.ResponseWriter, r *http.Request, cfg 
 			accounts = append(accounts, guiAccount{
 				Provider:          display.SanitizeControl(id),
 				Account:           display.SanitizeControl(ref.Account),
-				AccountDisplay:    display.SanitizeControl(display.MaskAccount(ref.Account)),
+				AccountDisplay:    display.SanitizeControl(display.MaskAccount(ref.displayAccount())),
 				Identity:          display.SanitizeControl(ref.Identity),
 				Source:            sourceCode,
 				SourceLabel:       display.SanitizeControl(ref.Source),

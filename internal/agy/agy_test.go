@@ -205,7 +205,7 @@ func TestManagerAdoptListAndDiscovery(t *testing.T) {
 		switch e.Kind {
 		case "active":
 			sawActive = true
-			if !e.Active || e.Name != "local" {
+			if !e.Active || e.Name != "alice" {
 				t.Errorf("unexpected active entry: %+v", e)
 			}
 		case "managed":

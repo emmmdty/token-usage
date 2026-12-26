@@ -56,6 +56,7 @@ func nonInteractiveTargetError(options []string) error {
 type accountRef struct {
 	ProviderID      string
 	Account         string
+	DisplayName     string // optional live display name when config key is a placeholder like "local"
 	Identity        string // masked email/identity, if known
 	Source          string // localized source label
 	Status          string // localized status label
@@ -160,7 +161,89 @@ func implicitInertAccount(cfg *config.Config, pa config.ProviderAccount) bool {
 	return false
 }
 
+func (r accountRef) displayAccount() string {
+	if r.DisplayName != "" {
+		return r.DisplayName
+	}
+	return r.Account
+}
+
+type liveLocalActiveInfo struct {
+	codexLocalActive map[string]bool
+	codexDoc         *codex.AuthDoc
+	agyLocalActive   map[string]bool
+	agyDoc           *agy.AuthDoc
+}
+
+func readLiveLocalActiveInfo(cfg *config.Config, providerFilter string) liveLocalActiveInfo {
+	var info liveLocalActiveInfo
+	if providerFilter == "" || providerFilter == "codex" {
+		if mgr, err := codex.NewManager(cfg); err == nil {
+			info.codexLocalActive = codexActiveLocalAccounts(cfg, mgr.ActivePath)
+			if len(info.codexLocalActive) > 0 {
+				if _, doc, err := codex.ReadAuthFile(mgr.ActivePath); err == nil {
+					info.codexDoc = doc
+				}
+			}
+		}
+	}
+	if providerFilter == "" || providerFilter == "antigravity" {
+		info.agyLocalActive = agyActiveLocalAccounts(cfg)
+		if len(info.agyLocalActive) > 0 {
+			if mgr, err := agy.NewManager(cfg); err == nil {
+				if _, doc, _, err := mgr.ReadActive(); err == nil {
+					info.agyDoc = doc
+				}
+			}
+		}
+	}
+	return info
+}
+
+func (info liveLocalActiveInfo) isActiveLocal(pa config.ProviderAccount) bool {
+	switch pa.ProviderID {
+	case "codex":
+		return info.codexLocalActive[pa.Account]
+	case "antigravity":
+		return info.agyLocalActive[pa.Account]
+	}
+	return false
+}
+
+func (info liveLocalActiveInfo) liveMeta(pa config.ProviderAccount) (displayName, identity string, active bool) {
+	switch pa.ProviderID {
+	case "codex":
+		if !info.codexLocalActive[pa.Account] {
+			return "", "", false
+		}
+		if info.codexDoc != nil {
+			if strings.EqualFold(pa.Account, "local") {
+				displayName = info.codexDoc.DefaultAccountName()
+			}
+			identity = display.MaskAccount(info.codexDoc.DisplayIdentity())
+		}
+		return displayName, identity, true
+	case "antigravity":
+		if !info.agyLocalActive[pa.Account] {
+			return "", "", false
+		}
+		if info.agyDoc != nil {
+			if strings.EqualFold(pa.Account, "local") {
+				displayName = info.agyDoc.DefaultAccountName()
+			}
+			identity = display.MaskAccount(info.agyDoc.DisplayIdentity())
+		}
+		return displayName, identity, true
+	}
+	return "", "", false
+}
+
 func configuredAccountRefs(cfg *config.Config, providerFilter string) []accountRef {
+	info := readLiveLocalActiveInfo(cfg, providerFilter)
+	return configuredAccountRefsWithInfo(cfg, providerFilter, info, nil)
+}
+
+func configuredAccountRefsWithInfo(cfg *config.Config, providerFilter string, info liveLocalActiveInfo, managedActive map[string]bool) []accountRef {
 	var refs []accountRef
 	for _, pa := range cfg.AllAccounts() {
 		if providerFilter != "" && pa.ProviderID != providerFilter {
@@ -169,13 +252,20 @@ func configuredAccountRefs(cfg *config.Config, providerFilter string) []accountR
 		if implicitInertAccount(cfg, pa) {
 			continue
 		}
+		if managedActive != nil && managedActive[pa.ProviderID] && info.isActiveLocal(pa) {
+			continue
+		}
 		status, _ := configAccountVerification(pa.Data)
+		displayName, identity, active := info.liveMeta(pa)
 		refs = append(refs, accountRef{
-			ProviderID: pa.ProviderID,
-			Account:    pa.Account,
-			Source:     accountSourceLabel(pa.Data),
-			Status:     status,
-			Default:    pa.Account == defaultAccountFor(cfg, pa.ProviderID),
+			ProviderID:  pa.ProviderID,
+			Account:     pa.Account,
+			DisplayName: displayName,
+			Identity:    identity,
+			Source:      accountSourceLabel(pa.Data),
+			Status:      status,
+			Default:     pa.Account == defaultAccountFor(cfg, pa.ProviderID),
+			Active:      active,
 		})
 	}
 	return refs
@@ -257,14 +347,22 @@ func sortAccountRefs(cfg *config.Config, refs []accountRef) {
 }
 
 func unifiedAccountRefs(cfg *config.Config, providerFilter string) []accountRef {
-	refs := configuredAccountRefs(cfg, providerFilter)
-	refs = append(refs, managedAccountRefs(cfg, providerFilter)...)
+	managed := managedAccountRefs(cfg, providerFilter)
+	managedActive := map[string]bool{}
+	for _, m := range managed {
+		if m.Active {
+			managedActive[m.ProviderID] = true
+		}
+	}
+	info := readLiveLocalActiveInfo(cfg, providerFilter)
+	refs := configuredAccountRefsWithInfo(cfg, providerFilter, info, managedActive)
+	refs = append(refs, managed...)
 	sortAccountRefs(cfg, refs)
 	return refs
 }
 
 func accountOptionLabel(cfg *config.Config, ref accountRef) string {
-	masked := display.SanitizeControl(display.MaskAccount(ref.Account))
+	masked := display.SanitizeControl(display.MaskAccount(ref.displayAccount()))
 	label := display.SanitizeControl(providerDisplayName(cfg, ref.ProviderID)) + "/" + masked
 	if ref.Identity != "" && !strings.EqualFold(masked, ref.Identity) {
 		label += " · " + display.SanitizeControl(ref.Identity)
@@ -333,6 +431,7 @@ func resolveUnifiedAccount(cfg *config.Config, args []string) (accountRef, error
 	var matches []accountRef
 	for _, ref := range refs {
 		if matchAccount(ref.Account, query) ||
+			(ref.DisplayName != "" && matchAccount(ref.DisplayName, query)) ||
 			(ref.Identity != "" && strings.EqualFold(ref.Identity, query)) {
 			matches = append(matches, ref)
 		}

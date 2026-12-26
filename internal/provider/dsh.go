@@ -122,5 +122,5 @@ func walletAmount(w dshWallet) string {
 	case "USD":
 		symbol = "$"
 	}
-	return symbol + w.Balance
+	return symbol + formatBalanceAmount(w.Balance)
 }

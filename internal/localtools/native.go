@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
 )
 
@@ -35,12 +36,13 @@ func scanNative(homes []string, tool string) ([]Candidate, []string) {
 			}
 		case "codex":
 			codexPath := config.CodexAuthPath(home)
-			if token := readCodexToken(codexPath); token != "" {
+			if token, accountHint := readCodexAuth(codexPath); token != "" {
 				out = append(out, Candidate{
 					Tool: "codex", ToolLabel: "Codex",
 					Target:     Target{Preset: true, ProviderID: "codex"},
 					SourcePath: codexPath, LocalRef: "file", LocalHome: home,
-					Secret: token, Kind: KindOAuth, Active: true, Supported: true,
+					AccountHint: accountHint,
+					Secret:      token, Kind: KindOAuth, Active: true, Supported: true,
 				})
 			}
 		}
@@ -86,10 +88,13 @@ func parseClaudeToken(data []byte) string {
 	return doc.ClaudeAiOauth.AccessToken
 }
 
-func readCodexToken(path string) string {
+func readCodexAuth(path string) (token, accountHint string) {
 	data, err := readLocalToolFile(path)
 	if err != nil {
-		return ""
+		return "", ""
+	}
+	if doc, err := codex.ParseAuth(data); err == nil && doc.AccessToken != "" {
+		return doc.AccessToken, doc.DefaultAccountName()
 	}
 	var doc struct {
 		Tokens struct {
@@ -97,9 +102,14 @@ func readCodexToken(path string) string {
 		} `json:"tokens"`
 	}
 	if json.Unmarshal(data, &doc) != nil {
-		return ""
+		return "", ""
 	}
-	return doc.Tokens.AccessToken
+	return doc.Tokens.AccessToken, ""
+}
+
+func readCodexToken(path string) string {
+	token, _ := readCodexAuth(path)
+	return token
 }
 
 func resolveNative(acc config.Account) (string, Kind, error) {

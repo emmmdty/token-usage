@@ -614,6 +614,24 @@ func minimaxReset(end, remains *int64) time.Time {
 	return time.Time{}
 }
 
+// formatBalanceAmount normalizes numeric balance strings from pay-as-you-go
+// APIs to two decimal places while preserving non-numeric strings unchanged.
+func formatBalanceAmount(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return s
+	}
+	formatted := fmt.Sprintf("%.2f", v)
+	if formatted == "-0.00" {
+		return "0.00"
+	}
+	return formatted
+}
+
 // --- DeepSeek (pay-as-you-go balance) ------------------------------------------
 // GET https://api.deepseek.com/user/balance
 // Bearer. Response: {"is_available":true,"balance_infos":[{"currency":"CNY",
@@ -641,8 +659,9 @@ func deepseekQuery(apiKey, baseURL string) (*Usage, error) {
 		return nil, errors.New(i18n.T("provider.vendors.deepseek.no_balance"))
 	}
 	b := out.BalanceInfos[0]
+	totalBalance := formatBalanceAmount(b.TotalBalance)
 	if !out.IsAvailable {
-		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.deepseek.not_available", b.TotalBalance, b.Currency))
+		return nil, fmt.Errorf("%s", i18n.T("provider.vendors.deepseek.not_available", totalBalance, b.Currency))
 	}
 
 	return &Usage{
@@ -651,7 +670,7 @@ func deepseekQuery(apiKey, baseURL string) (*Usage, error) {
 		Rolling:  QuotaWindow{Status: StatusUnknown},
 		Weekly:   QuotaWindow{Status: StatusUnknown},
 		Monthly:  QuotaWindow{Status: StatusUnknown},
-		Note:     fmt.Sprintf(i18n.T("provider.vendors.deepseek.note"), b.TotalBalance, b.Currency),
+		Note:     fmt.Sprintf(i18n.T("provider.vendors.deepseek.note"), totalBalance, b.Currency),
 	}, nil
 }
 

@@ -95,9 +95,48 @@ func TestMmOAuthWindowExhaustedStatus(t *testing.T) {
 }
 
 func TestDSHBalanceNote(t *testing.T) {
-	note := dshBalanceNote([]dshWallet{{Currency: "CNY", Balance: "10.70"}}, []dshWallet{{Currency: "CNY", Balance: "1.00"}})
-	if !strings.Contains(note, "10.70") || !strings.Contains(note, "1.00") {
-		t.Fatalf("dshBalanceNote = %q", note)
+	note := dshBalanceNote(
+		[]dshWallet{{Currency: "CNY", Balance: "10.7049"}},
+		[]dshWallet{{Currency: "CNY", Balance: "1.0051"}},
+	)
+	if !strings.Contains(note, "¥10.70") || !strings.Contains(note, "¥1.01") {
+		t.Fatalf("dshBalanceNote = %q, want rounded 2-decimal amounts", note)
+	}
+	if strings.Contains(note, "10.7049") || strings.Contains(note, "1.0051") {
+		t.Fatalf("dshBalanceNote leaked raw multi-decimal balance: %q", note)
+	}
+}
+
+func TestFormatBalanceAmountAndDeepSeekRounding(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"12.345678", "12.35"},
+		{"10.7", "10.70"},
+		{"0.004", "0.00"},
+		{"-0.0001", "0.00"},
+		{"100", "100.00"},
+		{"n/a", "n/a"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := formatBalanceAmount(tc.in); got != tc.want {
+			t.Errorf("formatBalanceAmount(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"18.99612345"}]}`))
+	}))
+	defer srv.Close()
+
+	usage, err := deepseekQuery("sk-test", srv.URL)
+	if err != nil {
+		t.Fatalf("deepseekQuery: %v", err)
+	}
+	if !strings.Contains(usage.Note, "19.00 CNY") || strings.Contains(usage.Note, "18.99612345") {
+		t.Fatalf("deepseek note = %q, want rounded 19.00 CNY", usage.Note)
 	}
 }
 

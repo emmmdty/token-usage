@@ -177,14 +177,28 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 	// Group accounts by provider in stable order. Managed Codex/agy
 	// snapshots are appended to the same provider groups so users do not
 	// have to learn a second account listing command.
+	type configRow struct {
+		pa          config.ProviderAccount
+		displayName string
+		identity    string
+	}
 	type group struct {
 		id       string
 		display  string
 		mode     providerMode
 		def      string
-		accounts []config.ProviderAccount
+		accounts []configRow
 		managed  []accountRef
 	}
+	managed := managedAccountRefs(cfg, providerFilter)
+	managedActive := map[string]bool{}
+	for _, mr := range managed {
+		if mr.Active {
+			managedActive[mr.ProviderID] = true
+		}
+	}
+	liveInfo := readLiveLocalActiveInfo(cfg, providerFilter)
+
 	groups := map[string]*group{}
 	var order []string
 	for _, pa := range cfg.AllAccounts() {
@@ -192,6 +206,9 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			continue
 		}
 		if implicitInertAccount(cfg, pa) {
+			continue
+		}
+		if managedActive[pa.ProviderID] && liveInfo.isActiveLocal(pa) {
 			continue
 		}
 		g, ok := groups[pa.ProviderID]
@@ -205,9 +222,13 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			groups[pa.ProviderID] = g
 			order = append(order, pa.ProviderID)
 		}
-		g.accounts = append(g.accounts, pa)
+		dispName, ident, _ := liveInfo.liveMeta(pa)
+		if dispName == "" {
+			dispName = pa.Account
+		}
+		g.accounts = append(g.accounts, configRow{pa: pa, displayName: dispName, identity: ident})
 	}
-	for _, mr := range managedAccountRefs(cfg, providerFilter) {
+	for _, mr := range managed {
 		g, ok := groups[mr.ProviderID]
 		if !ok {
 			g = &group{
@@ -238,8 +259,8 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 
 	nameWidth := 7
 	for _, id := range order {
-		for _, pa := range groups[id].accounts {
-			w := runewidth.StringWidth(display.SanitizeControl(pa.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(pa.Account)))
+		for _, row := range groups[id].accounts {
+			w := runewidth.StringWidth(display.SanitizeControl(row.pa.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(row.displayName)))
 			if w+2 > nameWidth {
 				nameWidth = w + 2
 			}
@@ -262,7 +283,8 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			lastMode = g.mode
 		}
 		fmt.Fprintf(&out, "  %s\n", display.SanitizeControl(g.display))
-		for _, pa := range g.accounts {
+		for _, row := range g.accounts {
+			pa := row.pa
 			acc := pa.Data
 			status, lastVerified := configAccountVerification(acc)
 			marker := "  "
@@ -272,6 +294,10 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			keyID := ""
 			if acc.KeyID != "" {
 				keyID = "  " + i18n.T("output.account.list.key") + ": sk-..." + display.SanitizeControl(acc.KeyID)
+			}
+			identity := ""
+			if row.identity != "" {
+				identity = "  " + i18n.T("output.account.list.identity") + ": " + display.SanitizeControl(row.identity)
 			}
 			profile := ""
 			if acc.Profile != "" {
@@ -289,12 +315,12 @@ func renderAccountList(cfg *config.Config, providerFilter string) string {
 			if acc.OpencodeAuth != "" {
 				authRef = "  " + i18n.T("output.account.list.opencode_auth") + ": " + display.SanitizeControl(acc.OpencodeAuth)
 			}
-			padded := display.SanitizeControl(pa.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(pa.Account))
+			padded := display.SanitizeControl(pa.ProviderID) + "/" + display.SanitizeControl(display.MaskAccount(row.displayName))
 			padded += strings.Repeat(" ", nameWidth-runewidth.StringWidth(padded))
-			fmt.Fprintf(&out, "  %s%s  %s: %s%s  %s: %s  %s: %s%s%s%s%s\n",
+			fmt.Fprintf(&out, "  %s%s  %s: %s%s%s  %s: %s  %s: %s%s%s%s%s\n",
 				marker, padded,
 				i18n.T("output.account.list.source"), display.SanitizeControl(accountSourceLabel(acc)),
-				keyID,
+				keyID, identity,
 				i18n.T("output.account.list.status"), status,
 				i18n.T("output.account.list.last_verified"), lastVerified,
 				profile, plan, home, authRef)

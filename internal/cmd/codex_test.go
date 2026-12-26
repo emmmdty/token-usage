@@ -86,7 +86,7 @@ func TestBuildTargetsIncludesManagedCodexAndDedupesActive(t *testing.T) {
 			t.Errorf("unexpected target %+v", tg)
 		}
 	}
-	if !accounts["local"] || !accounts["163"] {
+	if !accounts["active-copy"] || !accounts["163"] || accounts["local"] {
 		t.Fatalf("targets = %+v", accounts)
 	}
 
@@ -406,5 +406,63 @@ func TestCodexSessionCommandsTreeAndRender(t *testing.T) {
 	canceled := renderCodexSessionResult(codex.SessionOperationResult{Canceled: true})
 	if !strings.Contains(canceled, "Canceled") {
 		t.Errorf("canceled output missing message: %s", canceled)
+	}
+}
+
+func TestCodexLiveAccountNameReplacesLocalAndUpdatesPromptly(t *testing.T) {
+	isolateHome(t)
+	home, _ := os.UserHomeDir()
+	authPath := filepath.Join(home, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(authPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, cmdTestAuth(t, "first@example.com", "acct-1", "rt-1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultTestConfig()
+	targets, _, err := buildTargets(cfg, "codex", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Account != "first" {
+		t.Fatalf("unmanaged codex targets = %+v, want first", targets)
+	}
+	refs := unifiedAccountRefs(cfg, "codex")
+	if len(refs) != 1 || refs[0].displayAccount() != "first" {
+		t.Fatalf("unmanaged codex refs = %+v, want displayAccount first", refs)
+	}
+
+	// Changing the active login file updates the live name immediately.
+	if err := os.WriteFile(authPath, cmdTestAuth(t, "second@example.com", "acct-2", "rt-2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	targets, _, err = buildTargets(cfg, "codex", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Account != "second" {
+		t.Fatalf("updated codex targets = %+v, want second", targets)
+	}
+
+	// Managed account with an auto-derived name reflects an updated email on read
+	// and hides the redundant config local placeholder.
+	store, err := codex.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveAccount(cmdTestAuth(t, "oldmail@example.com", "acct-2", "rt-old"), ""); err != nil {
+		t.Fatal(err)
+	}
+	targets, _, err = buildTargets(cfg, "codex", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Account != "second" {
+		t.Fatalf("managed live-renamed targets = %+v, want second", targets)
+	}
+	refs = unifiedAccountRefs(cfg, "codex")
+	if len(refs) != 1 || !refs[0].Managed || refs[0].Account != "second" {
+		t.Fatalf("managed deduped codex refs = %+v, want only managed second", refs)
 	}
 }

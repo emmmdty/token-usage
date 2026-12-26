@@ -56,6 +56,7 @@ func guiFindAccount(cfg *config.Config, providerID, account string) (accountRef,
 	var matches []accountRef
 	for _, ref := range refs {
 		if matchAccount(ref.Account, account) ||
+			(ref.DisplayName != "" && matchAccount(ref.DisplayName, account)) ||
 			(ref.Identity != "" && strings.EqualFold(ref.Identity, account)) {
 			matches = append(matches, ref)
 		}
@@ -458,10 +459,20 @@ func (b *guiBackend) handleAddCLI(w http.ResponseWriter, r *http.Request, cfg *c
 		acc.LastVerified = timeNow()
 		p.Accounts[matchName] = acc
 	} else {
-		name := "local"
+		base := "local"
+		if providerID == "antigravity" {
+			if mgr, err := newAgyManager(cfg); err == nil {
+				if _, doc, _, readErr := mgr.ReadActive(); readErr == nil && doc != nil {
+					if derived := doc.DefaultAccountName(); derived != "" {
+						base = derived
+					}
+				}
+			}
+		}
+		name := base
 		if _, exists := p.Accounts[name]; exists {
 			for i := 2; ; i++ {
-				candidate := fmt.Sprintf("local-%d", i)
+				candidate := fmt.Sprintf("%s-%d", base, i)
 				if _, exists := p.Accounts[candidate]; !exists {
 					name = candidate
 					break

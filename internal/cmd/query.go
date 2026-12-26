@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -299,28 +300,35 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 	var notes []string
 
 	// Managed Codex snapshots are explicit state stored outside config.yaml;
-	// include them in the quota view when the codex provider is enabled. A
-	// managed snapshot that matches the active auth identity is represented
-	// by an existing config local target reading the active file; when no
-	// such target exists, or the user filtered directly by the managed name,
-	// the target reads the active file itself instead of a stale snapshot.
+	// include them in the quota view when the codex provider is enabled. When
+	// a managed snapshot matches the active auth identity, keep the managed
+	// target (reading the live active file) and suppress redundant config
+	// local placeholders so the real account name is shown instead of "local".
 	type managedCodexEntry struct {
 		acct     codex.StoredAccount
+		name     string
 		path     string
 		isActive bool
 	}
 	var codexManager *codex.Manager
+	var activeCodexDoc *codex.AuthDoc
 	var managedCodex []managedCodexEntry
+	var activeManagedCodex bool
+	var activeManagedCodexIncluded bool
 	var codexNotes []string
 	var codexLocalActive map[string]bool
 
 	type managedAgyEntry struct {
 		acct     agy.StoredAccount
+		name     string
 		seedRaw  []byte
 		isActive bool
 	}
 	var agyManager *agy.Manager
+	var activeAgyDoc *agy.AuthDoc
 	var managedAgy []managedAgyEntry
+	var activeManagedAgy bool
+	var activeManagedAgyIncluded bool
 	var agyNotes []string
 
 	var mgrWG sync.WaitGroup
@@ -330,12 +338,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			defer mgrWG.Done()
 			if mgr, err := codex.NewManager(cfg); err == nil {
 				codexManager = mgr
-				var activeDoc *codex.AuthDoc
 				if _, doc, err := codex.ReadAuthFile(mgr.ActivePath); err == nil {
-					activeDoc = doc
+					activeCodexDoc = doc
 				}
-				localActiveNames := codexActiveLocalAccounts(cfg, mgr.ActivePath)
-				codexLocalActive = localActiveNames
+				codexLocalActive = codexActiveLocalAccounts(cfg, mgr.ActivePath)
 				stored, storeNotes, listErr := mgr.Store.ListAccounts()
 				for _, n := range storeNotes {
 					codexNotes = append(codexNotes, "codex/store: "+n)
@@ -343,26 +349,36 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				if listErr != nil {
 					codexNotes = append(codexNotes, fmt.Sprintf("codex/store: %v", listErr))
 				} else {
+					taken := map[string]bool{}
 					for _, sa := range stored {
-						if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
-							continue
+						if sa.Name != "" {
+							taken[strings.ToLower(sa.Name)] = true
 						}
+					}
+					for _, sa := range stored {
 						path := sa.Path
-						isActive := activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey()
+						isActive := activeCodexDoc != nil && sa.Doc.IdentityKey() == activeCodexDoc.IdentityKey()
+						liveName := sa.Name
 						if isActive {
 							path = mgr.ActivePath
-							coveredByConfig := false
-							for name := range localActiveNames {
-								if accountFilter == "" || matchAccount(name, accountFilter) {
-									coveredByConfig = true
-									break
+							activeManagedCodex = true
+							otherTaken := make(map[string]bool, len(taken))
+							for k := range taken {
+								if k != strings.ToLower(sa.Name) {
+									otherTaken[k] = true
 								}
 							}
-							if coveredByConfig {
-								continue
+							if updated := codex.LiveAccountName(sa.Name, sa.Doc, activeCodexDoc, otherTaken); updated != "" {
+								liveName = updated
 							}
 						}
-						managedCodex = append(managedCodex, managedCodexEntry{acct: sa, path: path, isActive: isActive})
+						if accountFilter != "" && !matchAccount(liveName, accountFilter) && !matchAccount(sa.Name, accountFilter) {
+							continue
+						}
+						if isActive {
+							activeManagedCodexIncluded = true
+						}
+						managedCodex = append(managedCodex, managedCodexEntry{acct: sa, name: liveName, path: path, isActive: isActive})
 					}
 				}
 			}
@@ -371,8 +387,9 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 
 	// Managed agy snapshots behave like managed Codex accounts: they live
 	// outside config.yaml and are included automatically while the
-	// antigravity provider is enabled. The active identity is skipped when a
-	// config local antigravity account already queries the active login.
+	// antigravity provider is enabled. When a managed snapshot matches the
+	// active login, keep the managed account name and suppress redundant
+	// config local placeholders.
 	if ag, ok := cfg.Providers["antigravity"]; ok && ag.Enabled && (providerFilter == "" || providerFilter == "antigravity") {
 		mgrWG.Add(1)
 		go func() {
@@ -380,10 +397,11 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			if mgr, err := agy.NewManager(cfg); err == nil {
 				agyManager = mgr
 				activeRaw, activeDoc, _, activeErr := mgr.ReadActive()
-				if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
+				if activeErr == nil {
+					activeAgyDoc = activeDoc
+				} else if !errors.Is(activeErr, os.ErrNotExist) {
 					agyNotes = append(agyNotes, "agy/store: "+activeErr.Error())
 				}
-				localActiveNames := agyActiveLocalAccounts(cfg)
 				stored, storeNotes, listErr := mgr.Store.ListAccounts()
 				for _, n := range storeNotes {
 					agyNotes = append(agyNotes, "agy/store: "+n)
@@ -391,24 +409,33 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				if listErr != nil {
 					agyNotes = append(agyNotes, fmt.Sprintf("agy/store: %v", listErr))
 				} else {
+					taken := map[string]bool{}
 					for _, sa := range stored {
-						if accountFilter != "" && !matchAccount(sa.Name, accountFilter) {
-							continue
+						if sa.Name != "" {
+							taken[strings.ToLower(sa.Name)] = true
 						}
-						entry := managedAgyEntry{acct: sa}
+					}
+					for _, sa := range stored {
+						entry := managedAgyEntry{acct: sa, name: sa.Name}
 						if activeDoc != nil && sa.Doc.IdentityKey() == activeDoc.IdentityKey() {
-							coveredByConfig := false
-							for name := range localActiveNames {
-								if accountFilter == "" || matchAccount(name, accountFilter) {
-									coveredByConfig = true
-									break
-								}
-							}
-							if coveredByConfig {
-								continue
-							}
+							activeManagedAgy = true
 							entry.isActive = true
 							entry.seedRaw = activeRaw
+							otherTaken := make(map[string]bool, len(taken))
+							for k := range taken {
+								if k != strings.ToLower(sa.Name) {
+									otherTaken[k] = true
+								}
+							}
+							if updated := agy.LiveAccountName(sa.Name, sa.Doc, activeDoc, otherTaken); updated != "" {
+								entry.name = updated
+							}
+						}
+						if accountFilter != "" && !matchAccount(entry.name, accountFilter) && !matchAccount(sa.Name, accountFilter) {
+							continue
+						}
+						if entry.isActive {
+							activeManagedAgyIncluded = true
 						}
 						managedAgy = append(managedAgy, entry)
 					}
@@ -419,26 +446,72 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		}()
 	}
 
+	mgrWG.Wait()
+	notes = append(notes, codexNotes...)
+	notes = append(notes, agyNotes...)
+
+	agyLocalActive := agyActiveLocalAccounts(cfg)
+	liveConfigAccountName := func(pa config.ProviderAccount) string {
+		if !strings.EqualFold(pa.Account, "local") {
+			return pa.Account
+		}
+		switch {
+		case pa.ProviderID == "codex" && codexLocalActive[pa.Account] && activeCodexDoc != nil:
+			if live := activeCodexDoc.DefaultAccountName(); live != "" {
+				return live
+			}
+		case pa.ProviderID == "antigravity" && agyLocalActive[pa.Account] && activeAgyDoc != nil:
+			if live := activeAgyDoc.DefaultAccountName(); live != "" {
+				return live
+			}
+		}
+		return pa.Account
+	}
+	isSuppressedActiveLocal := func(pa config.ProviderAccount) bool {
+		if pa.ProviderID == "codex" && codexLocalActive[pa.Account] && activeManagedCodex && (accountFilter == "" || activeManagedCodexIncluded) {
+			return true
+		}
+		if pa.ProviderID == "antigravity" && agyLocalActive[pa.Account] && activeManagedAgy && (accountFilter == "" || activeManagedAgyIncluded) {
+			return true
+		}
+		return false
+	}
+
 	// Collect matching config accounts and resolve their credentials in
 	// parallel (opencode auth export, keyring reads, local file probes) so
 	// slow local sources do not serialize startup before network calls begin.
 	type configCandidate struct {
-		pa       config.ProviderAccount
-		custom   *config.CustomProvider
-		fullName string
-		short    string
+		pa          config.ProviderAccount
+		accountName string
+		custom      *config.CustomProvider
+		fullName    string
+		short       string
 	}
 	allAccounts := cfg.AllAccounts()
 	accountCount := map[string]int{}
 	for _, pa := range allAccounts {
+		if isSuppressedActiveLocal(pa) {
+			continue
+		}
 		accountCount[pa.ProviderID]++
 	}
+	if len(managedCodex) > 0 {
+		accountCount["codex"] += len(managedCodex)
+	}
+	if len(managedAgy) > 0 {
+		accountCount["antigravity"] += len(managedAgy)
+	}
+
 	candidates := make([]configCandidate, 0, len(allAccounts))
 	for _, pa := range allAccounts {
 		if providerFilter != "" && pa.ProviderID != providerFilter {
 			continue
 		}
-		if accountFilter != "" && !matchAccount(pa.Account, accountFilter) {
+		if isSuppressedActiveLocal(pa) {
+			continue
+		}
+		accountName := liveConfigAccountName(pa)
+		if accountFilter != "" && !matchAccount(accountName, accountFilter) && !matchAccount(pa.Account, accountFilter) {
 			continue
 		}
 		enabled := false
@@ -461,10 +534,11 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			short = providerShortName(cfg, pa.ProviderID)
 		}
 		candidates = append(candidates, configCandidate{
-			pa:       pa,
-			custom:   custom,
-			fullName: fullName,
-			short:    short,
+			pa:          pa,
+			accountName: accountName,
+			custom:      custom,
+			fullName:    fullName,
+			short:       short,
 		})
 	}
 
@@ -531,7 +605,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 					}
 				}
 				if err != nil {
-					resolved[idx].note = fmt.Sprintf("%s/%s: %v", pa.ProviderID, display.MaskAccount(pa.Account), err)
+					resolved[idx].note = fmt.Sprintf("%s/%s: %v", pa.ProviderID, display.MaskAccount(c.accountName), err)
 					return
 				}
 				resolved[idx].query = q
@@ -545,18 +619,6 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		resWG.Wait()
 	}
 
-	mgrWG.Wait()
-	notes = append(notes, codexNotes...)
-	notes = append(notes, agyNotes...)
-
-	if len(managedCodex) > 0 {
-		accountCount["codex"] += len(managedCodex)
-	}
-	if len(managedAgy) > 0 {
-		accountCount["antigravity"] += len(managedAgy)
-	}
-
-	agyLocalActive := agyActiveLocalAccounts(cfg)
 	for i, cand := range candidates {
 		res := resolved[i]
 		if res.note != "" {
@@ -564,9 +626,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			continue
 		}
 		pa := cand.pa
+		accountName := cand.accountName
 		name := cand.short
 		if accountCount[pa.ProviderID] > 1 {
-			name = cand.short + " · " + display.MaskAccount(pa.Account)
+			name = cand.short + " · " + display.MaskAccount(accountName)
 		}
 		isDef := pa.Account == defaultAccountFor(cfg, pa.ProviderID)
 		isActive := false
@@ -580,10 +643,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		}
 		targets = append(targets, queryTarget{
 			ProviderID:   pa.ProviderID,
-			Account:      pa.Account,
+			Account:      accountName,
 			Display:      cand.fullName,
 			ShortDisplay: cand.short,
-			AccountLabel: display.MaskAccount(pa.Account),
+			AccountLabel: display.MaskAccount(accountName),
 			Plan:         pa.Data.Plan,
 			Mode:         providerModeOf(cfg, pa.ProviderID),
 			Name:         name,
@@ -603,11 +666,14 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		}
 		for _, entry := range managedCodex {
 			sa := entry.acct
+			accountName := entry.name
+			if accountName == "" {
+				accountName = sa.Name
+			}
 			name := short
 			if accountCount["codex"] > 1 {
-				name = short + " · " + display.MaskAccount(sa.Name)
+				name = short + " · " + display.MaskAccount(accountName)
 			}
-			accountName := sa.Name
 			path := entry.path
 			query := func() (*provider.Usage, error) {
 				p := provider.NewCodexProviderWithEndpoint(path, endpoint)
@@ -617,13 +683,17 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 				p := provider.NewCodexProviderWithEndpoint(path, endpoint)
 				return p.GetResetCredits()
 			}
+			plan := sa.Doc.Plan
+			if entry.isActive && activeCodexDoc != nil && activeCodexDoc.Plan != "" {
+				plan = activeCodexDoc.Plan
+			}
 			targets = append(targets, queryTarget{
 				ProviderID:   "codex",
 				Account:      accountName,
 				Display:      fullName,
 				ShortDisplay: short,
 				AccountLabel: display.MaskAccount(accountName),
-				Plan:         sa.Doc.Plan,
+				Plan:         plan,
 				Mode:         providerModeOf(cfg, "codex"),
 				Name:         name,
 				Active:       entry.isActive,
@@ -637,9 +707,13 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 		short := presetShortName("antigravity", "")
 		for _, entry := range managedAgy {
 			sa := entry.acct
+			accountName := entry.name
+			if accountName == "" {
+				accountName = sa.Name
+			}
 			name := short
 			if accountCount["antigravity"] > 1 {
-				name = short + " · " + display.MaskAccount(sa.Name)
+				name = short + " · " + display.MaskAccount(accountName)
 			}
 			var query func() (*provider.Usage, error)
 			if entry.isActive && runtime.GOOS == "windows" {
@@ -649,7 +723,7 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			} else {
 				prof, err := agyManager.ProfileForAccount(sa)
 				if err != nil {
-					notes = append(notes, fmt.Sprintf("agy/%s: %v", display.MaskAccount(sa.Name), err))
+					notes = append(notes, fmt.Sprintf("agy/%s: %v", display.MaskAccount(accountName), err))
 					continue
 				}
 				if len(entry.seedRaw) > 0 {
@@ -663,10 +737,10 @@ func buildTargets(cfg *config.Config, providerFilter, accountFilter string) ([]q
 			}
 			targets = append(targets, queryTarget{
 				ProviderID:   "antigravity",
-				Account:      sa.Name,
+				Account:      accountName,
 				Display:      fullName,
 				ShortDisplay: short,
-				AccountLabel: display.MaskAccount(sa.Name),
+				AccountLabel: display.MaskAccount(accountName),
 				Mode:         providerModeOf(cfg, "antigravity"),
 				Name:         name,
 				Active:       entry.isActive,

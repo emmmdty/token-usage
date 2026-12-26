@@ -911,6 +911,12 @@ func (m *Manager) listWithWarnings() (ListReport, []string, error) {
 	if activeDoc != nil {
 		activeIdentity = activeDoc.IdentityKey()
 	}
+	taken := map[string]bool{}
+	for _, sa := range stored {
+		if sa.Name != "" {
+			taken[strings.ToLower(sa.Name)] = true
+		}
+	}
 	for _, sa := range stored {
 		key := sa.Doc.IdentityKey()
 		entry := &AccountEntry{
@@ -935,6 +941,18 @@ func (m *Manager) listWithWarnings() (ListReport, []string, error) {
 		if activeDoc != nil && key == activeIdentity {
 			// Show the active file's current identity/plan/status instead of
 			// stale snapshot metadata.
+			otherTaken := make(map[string]bool, len(taken))
+			for k := range taken {
+				if k != strings.ToLower(sa.Name) {
+					otherTaken[k] = true
+				}
+			}
+			liveName := LiveAccountName(sa.Name, sa.Doc, activeDoc, otherTaken)
+			if liveName != "" && !strings.EqualFold(liveName, sa.Name) {
+				delete(taken, strings.ToLower(sa.Name))
+				taken[strings.ToLower(liveName)] = true
+				entry.Name = liveName
+			}
 			entry.Active = true
 			entry.Path = m.ActivePath
 			entry.AccountID = activeDoc.AccountID
@@ -948,7 +966,7 @@ func (m *Manager) listWithWarnings() (ListReport, []string, error) {
 			}
 			if activeDoc.HasRefreshToken() {
 				localRefs = append(localRefs, localAuthRef{
-					Name:         sa.Name,
+					Name:         entry.Name,
 					RefreshToken: activeDoc.RefreshToken,
 					Paths:        []string{m.ActivePath, sa.Path},
 				})
@@ -960,7 +978,8 @@ func (m *Manager) listWithWarnings() (ListReport, []string, error) {
 	}
 	if activeDoc != nil {
 		if _, exists := byIdentity[activeIdentity]; !exists {
-			name := "local"
+			name := uniqueDerivedName(activeDoc.DefaultAccountName(), taken)
+			taken[strings.ToLower(name)] = true
 			entry := &AccountEntry{
 				Name:       name,
 				Kind:       "active",

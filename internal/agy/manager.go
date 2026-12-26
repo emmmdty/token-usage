@@ -484,6 +484,7 @@ func (p *Profile) SyncBack() error {
 			return fmt.Errorf("%s", i18n.T("agy.error.profile_sync", err))
 		}
 		if am, ok := meta.Accounts[p.AccountID]; ok {
+			am.Name = p.Store.updatedAccountNameLocked(meta, p.AccountID, am, acct.Doc, doc)
 			am.UpdatedAt = time.Now().UTC()
 			meta.Accounts[p.AccountID] = am
 			if err := p.Store.saveMeta(meta); err != nil {
@@ -702,6 +703,12 @@ func (m *Manager) List() (ListReport, error) {
 
 	byIdentity := map[string]*AccountEntry{}
 	refreshByKey := map[string]string{}
+	taken := map[string]bool{}
+	for _, sa := range stored {
+		if sa.Name != "" {
+			taken[strings.ToLower(sa.Name)] = true
+		}
+	}
 	var entries []*AccountEntry
 	for _, sa := range stored {
 		key := sa.Doc.IdentityKey()
@@ -716,6 +723,18 @@ func (m *Manager) List() (ListReport, error) {
 		}
 		refreshByKey[key] = sa.Doc.RefreshToken
 		if activeDoc != nil && key == activeIdentity {
+			otherTaken := make(map[string]bool, len(taken))
+			for k := range taken {
+				if k != strings.ToLower(sa.Name) {
+					otherTaken[k] = true
+				}
+			}
+			liveName := LiveAccountName(sa.Name, sa.Doc, activeDoc, otherTaken)
+			if liveName != "" && !strings.EqualFold(liveName, sa.Name) {
+				delete(taken, strings.ToLower(sa.Name))
+				taken[strings.ToLower(liveName)] = true
+				entry.Name = liveName
+			}
 			entry.Active = true
 			if activePath != "" {
 				entry.Path = activePath
@@ -738,8 +757,10 @@ func (m *Manager) List() (ListReport, error) {
 			if activeEntryPath == "" {
 				activeEntryPath = m.ActivePath
 			}
+			name := uniqueDerivedName(activeDoc.DefaultAccountName(), taken)
+			taken[strings.ToLower(name)] = true
 			entry := &AccountEntry{
-				Name:       "local",
+				Name:       name,
 				Kind:       "active",
 				Active:     true,
 				DisplayID:  activeDoc.DisplayIdentity(),
@@ -1081,9 +1102,14 @@ func (m *Manager) saveActiveSnapshotLocked(meta *storeMeta, raw []byte, doc *Aut
 	}
 	id := doc.ID()
 	if am, ok := meta.Accounts[id]; ok {
+		var existingDoc *AuthDoc
+		if _, docOnDisk, err := ReadAuthFile(m.Store.AccountPath(id)); err == nil {
+			existingDoc = docOnDisk
+		}
 		if err := m.Store.updateAccountRawLocked(id, raw, doc); err != nil {
 			return err
 		}
+		am.Name = m.Store.updatedAccountNameLocked(meta, id, am, existingDoc, doc)
 		am.UpdatedAt = m.Now().UTC()
 		meta.Accounts[id] = am
 		return m.Store.saveMeta(meta)
@@ -1386,11 +1412,14 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 				if err := m.Store.updateAccountRawLocked(am.ID, activeRaw, activeDoc); err != nil {
 					return err
 				}
+				am.Name = m.Store.updatedAccountNameLocked(meta, am.ID, am, targetDoc, activeDoc)
 				am.UpdatedAt = m.Now().UTC()
 				meta.Accounts[am.ID] = am
 				if err := m.Store.saveMeta(meta); err != nil {
 					return err
 				}
+				res.AccountName = am.Name
+				res.Identity = activeDoc.DisplayIdentity()
 			}
 			res.AlreadyActive = true
 			return nil

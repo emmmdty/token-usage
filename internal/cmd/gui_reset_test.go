@@ -68,7 +68,7 @@ func TestGUICodexResetCreditsEndpoint(t *testing.T) {
 	guiDecode(t, rr, &quota)
 	found := false
 	for _, acc := range quota.Accounts {
-		if acc.Provider != "codex" || acc.Account != "local" {
+		if acc.Provider != "codex" || acc.Account != "reset" {
 			continue
 		}
 		found = true
@@ -77,20 +77,20 @@ func TestGUICodexResetCreditsEndpoint(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("codex local account missing from quota response: %+v", quota.Accounts)
+		t.Fatalf("codex active account missing from quota response: %+v", quota.Accounts)
 	}
 	if detailRequests != 0 {
 		t.Fatalf("quota response fetched reset details: requests=%d", detailRequests)
 	}
 
-	rr = guiDo(t, h, http.MethodGet, "/api/v1/codex/reset-credits?account=local", "")
+	rr = guiDo(t, h, http.MethodGet, "/api/v1/codex/reset-credits?account=reset", "")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("reset credits status = %d body=%s", rr.Code, rr.Body.String())
 	}
 	guiAssertJSONContentType(t, rr)
 	var resp guiCodexResetCreditsResponse
 	guiDecode(t, rr, &resp)
-	if resp.AccountDisplay != "local" || resp.AvailableCount != 2 || len(resp.Credits) != 2 {
+	if resp.AccountDisplay != "re*et" || resp.AvailableCount != 2 || len(resp.Credits) != 2 {
 		t.Fatalf("reset response = %+v", resp)
 	}
 	if resp.NearestExpiry == "" {
@@ -107,7 +107,7 @@ func TestGUICodexResetCreditsEndpoint(t *testing.T) {
 		t.Fatalf("reset detail requests = %d, want 1", detailRequests)
 	}
 
-	rr = guiDo(t, h, http.MethodGet, "/api/v1/codex/reset-credits?account=local", "")
+	rr = guiDo(t, h, http.MethodGet, "/api/v1/codex/reset-credits?account=reset", "")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("cached reset credits status = %d", rr.Code)
 	}
