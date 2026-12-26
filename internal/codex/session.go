@@ -1116,6 +1116,16 @@ func (m *Manager) executeRewriteLocked(ctx context.Context, mode string, opts Se
 }
 
 func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *SessionBackupManifest, written map[int]bool) error {
+	wasSQLitePending := man.Phase == phaseSQLitePending
+	if wasSQLitePending {
+		// Mark entries that may have been cleared in SQLite before transitioning
+		// to phaseRollingBack so even a crash mid-rollback restores SQLite.
+		for idx := range man.Entries {
+			if man.Entries[idx].SQLiteOld != nil && man.Entries[idx].SQLiteOld.hasValue() {
+				man.Entries[idx].SQLiteCleared = true
+			}
+		}
+	}
 	man.Phase = phaseRollingBack
 	man.UpdatedAt = m.Now().UTC()
 	var firstErr error
@@ -1162,7 +1172,7 @@ func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *Session
 			firstErr = err
 		}
 	}
-	needSQLiteRollback := false
+	needSQLiteRollback := wasSQLitePending
 	for _, e := range man.Entries {
 		if e.SQLiteCleared {
 			needSQLiteRollback = true
@@ -1192,8 +1202,28 @@ func (m *Manager) rollbackRewriteLocked(bstore *sessionBackupStore, man *Session
 					if firstErr == nil {
 						firstErr = errors.New(i18n.T("codex.error.sqlite_unavailable"))
 					}
-				} else if err := restoreCreatorRows(runner, m.stateDBPath(), restoreRecs); err != nil && firstErr == nil {
-					firstErr = err
+				} else {
+					// Filter out rows whose current DB values already match SQLiteOld
+					// (e.g. when a SQLite transaction aborted cleanly before committing).
+					ids := make([]string, 0, len(restoreRecs))
+					for _, rec := range restoreRecs {
+						ids = append(ids, rec.ThreadID)
+					}
+					if curRows, rerr := readCreatorRecords(runner, m.stateDBPath(), ids); rerr == nil {
+						filtered := make([]CreatorRecord, 0, len(restoreRecs))
+						for _, rec := range restoreRecs {
+							cur, ok := curRows[rec.ThreadID]
+							if !ok || !optionalStringEqual(cur.CreatorUser, rec.CreatorUser) || !optionalStringEqual(cur.CreatorAcct, rec.CreatorAcct) {
+								filtered = append(filtered, rec)
+							}
+						}
+						restoreRecs = filtered
+					}
+					if len(restoreRecs) > 0 {
+						if err := restoreCreatorRows(runner, m.stateDBPath(), restoreRecs); err != nil && firstErr == nil {
+							firstErr = err
+						}
+					}
 				}
 			}
 		}
@@ -1238,6 +1268,9 @@ func (m *Manager) recoverPendingBackupsLocked(bstore *sessionBackupStore, result
 		if !pendingBackupPhases[man.Phase] {
 			continue
 		}
+		if !m.manifestMatchesCodexHome(man) {
+			continue
+		}
 		if err := m.recoverOneManifestLocked(man); err != nil {
 			man.Phase = phaseRecoveryError
 			man.UpdatedAt = m.Now().UTC()
@@ -1255,6 +1288,19 @@ func (m *Manager) recoverPendingBackupsLocked(bstore *sessionBackupStore, result
 		handled++
 	}
 	return handled, nil
+}
+
+func (m *Manager) manifestMatchesCodexHome(man *SessionBackupManifest) bool {
+	sessionsRoot := filepath.Join(m.CodexHome, "sessions")
+	if len(man.Entries) == 0 {
+		return true
+	}
+	for _, e := range man.Entries {
+		if e.Path != "" && !pathWithinDir(e.Path, sessionsRoot) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) recoverOneManifestLocked(man *SessionBackupManifest) error {
@@ -1574,13 +1620,48 @@ func (m *Manager) planRestore(opts SessionOptions) (*restorePlan, error) {
 	sessionsRoot := filepath.Join(m.CodexHome, "sessions")
 	for _, key := range groupKeys {
 		group := groups[key]
+		// Prefer unrestored entries (unless an explicit BackupID was requested),
+		// and prefer the newest entry with FileChanged == true so a newer
+		// SQLite-only manifest never masks an older unrestored file change.
 		primaryRef := group[0]
+		explicitBackup := strings.TrimSpace(opts.BackupID) != ""
+		if !explicitBackup {
+			foundPrimary := false
+			for _, ref := range group {
+				ce := &ref.manifest.Entries[ref.entryIndex]
+				if ce.RestoredAt == nil && ce.FileChanged {
+					primaryRef = ref
+					foundPrimary = true
+					break
+				}
+			}
+			if !foundPrimary {
+				for _, ref := range group {
+					if ref.manifest.Entries[ref.entryIndex].RestoredAt == nil {
+						primaryRef = ref
+						foundPrimary = true
+						break
+					}
+				}
+			}
+			if !foundPrimary {
+				for _, ref := range group {
+					if ref.manifest.Entries[ref.entryIndex].FileChanged {
+						primaryRef = ref
+						break
+					}
+				}
+			}
+		}
 		man := primaryRef.manifest
 		idx := primaryRef.entryIndex
 		e := &man.Entries[idx]
 		var dbOld *CreatorRecord
 		for _, ref := range group {
 			ce := &ref.manifest.Entries[ref.entryIndex]
+			if !explicitBackup && ce.RestoredAt != nil {
+				continue
+			}
 			if ce.SQLiteOld != nil && ce.SQLiteOld.hasValue() {
 				rec := *ce.SQLiteOld
 				dbOld = &rec

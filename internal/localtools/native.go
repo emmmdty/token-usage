@@ -25,7 +25,7 @@ func scanNative(homes []string, tool string) ([]Candidate, []string) {
 		switch tool {
 		case "claude":
 			claudePath := config.ClaudeCredentialPath(home)
-			if token := ReadClaudeToken(claudePath); token != "" {
+			if token := readClaudeTokenForHome(home, claudePath); token != "" {
 				out = append(out, Candidate{
 					Tool: "claude", ToolLabel: "Claude Code",
 					Target:     Target{Preset: true, ProviderID: "claude"},
@@ -53,12 +53,20 @@ func scanNative(homes []string, tool string) ([]Candidate, []string) {
 // login Keychain by default, it falls back to the Keychain when the file is
 // missing or does not contain a token.
 func ReadClaudeToken(path string) string {
-	if data, err := os.ReadFile(path); err == nil {
+	return readClaudeTokenWithKeychain(path, true)
+}
+
+func readClaudeTokenForHome(home, path string) string {
+	return readClaudeTokenWithKeychain(path, sameHome(home))
+}
+
+func readClaudeTokenWithKeychain(path string, allowKeychain bool) string {
+	if data, err := readLocalToolFile(path); err == nil {
 		if token := parseClaudeToken(data); token != "" {
 			return token
 		}
 	}
-	if os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+	if allowKeychain && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
 		if data, err := readClaudeKeychain(); err == nil {
 			return parseClaudeToken(data)
 		}
@@ -79,7 +87,7 @@ func parseClaudeToken(data []byte) string {
 }
 
 func readCodexToken(path string) string {
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return ""
 	}
@@ -101,7 +109,7 @@ func resolveNative(acc config.Account) (string, Kind, error) {
 	}
 	switch acc.LocalTool {
 	case "claude":
-		if token := ReadClaudeToken(config.ClaudeCredentialPath(home)); token != "" {
+		if token := readClaudeTokenForHome(home, config.ClaudeCredentialPath(home)); token != "" {
 			return token, KindOAuth, nil
 		}
 	case "codex":

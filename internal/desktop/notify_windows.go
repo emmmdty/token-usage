@@ -15,7 +15,10 @@ import (
 var notifyBalloonHook func(title, body string) error
 
 func sendPlatformNotification(title, body string) error {
-	if hook := notifyBalloonHook; hook != nil {
+	activeWinTrayMu.Lock()
+	hook := notifyBalloonHook
+	activeWinTrayMu.Unlock()
+	if hook != nil {
 		if err := hook(title, body); err == nil {
 			return nil
 		}

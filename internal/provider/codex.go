@@ -139,7 +139,7 @@ func (p *CodexProvider) doCodexGet(doc *codex.AuthDoc, path string) ([]byte, int
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", codexClientUA)
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := newHTTP(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, 0, false, fmt.Errorf("%s", i18n.T("provider.codex.make_request", err))
@@ -273,7 +273,7 @@ func (p *CodexProvider) requestResetCredits(doc *codex.AuthDoc) (*CodexResetCred
 		}
 		out.Credits = append(out.Credits, credit)
 	}
-	normalizeCodexResetCredits(out, codexNow())
+	out = normalizeCodexResetCredits(out, codexNow())
 	return out, status, retryAfter, false, nil
 }
 

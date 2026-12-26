@@ -238,3 +238,48 @@ func TestSetUseMasterPasswordTrueClearsDefaultCache(t *testing.T) {
 		t.Fatal("enabling master-password mode should clear default password cache and lock")
 	}
 }
+
+func TestGetMasterPasswordPromptDoesNotDeadlockAndRejectsWrongPassword(t *testing.T) {
+	enabled := true
+	setupMasterPasswordTest(t, &enabled)
+	seedEncryptedSecret(t, "real-password", "acct", "sk-secret-123456")
+
+	attempt := 0
+	SetMasterPasswordPrompt(func() (string, error) {
+		attempt++
+		// Calling IsMasterPasswordLocked inside the prompt callback must not deadlock.
+		if !IsMasterPasswordLocked() {
+			t.Error("expected vault locked while prompting")
+		}
+		if attempt == 1 {
+			return "wrong-password", nil
+		}
+		return "real-password", nil
+	})
+
+	if _, err := GetAPIKey("token-usage", "acct"); err == nil {
+		t.Fatal("expected decrypt failure on wrong prompted password")
+	}
+	if !IsMasterPasswordLocked() {
+		t.Fatal("wrong prompted password must not be cached")
+	}
+	got, err := GetAPIKey("token-usage", "acct")
+	if err != nil || got != "sk-secret-123456" {
+		t.Fatalf("second attempt = (%q, %v), want (sk-secret-123456, nil)", got, err)
+	}
+}
+
+func TestSetUseMasterPasswordFalseClearsUserPasswordCache(t *testing.T) {
+	enabled := true
+	setupMasterPasswordTest(t, &enabled)
+
+	if err := SubmitMasterPassword("custom-pass"); err != nil {
+		t.Fatalf("SubmitMasterPassword: %v", err)
+	}
+	disabled := false
+	SetUseMasterPassword(&disabled)
+	pwd, err := getMasterPassword()
+	if err != nil || pwd != defaultPassword {
+		t.Fatalf("getMasterPassword after disabling = (%q, %v), want %q", pwd, err, defaultPassword)
+	}
+}

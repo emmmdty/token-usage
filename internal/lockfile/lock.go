@@ -6,6 +6,7 @@ package lockfile
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -24,12 +25,13 @@ type Lock struct {
 }
 
 // Acquire locks path exclusively, waiting up to timeout. The lock file is
-// created with 0600 permissions when missing.
+// created with 0600 permissions when missing. Symlinks and non-regular files
+// are refused.
 func Acquire(path string, timeout time.Duration) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := openLockFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -53,12 +55,13 @@ func Acquire(path string, timeout time.Duration) (*Lock, error) {
 }
 
 // TryAcquire attempts to lock path without waiting. It returns ErrLocked when
-// another process already holds the lock.
+// another process already holds the lock. Symlinks and non-regular files are
+// refused.
 func TryAcquire(path string) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := openLockFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +73,23 @@ func TryAcquire(path string) (*Lock, error) {
 		return nil, err
 	}
 	return &Lock{f: f}, nil
+}
+
+func checkLockPathRegular(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing to lock symlink: %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to lock non-regular file: %s", path)
+	}
+	return info, nil
 }
 
 // Release unlocks and closes the lock file.

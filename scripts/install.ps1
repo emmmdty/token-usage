@@ -95,14 +95,23 @@ try {
     if (Test-Path -LiteralPath $OldTarget) {
         Remove-Item -LiteralPath $OldTarget -Force -ErrorAction SilentlyContinue
     }
+    $MovedOld = $false
     if (Test-Path -LiteralPath $Target) {
         try {
             Move-Item -LiteralPath $Target -Destination $OldTarget -Force
+            $MovedOld = $true
         } catch {
             throw "Failed to replace existing $Target (close running token-usage processes first): $_"
         }
     }
-    Move-Item -LiteralPath $BinTmp -Destination $Target -Force
+    try {
+        Move-Item -LiteralPath $BinTmp -Destination $Target -Force
+    } catch {
+        if ($MovedOld -and (Test-Path -LiteralPath $OldTarget)) {
+            Move-Item -LiteralPath $OldTarget -Destination $Target -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
     Remove-Item -LiteralPath $OldTarget -Force -ErrorAction SilentlyContinue
 
     # Provide a `tu` shortcut alongside token-usage.exe so Windows users can

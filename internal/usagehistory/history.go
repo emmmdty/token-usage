@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emmmdty/token-usage/internal/fsutil"
+	"github.com/emmmdty/token-usage/internal/lockfile"
 )
 
 const (
@@ -100,7 +101,8 @@ func loadLocked() map[string][]Point {
 	if !ok {
 		return map[string][]Point{}
 	}
-	data, err := os.ReadFile(path)
+	const maxHistoryBytes = 8 << 20
+	data, err := fsutil.ReadRegularFile(path, maxHistoryBytes)
 	if err != nil {
 		return map[string][]Point{}
 	}
@@ -124,13 +126,22 @@ func Record(samples []Sample) {
 	if !ok {
 		return
 	}
+	lock, err := lockfile.Acquire(path+".lock", 2*time.Second)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Release() }()
+
 	series := loadLocked()
 	now := nowFunc().UTC()
 	cutoff := now.Add(-maxRetention).Unix()
 	changed := false
 
 	for _, sm := range samples {
-		if sm.Rolling == nil && sm.Weekly == nil && sm.Monthly == nil {
+		r := cloneFloatPtr(sm.Rolling)
+		w := cloneFloatPtr(sm.Weekly)
+		m := cloneFloatPtr(sm.Monthly)
+		if r == nil && w == nil && m == nil {
 			continue
 		}
 		ts := sm.Timestamp.UTC()
@@ -141,9 +152,9 @@ func Record(samples []Sample) {
 		pts := prunePoints(series[key], cutoff)
 		pt := Point{
 			Timestamp: ts.Unix(),
-			Rolling:   cloneFloatPtr(sm.Rolling),
-			Weekly:    cloneFloatPtr(sm.Weekly),
-			Monthly:   cloneFloatPtr(sm.Monthly),
+			Rolling:   r,
+			Weekly:    w,
+			Monthly:   m,
 		}
 		if len(pts) > 0 {
 			last := pts[len(pts)-1]
@@ -325,6 +336,10 @@ func EstimateRunway(points []Point, window string, currentRem float64, resetAt t
 		return out
 	}
 
+	if math.IsNaN(currentRem) || math.IsInf(currentRem, 0) {
+		return out
+	}
+
 	// Bound the lookback window by quota type so old idle time does not
 	// distort active burn rate.
 	lookback := 6 * time.Hour
@@ -335,6 +350,10 @@ func EstimateRunway(points []Point, window string, currentRem float64, resetAt t
 		lookback = 7 * 24 * time.Hour
 	}
 	minTS := now.Add(-lookback).Unix()
+	latest := cycle[len(cycle)-1]
+	if latest.t < minTS {
+		return out
+	}
 	anchor := cycle[0]
 	for _, item := range cycle {
 		if item.t >= minTS {
@@ -342,15 +361,27 @@ func EstimateRunway(points []Point, window string, currentRem float64, resetAt t
 			break
 		}
 	}
-	latest := cycle[len(cycle)-1]
 	dtHours := float64(latest.t-anchor.t) / 3600.0
 	if dtHours < 1.0/60.0 { // need at least 1 minute span
 		return out
 	}
+	hasFutureReset := !resetAt.IsZero() && resetAt.Year() > 2000 && resetAt.After(now)
+	if currentRem <= 0 {
+		out.EstimatedDepleteSecs = 0
+		if consumed := anchor.v - latest.v; consumed > 0.05 {
+			out.BurnRatePerHour = math.Round((consumed/dtHours)*100) / 100
+		}
+		if hasFutureReset {
+			no := false
+			out.WillSurviveReset = &no
+		}
+		return out
+	}
+
 	consumed := anchor.v - latest.v
 	if consumed <= 0.05 {
-		// Stable / not actively burning.
-		if !resetAt.IsZero() && resetAt.Year() > 2000 && resetAt.After(now) {
+		// Stable / not actively burning with positive remaining quota.
+		if hasFutureReset {
 			ok := true
 			out.WillSurviveReset = &ok
 		}
@@ -359,31 +390,25 @@ func EstimateRunway(points []Point, window string, currentRem float64, resetAt t
 
 	rate := consumed / dtHours
 	out.BurnRatePerHour = math.Round(rate*100) / 100
-	if currentRem <= 0 {
-		out.EstimatedDepleteSecs = 0
-		if !resetAt.IsZero() && resetAt.Year() > 2000 && resetAt.After(now) {
-			no := false
-			out.WillSurviveReset = &no
-		}
-		return out
-	}
 
 	depleteHours := currentRem / rate
-	depleteSecs := int64(math.Round(depleteHours * 3600))
-	if depleteSecs < 0 {
-		depleteSecs = 0
-	}
-	// Cap at 30 days to avoid absurd numbers for ultra-low burn.
-	const maxDepleteSecs = 30 * 24 * 3600
-	if depleteSecs > maxDepleteSecs {
-		depleteSecs = maxDepleteSecs
-	}
-	out.EstimatedDepleteSecs = depleteSecs
-
-	if !resetAt.IsZero() && resetAt.Year() > 2000 && resetAt.After(now) {
-		untilReset := int64(resetAt.Sub(now).Seconds())
-		survives := depleteSecs >= untilReset
+	depleteSecsFloat := depleteHours * 3600.0
+	if hasFutureReset {
+		survives := depleteSecsFloat >= resetAt.Sub(now).Seconds()
 		out.WillSurviveReset = &survives
 	}
+
+	// Cap display duration at 30 days to avoid absurd numbers for ultra-low burn.
+	const maxDepleteSecs = 30 * 24 * 3600
+	var depleteSecs int64
+	switch {
+	case math.IsNaN(depleteSecsFloat) || depleteSecsFloat <= 0:
+		depleteSecs = 0
+	case math.IsInf(depleteSecsFloat, 1) || depleteSecsFloat >= float64(maxDepleteSecs):
+		depleteSecs = maxDepleteSecs
+	default:
+		depleteSecs = int64(math.Round(depleteSecsFloat))
+	}
+	out.EstimatedDepleteSecs = depleteSecs
 	return out
 }

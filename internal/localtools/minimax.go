@@ -90,7 +90,7 @@ func mcodeDataDirs(home string) []string {
 	dirs = append(dirs, filepath.Join(home, ".minimax"))
 	matches, _ := filepath.Glob(filepath.Join(home, ".minimax-*"))
 	for _, match := range matches {
-		if info, err := os.Stat(match); err == nil && info.IsDir() {
+		if isRegularDirNoFollow(match) {
 			dirs = append(dirs, match)
 		}
 	}
@@ -98,7 +98,7 @@ func mcodeDataDirs(home string) []string {
 }
 
 func readMcodeAuth(path string) (*mcodeAuthFile, error) {
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func readMcodeAuth(path string) (*mcodeAuthFile, error) {
 }
 
 func readMcodeState(path string) mcodeAuthState {
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return mcodeAuthState{}
 	}

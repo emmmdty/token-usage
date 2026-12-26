@@ -49,3 +49,9 @@ type TrayController interface {
 func NewTray(labels TrayLabels, cb TrayCallbacks) TrayController {
 	return newPlatformTray(labels, cb)
 }
+
+// TraySupported reports whether the current platform renders a native system
+// tray icon (Windows) vs running headless.
+func TraySupported() bool {
+	return newPlatformTray(TrayLabels{}, TrayCallbacks{}).NativeSupported()
+}

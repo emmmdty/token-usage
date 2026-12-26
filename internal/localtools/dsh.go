@@ -93,7 +93,7 @@ func dshHomes(home string) []string {
 }
 
 func readDSHCredentials(path string) (*dshCredentials, error) {
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +156,10 @@ func resolveDSH(acc config.Account) (string, Kind, error) {
 		if strings.HasPrefix(ref, "ref:") {
 			name := strings.TrimPrefix(ref, "ref:")
 			if value := creds.Refs[name]; value != "" {
+				if strings.HasPrefix(value, "enc:") {
+					lastErr = fmt.Errorf("DSH credential reference %q is encrypted and cannot be used directly", name)
+					continue
+				}
 				return value, KindAPIKey, nil
 			}
 			// The same login can live in a later DSH home (for example

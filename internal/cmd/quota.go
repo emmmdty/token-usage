@@ -60,9 +60,11 @@ func accountResultFromQuery(r queryResult) accountResult {
 	}
 	if r.Err != nil {
 		ar.Error = r.Err.Error()
-	} else {
+	} else if r.Usage != nil {
 		ar.Usage = models.FromProviderUsage(r.Usage)
 		ar.PlanType = r.Usage.PlanType
+	} else {
+		ar.Error = "no quota data returned"
 	}
 	return ar
 }
@@ -343,22 +345,41 @@ func printQuotaTable(results []accountResult, cfg *config.Config) error {
 }
 
 // toTuiResults maps query results to the render model, carrying the
-// provider code/display split and the plain account label.
+// provider code/display split and the plain account label. When a provider
+// has multiple accounts in the table (e.g. Codex, Antigravity, OpenCode Go),
+// the currently active account gets a trailing "*" marker.
 func toTuiResults(results []accountResult) []tui.AccountResult {
+	providerCounts := make(map[string]int, len(results))
+	for _, r := range results {
+		providerCounts[r.Provider]++
+	}
 	tuiResults := make([]tui.AccountResult, len(results))
 	for i, r := range results {
 		var note string
 		if r.Usage != nil {
 			note = r.Usage.Note
 		}
+		name := display.SanitizeControl(r.Name)
+		acctDisplay := display.SanitizeControl(r.AccountDisplay)
+		acctLabel := display.SanitizeControl(display.MaskAccount(r.Account))
+		if r.Active && providerCounts[r.Provider] > 1 {
+			if acctDisplay != "" {
+				acctDisplay += "*"
+			} else if acctLabel != "" {
+				acctLabel += "*"
+			}
+			if name != "" {
+				name += "*"
+			}
+		}
 		tuiResults[i] = tui.AccountResult{
-			Name:            display.SanitizeControl(r.Name),
+			Name:            name,
 			ProviderCode:    display.SanitizeControl(r.ProviderCode),
 			ProviderDisplay: display.SanitizeControl(r.ProviderDisplay),
 			ProviderShort:   display.SanitizeControl(r.ProviderShort),
 			Mode:            r.Mode,
-			AccountDisplay:  display.SanitizeControl(r.AccountDisplay),
-			AccountLabel:    display.SanitizeControl(display.MaskAccount(r.Account)),
+			AccountDisplay:  acctDisplay,
+			AccountLabel:    acctLabel,
 			Usage:           r.Usage,
 			Error:           display.SanitizeControl(r.Error),
 			Note:            display.SanitizeControl(note),

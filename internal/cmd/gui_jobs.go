@@ -299,13 +299,13 @@ func (b *guiBackend) startJobInternal(kind string, timeout time.Duration, withIn
 
 	go func() {
 		defer close(job.done)
-		defer cancel()
 		defer func() {
 			if inputReader != nil {
 				_ = inputReader.Close()
 			}
 			job.closeInput()
 		}()
+		defer cancel()
 		defer func() {
 			if r := recover(); r != nil {
 				b.jobsMu.Lock()

@@ -13,6 +13,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/config"
 	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/envutil"
+	"github.com/emmmdty/token-usage/internal/fsutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/lockfile"
 	"github.com/emmmdty/token-usage/internal/models"
@@ -66,6 +67,7 @@ type statuslineItem struct {
 	Tone           string  `json:"tone"`
 	Pinned         bool    `json:"pinned,omitempty"`
 	Balance        string  `json:"balance,omitempty"`
+	IsPayG         bool    `json:"-"`
 }
 
 type statuslineJSON struct {
@@ -181,8 +183,15 @@ func buildStatuslineItems(cfg *config.Config, accounts []accountResult, provider
 			bal = strings.TrimPrefix(bal, "余额：")
 			bal = strings.TrimPrefix(bal, "余额:")
 			item.Balance = strings.TrimSpace(bal)
+			if item.Balance == "" {
+				item.Balance = "n/a"
+			}
+			item.IsPayG = true
 			item.Remaining = 100
 			item.Tone = "ok"
+			if providerCounts[a.Provider] > 1 && item.AccountDisplay != "" {
+				item.Code = item.Code + ":" + shortenLabel(item.AccountDisplay, 8)
+			}
 			items = append(items, item)
 			continue
 		}
@@ -225,8 +234,8 @@ func buildStatuslineItems(cfg *config.Config, accounts []accountResult, provider
 		if items[i].Pinned != items[j].Pinned {
 			return items[i].Pinned
 		}
-		iPayG := items[i].Balance != ""
-		jPayG := items[j].Balance != ""
+		iPayG := items[i].IsPayG || items[i].Balance != ""
+		jPayG := items[j].IsPayG || items[j].Balance != ""
 		if iPayG != jPayG {
 			return !iPayG
 		}
@@ -249,12 +258,16 @@ func renderStatuslineText(items []statuslineItem, format string, stale, plain bo
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
 		var seg string
-		if it.Balance != "" {
+		if it.IsPayG || it.Balance != "" {
 			label := it.Code
 			if format == "full" {
 				label = it.ProviderName
 			}
-			seg = fmt.Sprintf("%s %s", label, it.Balance)
+			bal := it.Balance
+			if bal == "" {
+				bal = "n/a"
+			}
+			seg = fmt.Sprintf("%s %s", label, bal)
 		} else {
 			pct := display.Percent(it.Remaining)
 			if it.Exhausted {
@@ -273,8 +286,13 @@ func renderStatuslineText(items []statuslineItem, format string, stale, plain bo
 				seg = fmt.Sprintf("%s %s", label, pct)
 			}
 		}
-		if format == "tmux" && !plain {
-			seg = wrapTmuxTone(seg, it.Tone)
+		if format == "tmux" {
+			// Escape '#' so untrusted provider/account strings cannot inject
+			// tmux #[...] style directives or #(...) shell commands.
+			seg = strings.ReplaceAll(seg, "#", "##")
+			if !plain {
+				seg = wrapTmuxTone(seg, it.Tone)
+			}
 		}
 		parts = append(parts, seg)
 	}
@@ -433,16 +451,21 @@ var triggerBackgroundRefresh = func() {
 		_ = lock.Release()
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(stampPath), 0o700)
-	_ = os.WriteFile(stampPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+	_ = fsutil.WriteFileAtomic(stampPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	_ = lock.Release()
 
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
 		return
 	}
+	overrides := map[string]string{}
+	for _, k := range []string{"CODEX_HOME", "TOKEN_USAGE_AGY_BIN", "TOKEN_USAGE_CODEX_BIN", "TOKEN_USAGE_KEYRING_DISABLED"} {
+		if v := os.Getenv(k); v != "" {
+			overrides[k] = v
+		}
+	}
 	cmd := exec.Command(exe, "--quiet-refresh")
-	cmd.Env = envutil.SanitizedEnv(nil)
+	cmd.Env = envutil.SanitizedEnv(overrides)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil

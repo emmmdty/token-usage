@@ -264,13 +264,21 @@
     setTheme(order[(idx + 1) % order.length]);
   }
 
+  function syncDesktopCompactWindow(compact) {
+    var appBinding = window.go && window.go.main && window.go.main.App;
+    if (!appBinding) return;
+    if (typeof appBinding.SetCompactWindow === 'function') {
+      try { appBinding.SetCompactWindow(!!compact); } catch (e) {}
+    } else if (typeof appBinding.ToggleCompactWindow === 'function') {
+      try { appBinding.ToggleCompactWindow(); } catch (e) {}
+    }
+  }
+
   function toggleCompactMode() {
     state.compactMode = !state.compactMode;
     try { localStorage.setItem(COMPACT_KEY, state.compactMode ? '1' : '0'); } catch (e) {}
     if (document.body) document.body.classList.toggle('compact-mode', state.compactMode);
-    if (window.go && window.go.main && window.go.main.App && typeof window.go.main.App.ToggleCompactWindow === 'function') {
-      try { window.go.main.App.ToggleCompactWindow(); } catch (e) {}
-    }
+    syncDesktopCompactWindow(state.compactMode);
     if (state.screen === 'app' && state.tab === 'overview') renderOverview();
   }
 
@@ -669,6 +677,7 @@
     state.catalog = { loading: false, data: null, error: null };
     state.update = makeUpdateState();
     state.alias = makeAliasState();
+    state.autostart = { loaded: false, loading: false, busy: false, data: null };
     state.bindings = { loaded: false, loading: false, busy: false, data: null, error: null, form: { path: '', provider: 'codex', account: '' } };
     state.thresholdsForm = { warning: '', danger: '', busy: false, error: '' };
     state.completion = makeCompletionState();
@@ -909,18 +918,24 @@
     var url = '/api/v1/quota/stream' + (manual ? '?refresh=1' : '');
     var headers = { 'Accept': 'application/x-ndjson' };
     if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
-    return fetch(url, { method: 'GET', headers: headers, credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+    return fetch(url, { method: 'GET', headers: headers, credentials: 'omit', cache: 'no-store' }).catch(function () {
+      var netErr = new Error(t('gui.ui.error.network'));
+      netErr.status = 0;
+      netErr.code = 'network';
+      throw netErr;
+    }).then(function (res) {
       if (!res.ok) {
         return res.json().catch(function () { return {}; }).then(function (body) {
           var err = new Error((body && body.error) || t('gui.ui.error.request_failed'));
           err.status = res.status;
           err.code = (body && body.code) || '';
           if (res.status === 401) {
-            state.tokenError = t('gui.ui.auth.invalid');
-            clearToken();
-            enterAuthScreen();
+            handleUnauthorized();
           } else if (res.status === 423 || err.code === 'master_password_locked') {
-            handleLockedError(err);
+            if (state.screen === 'app') {
+              if (state.meta) state.meta.locked = true;
+              openUnlockSheet();
+            }
           }
           throw err;
         });
@@ -1428,6 +1443,7 @@
       state.accounts.inFlight = false;
       state.accounts.loading = false;
       if (state.screen === 'app' && state.tab === 'accounts') renderAccounts();
+      else if (state.screen === 'app' && state.tab === 'overview' && state.quota.data) updateQuotaDom();
       if (state.accounts.pending) {
         state.accounts.pending = false;
         fetchAccounts();
@@ -3572,6 +3588,7 @@
   }
 
   function fetchAutostart(force) {
+    if (!state.meta || state.meta.locked) return Promise.resolve();
     if (state.autostart.loading) return Promise.resolve();
     if (state.autostart.loaded && !force) return Promise.resolve();
     state.autostart.loading = true;
@@ -3580,6 +3597,7 @@
       state.autostart.loaded = true;
     }).catch(function () {
       state.autostart.data = { supported: false, enabled: false };
+      state.autostart.loaded = true;
     }).then(function () {
       state.autostart.loading = false;
       if (state.screen === 'app' && state.tab === 'settings') renderSettings();
@@ -6380,6 +6398,7 @@
       state.token = stored;
     }
     if (!state.token && window.go && window.go.main && window.go.main.App && typeof window.go.main.App.GetSessionToken === 'function') {
+      if (state.compactMode) syncDesktopCompactWindow(true);
       state.screen = 'loading';
       renderSplash();
       window.go.main.App.GetSessionToken().then(function (desktopToken) {

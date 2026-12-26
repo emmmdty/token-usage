@@ -56,7 +56,7 @@ func scanZCode(homes []string) ([]Candidate, []string) {
 			// The desktop login is encrypted with the OS keyring in current
 			// builds. Surface it so users know why no account was imported.
 			credPath := filepath.Join(base, "v2", "credentials.json")
-			if data, err := os.ReadFile(credPath); err == nil && len(data) > 0 {
+			if data, err := readLocalToolFile(credPath); err == nil && len(data) > 0 {
 				diag = append(diag, "ZCode: OAuth credentials found but encrypted; use a Coding Plan API key or `zcode login` with an API key")
 			}
 		}
@@ -78,7 +78,7 @@ func readZCodeProviders(base string) ([]zcodeProviderKey, error) {
 	var out []zcodeProviderKey
 	// Current CLI/desktop personal provider file.
 	personal := filepath.Join(base, "v2", "provider_config.json")
-	if data, err := os.ReadFile(personal); err == nil {
+	if data, err := readLocalToolFile(personal); err == nil {
 		var doc struct {
 			Config struct {
 				ProviderConfigRules struct {
@@ -118,7 +118,7 @@ func readZCodeProviders(base string) ([]zcodeProviderKey, error) {
 
 	// Legacy CLI config.json.
 	legacy := filepath.Join(base, "cli", "config.json")
-	if data, err := os.ReadFile(legacy); err == nil {
+	if data, err := readLocalToolFile(legacy); err == nil {
 		var doc struct {
 			Provider map[string]struct {
 				Name    string `json:"name"`

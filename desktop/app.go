@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 
 	"github.com/emmmdty/token-usage/desktopcore"
@@ -12,10 +13,11 @@ import (
 // Only the per-process session token and window lifecycle controls are bound;
 // all business logic stays behind the authenticated /api/v1/* handler.
 type App struct {
+	mu       sync.RWMutex
 	ctx      context.Context
 	session  *desktopcore.Session
 	quitting atomic.Bool
-	compact  atomic.Bool
+	compact  bool
 }
 
 func newApp(session *desktopcore.Session) *App {
@@ -23,8 +25,17 @@ func newApp(session *desktopcore.Session) *App {
 }
 
 func (a *App) startup(ctx context.Context) {
+	a.mu.Lock()
 	a.ctx = ctx
+	a.mu.Unlock()
 	a.session.StartBackground()
+}
+
+func (a *App) currentContext() context.Context {
+	a.mu.RLock()
+	ctx := a.ctx
+	a.mu.RUnlock()
+	return ctx
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
@@ -63,23 +74,44 @@ func (a *App) GetSessionToken() string {
 
 // ShowWindow restores and focuses the main desktop window from the system tray.
 func (a *App) ShowWindow() {
-	if a.ctx == nil {
+	ctx := a.currentContext()
+	if ctx == nil {
 		return
 	}
-	wailsRuntime.WindowUnminimise(a.ctx)
-	wailsRuntime.WindowShow(a.ctx)
+	wailsRuntime.WindowUnminimise(ctx)
+	wailsRuntime.WindowShow(ctx)
+}
+
+// SetCompactWindow idempotently synchronizes the desktop window dimensions
+// with the requested compact density mode.
+func (a *App) SetCompactWindow(compact bool) bool {
+	a.mu.Lock()
+	a.compact = compact
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx != nil {
+		if compact {
+			wailsRuntime.WindowSetSize(ctx, 440, 740)
+		} else {
+			wailsRuntime.WindowSetSize(ctx, 1180, 780)
+		}
+	}
+	return compact
 }
 
 // ToggleCompactWindow switches the desktop window between the full dashboard
 // layout and a slim always-handy compact monitor size, returning the new mode.
 func (a *App) ToggleCompactWindow() bool {
-	next := !a.compact.Load()
-	a.compact.Store(next)
-	if a.ctx != nil {
+	a.mu.Lock()
+	next := !a.compact
+	a.compact = next
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx != nil {
 		if next {
-			wailsRuntime.WindowSetSize(a.ctx, 440, 740)
+			wailsRuntime.WindowSetSize(ctx, 440, 740)
 		} else {
-			wailsRuntime.WindowSetSize(a.ctx, 1180, 780)
+			wailsRuntime.WindowSetSize(ctx, 1180, 780)
 		}
 	}
 	return next
@@ -89,7 +121,7 @@ func (a *App) ToggleCompactWindow() bool {
 // tray icon and releasing single-instance locks).
 func (a *App) QuitApp() {
 	a.quitting.Store(true)
-	if a.ctx != nil {
-		wailsRuntime.Quit(a.ctx)
+	if ctx := a.currentContext(); ctx != nil {
+		wailsRuntime.Quit(ctx)
 	}
 }

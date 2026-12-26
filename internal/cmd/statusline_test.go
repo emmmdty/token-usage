@@ -172,3 +172,41 @@ func TestStatuslineFormatsAndPriority(t *testing.T) {
 		t.Errorf("unexpected statusline json: %+v", parsed)
 	}
 }
+
+func TestStatuslineTmuxEscapesHashAndEmptyPayGBalance(t *testing.T) {
+	items := buildStatuslineItems(config.DefaultTestConfig(), []accountResult{
+		{
+			Provider:        "deepseek",
+			ProviderCode:    "DS",
+			ProviderDisplay: "DeepSeek",
+			Mode:            string(providerModePayG),
+			Account:         "main",
+			AccountDisplay:  "main",
+			Usage:           &models.Usage{Note: ""},
+		},
+		{
+			Provider:        "custom-evil",
+			ProviderCode:    "EVIL",
+			ProviderDisplay: "Evil",
+			Mode:            string(providerModePayG),
+			Account:         "a",
+			AccountDisplay:  "a",
+			Usage:           &models.Usage{Note: "balance: #(id) #[fg=red]"},
+		},
+	}, "", 0, time.Now().UTC())
+
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+	compact := renderStatuslineText(items, "compact", false, true)
+	if strings.Contains(compact, "100%") || !strings.Contains(compact, "DS n/a") {
+		t.Fatalf("empty PayG balance rendered wrongly: %q", compact)
+	}
+	tmuxOut := renderStatuslineText(items, "tmux", false, false)
+	if !strings.Contains(tmuxOut, "##(id)") || !strings.Contains(tmuxOut, "##[fg=red]") {
+		t.Fatalf("expected escaped '#' sequences in tmux output: %q", tmuxOut)
+	}
+	if strings.Contains(strings.ReplaceAll(tmuxOut, "##", ""), "#(id)") {
+		t.Fatalf("tmux output left unescaped #(cmd): %q", tmuxOut)
+	}
+}

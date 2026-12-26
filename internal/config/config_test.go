@@ -373,3 +373,12 @@ func TestLoadConfigMissingDoesNotCreateFile(t *testing.T) {
 		t.Fatalf("LoadConfig created config file: %v", err)
 	}
 }
+
+func TestWorkspacePathMatchesRejectsWhitespaceOnlyPrefix(t *testing.T) {
+	if workspacePathMatches("/home/user/proj", "   ") {
+		t.Fatal("whitespace-only workspace binding path must not match")
+	}
+	if workspacePathMatches("   ", "/home/user") {
+		t.Fatal("whitespace-only dir must not match")
+	}
+}

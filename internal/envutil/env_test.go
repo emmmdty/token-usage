@@ -29,3 +29,19 @@ func TestSanitizedEnvFiltersSecretsAndKeepsOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSensitiveKeyCoversBareAndCloudKeys(t *testing.T) {
+	sensitive := []string{
+		"API_KEY", "TOKEN", "SECRET", "PASSWORD", "ACCESS_TOKEN",
+		"VOLC_ACCESSKEY", "VOLC_SECRETKEY", "ALIBABA_CLOUD_ACCESS_KEY_ID",
+		"FOO_APIKEY", "SSH_PASSPHRASE",
+	}
+	for _, k := range sensitive {
+		if !IsSensitiveKey(k) {
+			t.Errorf("IsSensitiveKey(%q) = false, want true", k)
+		}
+	}
+	if IsSensitiveKey("CODEX_SQLITE_HOME") {
+		t.Error("CODEX_SQLITE_HOME must not be stripped")
+	}
+}

@@ -228,7 +228,7 @@ func runBindSet(rawProvider, account, dir string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadOrCreateConfig(cfgPath)
+	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -343,9 +343,24 @@ func runBindApply(dir, rawProvider string) error {
 		}
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	// Switch codex before antigravity so running-process refusals fail before
+	// mutating antigravity's login, and preflight all account targets first.
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i] == "codex" && keys[j] != "codex" {
+			return true
+		}
+		if keys[j] == "codex" && keys[i] != "codex" {
+			return false
+		}
+		return keys[i] < keys[j]
+	})
 	if len(keys) == 0 {
 		return fmt.Errorf("%s", i18n.T("output.bind.none_for_dir", targetDir))
+	}
+	for _, prov := range keys {
+		if _, err := validateManagedAccountExists(cfg, prov, wb.Accounts[prov]); err != nil {
+			return err
+		}
 	}
 
 	var buf strings.Builder
@@ -355,10 +370,16 @@ func runBindApply(dir, rawProvider string) error {
 		case "codex":
 			mgr, err := codex.NewManager(cfg)
 			if err != nil {
+				if buf.Len() > 0 {
+					_ = writeOutput(buf.String())
+				}
 				return err
 			}
 			res, err := mgr.Switch(ctx, acct)
 			if err != nil {
+				if buf.Len() > 0 {
+					_ = writeOutput(buf.String())
+				}
 				return err
 			}
 			if res.AlreadyActive {
@@ -369,10 +390,16 @@ func runBindApply(dir, rawProvider string) error {
 		case "antigravity":
 			mgr, err := agy.NewManager(cfg)
 			if err != nil {
+				if buf.Len() > 0 {
+					_ = writeOutput(buf.String())
+				}
 				return err
 			}
 			res, err := mgr.Switch(ctx, acct)
 			if err != nil {
+				if buf.Len() > 0 {
+					_ = writeOutput(buf.String())
+				}
 				return err
 			}
 			if res.AlreadyActive {

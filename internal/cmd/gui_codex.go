@@ -139,9 +139,9 @@ func (b *guiBackend) handleCodexResetCredits(w http.ResponseWriter, r *http.Requ
 		writeGUIError(w, newGUIError(http.StatusNotFound, i18n.T("gui.api.account_not_found"), "account_not_found"))
 		return
 	}
+	b.quotaMu.Lock()
+	defer b.quotaMu.Unlock()
 	if r.URL.Query().Get("refresh") == "1" {
-		b.quotaMu.Lock()
-		defer b.quotaMu.Unlock()
 		provider.SetForceRefresh(true)
 		defer provider.SetForceRefresh(false)
 	}

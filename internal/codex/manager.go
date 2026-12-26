@@ -631,6 +631,16 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 				res.DaemonRestartError = err.Error()
 			}
 		}
+		// Re-check daemon state after stopping so a broken or slow stop
+		// never lets auth.json be overwritten under a live daemon.
+		if wasRunning {
+			if postState, err := m.DaemonState(ctx); err != nil {
+				restartDaemon()
+				return err
+			} else if postState == DaemonRunning {
+				return errors.New(i18n.T("codex.error.daemon_still_running"))
+			}
+		}
 		// Check user processes after stopping the managed daemon so the
 		// daemon itself is not mistaken for a foreground Codex session.
 		procs, err := m.RunningProcesses()
@@ -641,6 +651,15 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		if len(procs) > 0 {
 			restartDaemon()
 			return &ProcessesRunningError{Processes: procs}
+		}
+		// Also refuse if an orphan managed daemon is still alive without
+		// pid/socket files.
+		if daemonProcs, err := m.ManagedDaemonProcesses(); err != nil {
+			restartDaemon()
+			return fmt.Errorf("%s", i18n.T("codex.error.process_check", err))
+		} else if len(daemonProcs) > 0 {
+			restartDaemon()
+			return fmt.Errorf("%s", i18n.T("codex.error.daemon_process_running", len(daemonProcs)))
 		}
 
 		if activeExists {

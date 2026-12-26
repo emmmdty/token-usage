@@ -276,7 +276,27 @@ func (b *guiBackend) handleBindingsApply(w http.ResponseWriter, r *http.Request,
 	for k := range wb.Accounts {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	// Run codex ahead of antigravity so any 409 processes_running conflict
+	// returns before mutating antigravity's active login.
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i] == "codex" && keys[j] != "codex" {
+			return true
+		}
+		if keys[j] == "codex" && keys[i] != "codex" {
+			return false
+		}
+		return keys[i] < keys[j]
+	})
+
+	// Preflight bound targets so a missing account fails before mutating
+	// another provider in the same workspace binding.
+	for _, prov := range keys {
+		acct := wb.Accounts[prov]
+		if _, err := validateManagedAccountExists(cfg, prov, acct); err != nil {
+			writeGUIError(w, newGUIError(http.StatusBadRequest, err.Error(), "switch_failed"))
+			return
+		}
+	}
 
 	switched := make([]guiBindingAccount, 0, len(keys))
 	for _, prov := range keys {

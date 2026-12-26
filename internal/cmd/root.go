@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -173,12 +175,16 @@ func installUpdate(info updateInfo, out io.Writer) error {
 		return fmt.Errorf("%s", i18n.T("error.update.failed_check", "missing release metadata"))
 	}
 
-	// A previous Windows update may have left the old binary behind
-	// because it was still running at the time; remove it only when
-	// actually installing (never during `update --check`).
-	if exe, err := os.Executable(); err == nil {
-		_ = os.Remove(exe + ".old")
+	execPath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("%s", i18n.T("error.update.no_executable", err))
 	}
+	// Resolve symlinks once so .old cleanup, temp-file staging, and final
+	// atomic rename all operate on the real binary's filesystem.
+	if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
+		execPath = resolved
+	}
+	_ = os.Remove(execPath + ".old")
 
 	binaryURL, err := getBinaryURL(release)
 	if err != nil {
@@ -199,7 +205,7 @@ func installUpdate(info updateInfo, out io.Writer) error {
 
 	fmt.Fprintf(out, "%s", i18n.T("output.update.downloading", filepath.Base(binaryURL))+"\n")
 
-	tmpFile, err := downloadBinary(binaryURL)
+	tmpFile, err := downloadBinaryToDir(binaryURL, filepath.Dir(execPath))
 	if err != nil {
 		return fmt.Errorf("%s", i18n.T("error.update.download_failed", err))
 	}
@@ -211,15 +217,6 @@ func installUpdate(info updateInfo, out io.Writer) error {
 	}
 	if !strings.EqualFold(actual, expected) {
 		return fmt.Errorf("%s", i18n.T("error.update.checksum_failed", filepath.Base(binaryURL)))
-	}
-
-	execPath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("%s", i18n.T("error.update.no_executable", err))
-	}
-	// Resolve symlinks so we replace the real binary, not the link.
-	if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
-		execPath = resolved
 	}
 
 	if err := os.Chmod(tmpFile, 0755); err != nil {
@@ -285,9 +282,54 @@ func getGitHubToken() string {
 	return ""
 }
 
-func doGitHubRequest(url string, token string) (*http.Response, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest("GET", url, nil)
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func validateUpdateURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid update URL")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("refusing non-HTTPS update URL: %s", u.Host)
+	default:
+		return fmt.Errorf("unsupported update URL scheme %q", u.Scheme)
+	}
+}
+
+func newUpdaterHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if err := validateUpdateURL(req.URL.String()); err != nil {
+				return err
+			}
+			// Never allow an HTTPS request to downgrade to HTTP on redirect.
+			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("refusing HTTPS to HTTP redirect during update")
+			}
+			return nil
+		},
+	}
+}
+
+func doGitHubRequest(rawURL string, token string) (*http.Response, error) {
+	if err := validateUpdateURL(rawURL); err != nil {
+		return nil, err
+	}
+	client := newUpdaterHTTPClient(15 * time.Second)
+	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +342,7 @@ func doGitHubRequest(url string, token string) (*http.Response, error) {
 }
 
 func getLatestRelease() (*githubRelease, error) {
+	const maxReleaseJSONBytes = 2 << 20
 	token := getGitHubToken()
 
 	// Try releases/latest
@@ -311,7 +354,7 @@ func getLatestRelease() (*githubRelease, error) {
 
 	if resp.StatusCode == http.StatusOK {
 		var release githubRelease
-		if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleaseJSONBytes)).Decode(&release); err != nil {
 			return nil, err
 		}
 		return &release, nil
@@ -332,7 +375,7 @@ func getLatestRelease() (*githubRelease, error) {
 		var tags []struct {
 			Name string `json:"name"`
 		}
-		if err := json.NewDecoder(resp2.Body).Decode(&tags); err == nil && len(tags) > 0 {
+		if err := json.NewDecoder(io.LimitReader(resp2.Body, maxReleaseJSONBytes)).Decode(&tags); err == nil && len(tags) > 0 {
 			// Tags have no release assets; report the version only.
 			return &githubRelease{TagName: tags[0].Name}, nil
 		}
@@ -341,12 +384,18 @@ func getLatestRelease() (*githubRelease, error) {
 	return nil, fmt.Errorf("%s", i18n.T("error.update.http_error", resp.StatusCode))
 }
 
-// isNewerVersion reports whether latest is strictly newer than current,
-// comparing dot-separated numeric segments (e.g. 0.3.0 > 0.2.1).
+// isNewerVersion reports whether latest is strictly newer than current using
+// SemVer core + pre-release precedence (e.g. 1.0.0 > 1.0.0-rc.1 > 1.0.0-beta.2).
 func isNewerVersion(latest, current string) bool {
-	parse := func(v string) []int {
-		var out []int
-		for _, part := range strings.Split(v, ".") {
+	splitSemver := func(v string) ([]int, string) {
+		v = strings.TrimSpace(v)
+		v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+		if plus := strings.IndexByte(v, '+'); plus >= 0 {
+			v = v[:plus]
+		}
+		core, pre, _ := strings.Cut(v, "-")
+		var nums []int
+		for _, part := range strings.Split(core, ".") {
 			n := 0
 			for _, r := range part {
 				if r < '0' || r > '9' {
@@ -354,29 +403,56 @@ func isNewerVersion(latest, current string) bool {
 				}
 				n = n*10 + int(r-'0')
 			}
-			out = append(out, n)
+			nums = append(nums, n)
 		}
-		return out
+		return nums, pre
 	}
 
-	l, c := parse(latest), parse(current)
-	maxLen := len(l)
-	if len(c) > maxLen {
-		maxLen = len(c)
-	}
+	lCore, lPre := splitSemver(latest)
+	cCore, cPre := splitSemver(current)
+	maxLen := max(len(lCore), len(cCore))
 	for i := 0; i < maxLen; i++ {
 		var lv, cv int
-		if i < len(l) {
-			lv = l[i]
+		if i < len(lCore) {
+			lv = lCore[i]
 		}
-		if i < len(c) {
-			cv = c[i]
+		if i < len(cCore) {
+			cv = cCore[i]
 		}
 		if lv != cv {
 			return lv > cv
 		}
 	}
-	return false
+	if lPre == cPre {
+		return false
+	}
+	// Stable release is always newer than a pre-release of the same core version.
+	if lPre == "" {
+		return true
+	}
+	if cPre == "" {
+		return false
+	}
+	lParts := strings.Split(lPre, ".")
+	cParts := strings.Split(cPre, ".")
+	for i := 0; i < len(lParts) && i < len(cParts); i++ {
+		if lParts[i] == cParts[i] {
+			continue
+		}
+		ln, lErr := strconv.Atoi(lParts[i])
+		cn, cErr := strconv.Atoi(cParts[i])
+		switch {
+		case lErr == nil && cErr == nil:
+			return ln > cn
+		case lErr == nil:
+			return false // numeric identifiers have lower precedence than alphanumeric
+		case cErr == nil:
+			return true
+		default:
+			return lParts[i] > cParts[i]
+		}
+	}
+	return len(lParts) > len(cParts)
 }
 
 // replaceBinary installs tmpFile at execPath. On Windows the running binary
@@ -438,9 +514,12 @@ func getChecksumURL(release *githubRelease) (string, error) {
 }
 
 // downloadChecksum fetches checksums.txt and returns the SHA-256 for asset.
-func downloadChecksum(url, asset string) (string, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(url)
+func downloadChecksum(rawURL, asset string) (string, error) {
+	if err := validateUpdateURL(rawURL); err != nil {
+		return "", err
+	}
+	client := newUpdaterHTTPClient(15 * time.Second)
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return "", err
 	}
@@ -478,9 +557,13 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func downloadBinary(url string) (string, error) {
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Get(url)
+func downloadBinaryToDir(rawURL, targetDir string) (string, error) {
+	const maxBinaryBytes = 256 << 20 // 256 MiB safety cap
+	if err := validateUpdateURL(rawURL); err != nil {
+		return "", err
+	}
+	client := newUpdaterHTTPClient(120 * time.Second)
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return "", err
 	}
@@ -490,11 +573,14 @@ func downloadBinary(url string) (string, error) {
 		return "", fmt.Errorf("%s", i18n.T("error.update.download_status", resp.StatusCode))
 	}
 
-	// Prefer a temp file in the executable's directory so the final rename
-	// cannot fail with a cross-device link error.
-	dir := ""
-	if execPath, err := os.Executable(); err == nil {
-		dir = filepath.Dir(execPath)
+	dir := targetDir
+	if dir == "" {
+		if execPath, err := os.Executable(); err == nil {
+			if resolved, err := filepath.EvalSymlinks(execPath); err == nil {
+				execPath = resolved
+			}
+			dir = filepath.Dir(execPath)
+		}
 	}
 	if dir == "" {
 		dir = os.TempDir()
@@ -502,17 +588,19 @@ func downloadBinary(url string) (string, error) {
 
 	tmpFile, err := os.CreateTemp(dir, ".token-usage-update-*")
 	if err != nil {
-		// Fall back to the system temp dir if the install dir is not writable.
-		tmpFile, err = os.CreateTemp("", "token-usage-update-*")
-		if err != nil {
-			return "", err
-		}
+		return "", err
 	}
 
-	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
+	n, err := io.Copy(tmpFile, io.LimitReader(resp.Body, maxBinaryBytes+1))
+	if err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpFile.Name())
 		return "", err
+	}
+	if n > maxBinaryBytes {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpFile.Name())
+		return "", fmt.Errorf("downloaded binary exceeds maximum size (%d bytes)", maxBinaryBytes)
 	}
 
 	if err := tmpFile.Close(); err != nil {

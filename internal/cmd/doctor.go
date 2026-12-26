@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/emmmdty/token-usage/internal/auth"
 	"github.com/emmmdty/token-usage/internal/codex"
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/display"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/emmmdty/token-usage/internal/provider"
 	"github.com/emmmdty/token-usage/internal/tui"
@@ -78,12 +80,13 @@ func checkArkcliSso(cfg *config.Config, checks []doctorCheck) []doctorCheck {
 			continue
 		}
 		var detail string
+		masked := "volcengine/" + display.MaskAccount(name)
 		if err != nil {
-			detail = i18n.T("output.doctor.arkcli_sso_error", "volcengine/"+name, err)
+			detail = i18n.T("output.doctor.arkcli_sso_error", masked, err)
 		} else if acc.ArkcliHome != "" {
-			detail = i18n.T("output.doctor.arkcli_sso_expired", "volcengine/"+name, acc.ArkcliHome)
+			detail = i18n.T("output.doctor.arkcli_sso_expired", masked, acc.ArkcliHome)
 		} else {
-			detail = i18n.T("output.doctor.arkcli_sso_expired_default", "volcengine/"+name)
+			detail = i18n.T("output.doctor.arkcli_sso_expired_default", masked)
 		}
 		checks = append(checks, doctorCheck{name: i18n.T("output.doctor.arkcli_sso"), status: "WARN", detail: detail})
 	}
@@ -160,6 +163,7 @@ func collectDoctorChecks() []doctorCheck {
 				}
 			}
 			checks = checkCodexStatus(cfg, checks)
+			checks = checkInsecureProviderURLs(cfg, checks)
 		}
 	}
 
@@ -245,7 +249,7 @@ func renderDoctorReport(checks []doctorCheck, opts tui.Options) string {
 		icon := iconStyle.Render(tui.PadRight(glyph, iconW))
 		name := theme.Bold.Render(tui.PadRight(tui.Truncate(c.name, nameW, theme.Glyphs.Ellipsis), nameW))
 		prefixWidth := 2 + iconW + 1 + nameW + 1
-		detail := tui.Truncate(c.detail, max(width-prefixWidth, 1), theme.Glyphs.Ellipsis)
+		detail := tui.Truncate(display.SanitizeControl(c.detail), max(width-prefixWidth, 1), theme.Glyphs.Ellipsis)
 		fmt.Fprintf(&out, "  %s %s %s\n", icon, name, detail)
 	}
 
@@ -332,6 +336,46 @@ func checkCodexStatus(cfg *config.Config, checks []doctorCheck) []doctorCheck {
 		})
 	}
 	return checks
+}
+
+// checkInsecureProviderURLs emits a non-blocking WARN when any enabled
+// provider is configured with a non-loopback plaintext http:// URL so users
+// are alerted that API keys/tokens travel unencrypted.
+func checkInsecureProviderURLs(cfg *config.Config, checks []doctorCheck) []doctorCheck {
+	var insecure []string
+	check := func(id, raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" {
+			return
+		}
+		if isLoopbackHost(u.Hostname()) {
+			return
+		}
+		insecure = append(insecure, fmt.Sprintf("%s (%s)", id, u.Host))
+	}
+	for id, p := range cfg.Providers {
+		if p.Enabled {
+			check(id, p.Endpoint)
+		}
+	}
+	for id, c := range cfg.Custom {
+		if c.Enabled {
+			check(id, c.BaseURL)
+		}
+	}
+	if len(insecure) == 0 {
+		return checks
+	}
+	sort.Strings(insecure)
+	return append(checks, doctorCheck{
+		name:   i18n.T("output.doctor.insecure_http"),
+		status: "WARN",
+		detail: i18n.T("output.doctor.insecure_http_warn", strings.Join(insecure, ", ")),
+	})
 }
 
 func init() {

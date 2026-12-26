@@ -100,3 +100,73 @@ func TestDSHBalanceNote(t *testing.T) {
 		t.Fatalf("dshBalanceNote = %q", note)
 	}
 }
+
+func TestBLWindowOnePercentNotExhausted(t *testing.T) {
+	// 1% used on 0..100 scale must stay "ok" at 1%, never scaled to 100% exhausted.
+	w := blWindow(&blQuota{Percentage: f(1)})
+	if w.Status != "ok" || w.Percent != 1 {
+		t.Fatalf("blWindow(1%%) = %+v, want ok 1%%", w)
+	}
+	// When UsedQuota/TotalQuota are present, ratio is authoritative (even for 0.5%).
+	w2 := blWindow(&blQuota{UsedQuota: f(1), TotalQuota: f(200), Percentage: f(0.5)})
+	if w2.Status != "ok" || w2.Percent != 0.5 {
+		t.Fatalf("blWindow(1/200) = %+v, want ok 0.5%%", w2)
+	}
+}
+
+func TestProviderHTTPBlocksRedirectsAndScrubsSecrets(t *testing.T) {
+	const secret = "sk-super-secret-token-999999"
+	targetHit := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	dsh := &DSHDeepSeekProvider{token: secret, base: redirector.URL}
+	if _, err := dsh.GetUsage(); err == nil {
+		t.Fatal("expected redirect response to fail")
+	}
+	if targetHit {
+		t.Fatal("provider HTTP client followed redirect and leaked credentials")
+	}
+
+	echoErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("Invalid API key: " + secret))
+	}))
+	defer echoErr.Close()
+
+	var out map[string]any
+	_, err := getJSON(echoErr.URL, "Bearer "+secret, &out)
+	if err == nil {
+		t.Fatal("expected error from 401")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked API key: %v", err)
+	}
+}
+
+func TestKimiWindowZeroLimitReturnsNil(t *testing.T) {
+	if w := kimiWindowFromDetail(kimiDetail{Used: json.RawMessage(`10`)}); w != nil {
+		t.Fatalf("missing limit should return nil, got %+v", w)
+	}
+	if w := kimiWindowFromDetail(kimiDetail{Limit: json.RawMessage(`0`), Used: json.RawMessage(`0`)}); w != nil {
+		t.Fatalf("zero limit should return nil, got %+v", w)
+	}
+}
+
+func TestParseClaudeHeaderWindowRejectsNaNAndInf(t *testing.T) {
+	for _, bad := range []string{"NaN", "+Inf", "-Inf"} {
+		h := http.Header{}
+		h.Set("anthropic-ratelimit-unified-5h-utilization", bad)
+		if w := parseClaudeHeaderWindow(h, "5h"); w != nil {
+			t.Errorf("parseClaudeHeaderWindow(%q) = %+v, want nil", bad, w)
+		}
+	}
+}

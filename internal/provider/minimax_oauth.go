@@ -62,7 +62,7 @@ func (p *MiniMaxOAuthProvider) GetUsage() (*Usage, error) {
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := newHTTP(15 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.minimax.request_failed", err))
 	}

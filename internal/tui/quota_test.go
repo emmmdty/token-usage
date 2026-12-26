@@ -932,3 +932,18 @@ func TestCompactPercentUnpaddedAndNaNSafe(t *testing.T) {
 		t.Errorf("remainingPercent(NaN) = %v, want 0", rem)
 	}
 }
+
+func TestFormatQuotaOverviewHandlesNilUsageWithoutPanic(t *testing.T) {
+	results := []AccountResult{
+		{Name: "nil-usage", ProviderShort: "Codex", AccountDisplay: "work", Mode: "token-plan", Usage: nil},
+	}
+	for _, width := range []int{40, 120} {
+		out := FormatQuotaOverviewWithOptions(results, DefaultQuotaStyle(), Options{Width: width, Color: false, Unicode: true})
+		if !strings.Contains(out, "n/a") {
+			t.Errorf("width=%d expected n/a for nil usage, got:\n%s", width, out)
+		}
+	}
+	if pct, ok := maxKnownPercent(nil); ok || pct != 0 {
+		t.Errorf("maxKnownPercent(nil) = (%v, %v), want (0, false)", pct, ok)
+	}
+}

@@ -258,6 +258,20 @@ func (p *VolcengineProvider) GetUsage() (*Usage, error) {
 	return usage, err
 }
 
+type arkcliUsageError struct {
+	msg        string
+	ssoExpired bool
+}
+
+func (e *arkcliUsageError) Error() string { return e.msg }
+
+func isArkcliSsoExpiredMessage(s string) bool {
+	msg := strings.ToLower(s)
+	return strings.Contains(msg, "sts 续期失败") ||
+		strings.Contains(msg, "refresh_token is invalid") ||
+		strings.Contains(msg, "requires volcengine ark sso sts")
+}
+
 // arkcliSsoExpiredErr reports whether an arkcli failure is the server
 // rejecting the HOME's stored SSO refresh token ("STS 续期失败", "requires
 // Volcengine Ark SSO STS"). Matching arkcli's own wording is stable: the
@@ -266,10 +280,11 @@ func arkcliSsoExpiredErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "sts 续期失败") ||
-		strings.Contains(msg, "refresh_token is invalid") ||
-		strings.Contains(msg, "requires volcengine ark sso sts")
+	var ae *arkcliUsageError
+	if errors.As(err, &ae) && ae.ssoExpired {
+		return true
+	}
+	return isArkcliSsoExpiredMessage(err.Error())
 }
 
 // arkcliEnv appends the update-suppression and caller-attribution variables
@@ -366,9 +381,12 @@ func (p *VolcengineProvider) usageViaArkcli(profile string) (*Usage, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		// Collapse (don't clip: callers decide the display budget) so the
-		// error stays a single line and SSO-expiry markers survive.
-		return nil, fmt.Errorf("%s", i18n.T("provider.volcengine.usage_plan_failed", collapseMsg(msg)))
+		// Preserve SSO-expiry classification before capping display output so
+		// large CLI error blobs cannot flood errors or leak excess detail.
+		return nil, &arkcliUsageError{
+			msg:        i18n.T("provider.volcengine.usage_plan_failed", truncateMsg(msg, 240)),
+			ssoExpired: isArkcliSsoExpiredMessage(msg),
+		}
 	}
 
 	var out arkcliOutput
@@ -507,7 +525,7 @@ func (p *VolcengineProvider) usageViaProbe() (*Usage, error) {
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := newHTTP(20 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.volcengine.probe_failed", err))

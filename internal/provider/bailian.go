@@ -112,15 +112,15 @@ func blWindow(q *blQuota) QuotaWindow {
 		return QuotaWindow{Status: StatusUnknown}
 	}
 	window := QuotaWindow{Status: StatusUnknown}
-	if q.Percentage != nil {
+	if q.UsedQuota != nil && q.TotalQuota != nil && *q.TotalQuota > 0 {
+		window.Percent = clampPercent(*q.UsedQuota / *q.TotalQuota * 100)
+		window.Status = "ok"
+	} else if q.Percentage != nil {
 		pct := *q.Percentage
-		if pct <= 1 {
+		if pct > 0 && pct < 1 {
 			pct *= 100
 		}
 		window.Percent = clampPercent(pct)
-		window.Status = "ok"
-	} else if q.UsedQuota != nil && q.TotalQuota != nil && *q.TotalQuota > 0 {
-		window.Percent = clampPercent(*q.UsedQuota / *q.TotalQuota * 100)
 		window.Status = "ok"
 	}
 	markFullExhausted(&window)

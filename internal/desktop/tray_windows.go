@@ -297,11 +297,7 @@ func (t *windowsTray) runMessageLoop(ctx context.Context) error {
 	copyUTF16(nid.szTip[:], tip)
 	_, _, _ = procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	defer func() {
-		var del notifyIconDataW
-		del.cbSize = uint32(unsafe.Sizeof(del))
-		del.hwnd = hwnd
-		del.uID = 1
-		_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&del)))
+		t.removeTrayIcon()
 	}()
 
 	doneWatcher := make(chan struct{})
@@ -501,12 +497,33 @@ func winTrayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmClose:
+		if t != nil {
+			t.removeTrayIcon()
+		}
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if t != nil {
+			t.removeTrayIcon()
+		}
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
+}
+
+func (t *windowsTray) removeTrayIcon() {
+	t.mu.Lock()
+	hwnd := t.hwnd
+	t.hwnd = 0
+	t.mu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+	var del notifyIconDataW
+	del.cbSize = uint32(unsafe.Sizeof(del))
+	del.hwnd = hwnd
+	del.uID = 1
+	_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&del)))
 }

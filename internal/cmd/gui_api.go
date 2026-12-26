@@ -285,8 +285,8 @@ type guiQuotaResponse struct {
 	FetchedAt      string                          `json:"fetched_at,omitempty"`
 	Accounts       []accountResult                 `json:"accounts"`
 	Runways        map[string]*usagehistory.Runway `json:"runways,omitempty"`
-	PinnedAccounts []string                        `json:"pinned_accounts,omitempty"`
-	HiddenAccounts []string                        `json:"hidden_accounts,omitempty"`
+	PinnedAccounts []string                        `json:"pinned_accounts"`
+	HiddenAccounts []string                        `json:"hidden_accounts"`
 }
 
 func sanitizeGUIQuotaResult(r accountResult) accountResult {

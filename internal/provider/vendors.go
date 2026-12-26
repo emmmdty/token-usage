@@ -51,7 +51,25 @@ var keyQueries = map[string]KeyQuery{
 }
 
 func newHTTP(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout}
+	return &http.Client{
+		Timeout: timeout,
+		// Never follow redirects automatically: 3xx redirects can leak
+		// Authorization or custom auth headers across hosts or onto HTTP.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func scrubSecret(text, secret string) string {
+	s := strings.TrimSpace(secret)
+	if strings.HasPrefix(strings.ToLower(s), "bearer ") {
+		s = strings.TrimSpace(s[len("bearer "):])
+	}
+	if len(s) < 4 {
+		return text
+	}
+	return strings.ReplaceAll(text, s, "[REDACTED]")
 }
 
 const maxProviderResponseBytes = 1 << 20
@@ -85,7 +103,8 @@ func getJSON(url, authHeader string, out interface{}) (int, error) {
 		return resp.StatusCode, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("%s", i18n.T("provider.vendors.http_error", resp.StatusCode, truncateMsg(strings.TrimSpace(string(body)), 160)))
+		safeBody := scrubSecret(strings.TrimSpace(string(body)), authHeader)
+		return resp.StatusCode, fmt.Errorf("%s", i18n.T("provider.vendors.http_error", resp.StatusCode, truncateMsg(safeBody, 160)))
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return resp.StatusCode, fmt.Errorf("%s", i18n.T("provider.vendors.unexpected_format", err))
@@ -315,19 +334,19 @@ func kimiWindowFromDetail(d kimiDetail) *QuotaWindow {
 	limit, hasLimit := rawFloat(d.Limit)
 	remaining, hasRemaining := rawFloat(d.Remaining)
 	used, hasUsed := rawFloat(d.Used)
-	if !hasLimit && !hasRemaining && !hasUsed {
+	if !hasLimit || limit <= 0 {
 		return nil
 	}
 	switch {
 	case hasUsed:
-	case hasLimit && hasRemaining:
+	case hasRemaining:
 		used = limit - remaining
 	default:
 		return nil
 	}
-	w := &QuotaWindow{Status: "ok"}
-	if hasLimit && limit > 0 {
-		w.Percent = clampPercent(used / limit * 100)
+	w := &QuotaWindow{
+		Status:  "ok",
+		Percent: clampPercent(used / limit * 100),
 	}
 	markFullExhausted(w)
 	if t, err := time.Parse(time.RFC3339Nano, d.ResetTime); err == nil {

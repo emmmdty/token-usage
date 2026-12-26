@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"time"
+
+	"github.com/emmmdty/token-usage/internal/fsutil"
 )
 
 type cachedUsage struct {
@@ -31,9 +33,10 @@ func cachedQuery(key string, ttl time.Duration, fetch func() (*Usage, error)) (*
 	if IsForceRefresh() {
 		return fetch()
 	}
+	const maxCacheBytes = 4 << 20
 	path, cacheable := usageCachePath(key)
 	if cacheable {
-		if data, err := os.ReadFile(path); err == nil {
+		if data, err := fsutil.ReadRegularNoFollow(path, maxCacheBytes); err == nil {
 			var cached cachedUsage
 			if json.Unmarshal(data, &cached) == nil && cached.Usage != nil && time.Since(cached.CachedAt) < ttl {
 				return cached.Usage, nil
@@ -46,8 +49,7 @@ func cachedQuery(key string, ttl time.Duration, fetch func() (*Usage, error)) (*
 	}
 	if cacheable {
 		if data, err := json.Marshal(cachedUsage{CachedAt: time.Now(), Usage: usage}); err == nil {
-			_ = os.MkdirAll(filepath.Dir(path), 0o700)
-			_ = os.WriteFile(path, data, 0o600)
+			_ = fsutil.WriteFileAtomic(path, data, 0o600)
 		}
 	}
 	return usage, nil

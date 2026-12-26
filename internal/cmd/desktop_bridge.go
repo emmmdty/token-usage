@@ -261,11 +261,22 @@ func (s *DesktopSession) wrapAPI(next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
 
+		defer func() {
+			if rec := recover(); rec != nil {
+				writeDesktopErr(w, http.StatusInternalServerError, "internal server error")
+			}
+		}()
+
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			writeDesktopErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
 		if r.Method == http.MethodOptions {
 			writeDesktopErr(w, http.StatusForbidden, "forbidden")
 			return
@@ -285,6 +296,7 @@ func (s *DesktopSession) wrapAPI(next http.Handler) http.Handler {
 		}
 		if r.URL.Path == "/api/v1/actions/quit" {
 			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
 				writeDesktopErr(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}

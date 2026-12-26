@@ -123,6 +123,8 @@
   "output.doctor.network": "网络",
   "output.doctor.network_ok": "网络可达（opencode.ai）",
   "output.doctor.network_fail": "无法连接 opencode.ai（网络可能不可用）",
+  "output.doctor.insecure_http": "服务商地址",
+  "output.doctor.insecure_http_warn": "检测到非本机明文 http:// 地址（凭证将未加密传输）：%s",
   "output.doctor.opencode_auth": "OpenCode 认证",
   "output.doctor.opencode_auth_ok": "auth.json 已找到",
   "output.doctor.opencode_auth_warn": "auth.json 未找到",

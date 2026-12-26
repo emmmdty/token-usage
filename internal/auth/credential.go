@@ -77,6 +77,16 @@ func ensureKeyring() {
 				},
 			}
 			cfg.FileDir = filepath.Join(homeDir, ".config", "token-usage", "keyring")
+			if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("TOKEN_USAGE_KEYRING_PASSWORD")) == "" {
+				// Avoid falling back to 99designs/keyring's file backend when no
+				// file keyring password is configured; TU uses its own encrypted
+				// fallback instead.
+				cfg.AllowedBackends = []keyring.BackendType{
+					keyring.SecretServiceBackend,
+					keyring.KWalletBackend,
+					keyring.KeyCtlBackend,
+				}
+			}
 
 			r, err := keyring.Open(cfg)
 			if err != nil {
@@ -84,12 +94,12 @@ func ensureKeyring() {
 				return
 			}
 
-			testKey := "__token_usage_test__"
-			if err := r.Set(keyring.Item{Key: testKey, Data: []byte("test")}); err != nil {
+			// Probe read-only so read paths never mutate the keyring or create
+			// ~/.config/token-usage/keyring on disk.
+			if _, err := r.Keys(); err != nil {
 				done <- probeResult{}
 				return
 			}
-			_ = r.Remove(testKey)
 			done <- probeResult{r: r}
 		}()
 

@@ -80,3 +80,30 @@ func TestWriteFileAtomicRejectsSymlink(t *testing.T) {
 		t.Fatalf("symlink target changed: %q", got)
 	}
 }
+
+func TestReadRegularNoFollowAndSizeCap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "small.txt")
+	if err := os.WriteFile(path, []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadRegularNoFollow(path, 10)
+	if err != nil || string(got) != "abcdef" {
+		t.Fatalf("ReadRegularNoFollow = (%q, %v)", got, err)
+	}
+	if _, err := ReadRegularNoFollow(path, 3); err == nil {
+		t.Fatal("expected size cap error")
+	}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(dir, "link.txt")
+		if err := os.Symlink(path, link); err == nil {
+			if _, err := ReadRegularNoFollow(link, 10); err == nil {
+				t.Fatal("ReadRegularNoFollow must refuse symlink")
+			}
+			// ReadRegularFile follows symlinks to regular files.
+			if got, err := ReadRegularFile(link, 10); err != nil || string(got) != "abcdef" {
+				t.Fatalf("ReadRegularFile(symlink) = (%q, %v)", got, err)
+			}
+		}
+	}
+}

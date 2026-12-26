@@ -167,7 +167,8 @@ func listPgrepCodexProcesses() ([]RunningProcess, error) {
 		cmd := sanitizedCommand("pgrep", args...)
 		data, err := cmd.Output()
 		if err != nil {
-			if _, ok := err.(*exec.ExitError); ok {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 				continue
 			}
 			return nil, err
@@ -249,29 +250,63 @@ func processComm(pid int) string {
 	return strings.TrimSpace(string(out))
 }
 
-// processAliveAndCodex reports whether pid is a live process that looks like
-// Codex (or its managed daemon).
-func processAliveAndCodex(pid int) bool {
-	if pid <= 0 {
+// processOwnedByCurrentUserStrict fails closed when ownership cannot be
+// verified, for use before signaling processes or validating daemon PIDs.
+func processOwnedByCurrentUserStrict(pid int) bool {
+	if runtime.GOOS == "linux" {
+		return procOwnedByCurrentUser(filepath.Join("/proc", strconv.Itoa(pid)))
+	}
+	out, err := sanitizedCommand("ps", "-p", strconv.Itoa(pid), "-o", "uid=").Output()
+	if err != nil {
 		return false
 	}
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+	uid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return false
+	}
+	return uid == os.Getuid()
+}
+
+// processAliveAndCodex reports whether pid is a live process owned by the
+// current user (not self) that matches Codex or its managed daemon.
+func processAliveAndCodex(pid int) bool {
+	if pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	// Reject EPERM (another user's process) as well as ESRCH.
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false
+	}
+	if !processOwnedByCurrentUserStrict(pid) {
 		return false
 	}
 	if runtime.GOOS == "linux" {
 		raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-		if err != nil {
+		if err != nil || len(raw) == 0 {
 			return false
 		}
-		lower := strings.ToLower(string(raw))
-		return strings.Contains(lower, "codex") || strings.Contains(lower, "--managed-daemon")
+		var args []string
+		for _, p := range strings.Split(string(raw), "\x00") {
+			if p != "" {
+				args = append(args, p)
+			}
+		}
+		if len(args) == 0 {
+			return false
+		}
+		exe := procExecutable(pid, args)
+		return isCodexExecutable(exe, args)
 	}
-	cmdline := strings.ToLower(processArgs(pid))
+	cmdline := processArgs(pid)
 	if cmdline == "" {
 		return false
 	}
-	comm := strings.ToLower(processComm(pid))
-	return strings.Contains(comm, "codex") || strings.Contains(cmdline, "codex") || strings.Contains(cmdline, "--managed-daemon")
+	args := strings.Fields(cmdline)
+	exe := processComm(pid)
+	if exe == "" && len(args) > 0 {
+		exe = args[0]
+	}
+	return isCodexExecutable(exe, args)
 }
 
 func isCodexProcess(exe string, args []string) bool {

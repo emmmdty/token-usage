@@ -612,8 +612,12 @@ func addPresetProvider(cfg *config.Config, cfgPath string, reader *bufio.Reader,
 	if p.Accounts == nil {
 		p.Accounts = map[string]config.Account{}
 	}
-	if _, exists := p.Accounts[accountName]; exists && acc.Source != config.SourceLocal {
-		return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerType))
+	if existing, exists := p.Accounts[accountName]; exists {
+		// Never let --use-local silently overwrite a manual account (which
+		// would orphan its stored API key in the credential store).
+		if acc.Source != config.SourceLocal || existing.Source == "" || existing.Source == config.SourceManual {
+			return fmt.Errorf("%s", i18n.T("error.account.already_exists", display.MaskAccount(accountName), providerType))
+		}
 	}
 	// Adding an account (re)enables the provider.
 	p.Enabled = true

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -30,6 +31,9 @@ func sameHome(home string) bool {
 	current, err := os.UserHomeDir()
 	if err != nil || current == "" || home == "" {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(current), filepath.Clean(home))
 	}
 	return filepath.Clean(current) == filepath.Clean(home)
 }

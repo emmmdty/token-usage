@@ -62,7 +62,7 @@ func (p *OpenCodeProvider) GetUsage() (*Usage, error) {
 
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := newHTTP(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.opencode.make_request", err))

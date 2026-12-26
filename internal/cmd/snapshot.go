@@ -51,7 +51,8 @@ func loadOverviewSnapshot() (*overviewSnapshot, bool) {
 	if !ok {
 		return nil, false
 	}
-	data, err := os.ReadFile(path)
+	const maxSnapshotBytes = 8 << 20
+	data, err := fsutil.ReadRegularFile(path, maxSnapshotBytes)
 	if err != nil {
 		return nil, false
 	}
@@ -76,13 +77,23 @@ func saveOverviewSnapshot(results []accountResult, partial bool) {
 	if !ok {
 		return
 	}
+	now := time.Now().UTC()
+	fetchedAt := now
 	merged := make([]accountResult, 0, len(results))
 	if partial {
 		if existing, hasExisting := loadOverviewSnapshot(); hasExisting {
+			freshKeys := make(map[string]bool, len(results))
+			for _, a := range results {
+				freshKeys[snapshotAccountKey(a.Provider, a.Account)] = true
+			}
 			byKey := make(map[string]accountResult, len(existing.Accounts)+len(results))
 			order := make([]string, 0, len(existing.Accounts)+len(results))
+			hasRetainedOld := false
 			for _, a := range existing.Accounts {
 				k := snapshotAccountKey(a.Provider, a.Account)
+				if !freshKeys[k] {
+					hasRetainedOld = true
+				}
 				if _, seen := byKey[k]; !seen {
 					order = append(order, k)
 				}
@@ -98,6 +109,11 @@ func saveOverviewSnapshot(results []accountResult, partial bool) {
 			for _, k := range order {
 				merged = append(merged, byKey[k])
 			}
+			// Keep the older snapshot timestamp when untouched rows from other
+			// providers are carried forward so staleness checks remain accurate.
+			if hasRetainedOld && !existing.FetchedAt.IsZero() && existing.FetchedAt.Before(fetchedAt) {
+				fetchedAt = existing.FetchedAt.UTC()
+			}
 		} else {
 			for _, a := range results {
 				merged = append(merged, sanitizeGUIQuotaResult(a))
@@ -111,7 +127,7 @@ func saveOverviewSnapshot(results []accountResult, partial bool) {
 
 	snap := overviewSnapshot{
 		Version:   overviewSnapshotVersion,
-		FetchedAt: time.Now().UTC(),
+		FetchedAt: fetchedAt,
 		Accounts:  merged,
 	}
 	data, err := json.Marshal(snap)

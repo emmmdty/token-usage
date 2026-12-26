@@ -999,7 +999,7 @@ type activeFileSnapshot struct {
 	raw     []byte
 }
 
-func snapshotActiveFiles(paths ...string) []activeFileSnapshot {
+func snapshotActiveFiles(paths ...string) ([]activeFileSnapshot, error) {
 	out := make([]activeFileSnapshot, 0, len(paths))
 	for _, p := range paths {
 		if p == "" {
@@ -1008,11 +1008,13 @@ func snapshotActiveFiles(paths ...string) []activeFileSnapshot {
 		raw, err := os.ReadFile(p)
 		if err == nil {
 			out = append(out, activeFileSnapshot{path: p, existed: true, raw: raw})
-		} else {
+		} else if errors.Is(err, os.ErrNotExist) {
 			out = append(out, activeFileSnapshot{path: p, existed: false})
+		} else {
+			return nil, err
 		}
 	}
-	return out
+	return out, nil
 }
 
 func restoreActiveFiles(snaps []activeFileSnapshot) error {
@@ -1237,7 +1239,10 @@ func (m *Manager) syncAlreadyActive(activeDoc *AuthDoc) error {
 		}
 		backupPaths = append(backupPaths, m.SessionPath)
 	}
-	fileBackup := snapshotActiveFiles(backupPaths...)
+	fileBackup, err := snapshotActiveFiles(backupPaths...)
+	if err != nil {
+		return err
+	}
 	creds := m.writeCredStore()
 	var credBackup []activeCredSnapshot
 	if creds != nil {
@@ -1298,6 +1303,38 @@ func (m *Manager) switchDiskPaths() ([]string, error) {
 	return paths, nil
 }
 
+// mirrorOtherAccount inspects the alternate Windows credential store (disk
+// mirror in desktop mode, Credential Manager in SSH mode) and returns any
+// valid AuthDoc whose identity differs from wantID. That prevents
+// AlreadyActive sync from silently overwriting a different account without
+// backing it up or running server/process safety checks.
+func (m *Manager) mirrorOtherAccount(wantID string) ([]byte, *AuthDoc, bool) {
+	if m.ActiveCreds == nil && m.MirrorCreds == nil {
+		return nil, nil, false
+	}
+	if m.ActiveCreds != nil {
+		for _, p := range []string{m.ActivePath, m.LegacyPath} {
+			if p == "" {
+				continue
+			}
+			raw, doc, err := ReadAuthFile(p)
+			if err == nil && doc != nil && doc.ID() != "" && doc.ID() != wantID {
+				return raw, doc, true
+			}
+		}
+		return nil, nil, false
+	}
+	if m.MirrorCreds != nil {
+		for _, ct := range winCredTargets {
+			raw, doc, err := readCredDoc(m.MirrorCreds, ct.target)
+			if err == nil && doc != nil && doc.ID() != "" && doc.ID() != wantID {
+				return raw, doc, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
 // Switch atomically replaces the active agy login with a managed snapshot.
 // It saves the current active login first and stops/restarts the official
 // shared server when it is running.
@@ -1340,7 +1377,8 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 
 		activeRaw, activeDoc, _, activeErr := m.ReadActive()
 		activeExists := activeErr == nil
-		if activeExists && activeDoc.ID() == targetDoc.ID() {
+		mirrorConflictRaw, mirrorConflictDoc, hasMirrorConflict := m.mirrorOtherAccount(targetDoc.ID())
+		if activeExists && activeDoc.ID() == targetDoc.ID() && !hasMirrorConflict {
 			if err := m.syncAlreadyActive(activeDoc); err != nil {
 				return err
 			}
@@ -1356,6 +1394,14 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			}
 			res.AlreadyActive = true
 			return nil
+		}
+		if hasMirrorConflict {
+			// Alternate Windows store holds a different account; preserve it as
+			// the displaced account so the full safety path (server stop,
+			// process check, snapshot save) protects it before overwriting.
+			activeRaw = mirrorConflictRaw
+			activeDoc = mirrorConflictDoc
+			activeExists = true
 		}
 		if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
 			return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", m.ActivePath, activeErr))
@@ -1462,7 +1508,11 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		if m.ActiveCreds == nil && m.SessionPath != "" {
 			backupPaths = append(backupPaths, m.SessionPath)
 		}
-		backup := snapshotActiveFiles(backupPaths...)
+		backup, err := snapshotActiveFiles(backupPaths...)
+		if err != nil {
+			restartServer()
+			return err
+		}
 
 		rollback := func() error {
 			fileErr := restoreActiveFiles(backup)

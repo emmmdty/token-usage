@@ -217,3 +217,23 @@ func TestRenderDoctorReportWidthAndFallbacks(t *testing.T) {
 		t.Errorf("ASCII doctor output should keep readable status glyphs:\n%s", ascii)
 	}
 }
+
+func TestDoctorWarnsOnInsecureHTTPProviderURL(t *testing.T) {
+	cfg := config.DefaultTestConfig()
+	cfg.Custom["insecure"] = config.CustomProvider{
+		QueryType: "openai-compatible",
+		BaseURL:   "http://proxy.example.com/v1",
+		Enabled:   true,
+		Accounts:  map[string]config.Account{},
+	}
+	cfg.Custom["local-dev"] = config.CustomProvider{
+		QueryType: "openai-compatible",
+		BaseURL:   "http://127.0.0.1:8080/v1",
+		Enabled:   true,
+		Accounts:  map[string]config.Account{},
+	}
+	checks := checkInsecureProviderURLs(cfg, nil)
+	if len(checks) != 1 || checks[0].status != "WARN" || !strings.Contains(checks[0].detail, "insecure") || strings.Contains(checks[0].detail, "local-dev") {
+		t.Fatalf("unexpected insecure HTTP checks: %+v", checks)
+	}
+}

@@ -7,16 +7,19 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/envutil"
+	"golang.org/x/sys/windows"
 )
 
 type winProcess struct {
-	ProcessID   int    `json:"ProcessId"`
-	Name        string `json:"Name"`
-	CommandLine string `json:"CommandLine"`
+	ProcessID       int    `json:"ProcessId"`
+	ParentProcessID int    `json:"ParentProcessId"`
+	Name            string `json:"Name"`
+	CommandLine     string `json:"CommandLine"`
 }
 
 func sanitizedCommand(name string, args ...string) *exec.Cmd {
@@ -51,8 +54,8 @@ func listWindowsCIMProcesses() ([]RunningProcess, error) {
 	return listWindowsCIMProcessesFiltered(false)
 }
 
-func listWindowsCIMProcessesFiltered(managedOnly bool) ([]RunningProcess, error) {
-	script := `Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress`
+func queryWindowsCIMProcesses() ([]winProcess, error) {
+	script := `Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress`
 	cmd := sanitizedCommand("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	data, err := cmd.Output()
 	if err != nil {
@@ -76,34 +79,121 @@ func listWindowsCIMProcessesFiltered(managedOnly bool) ([]RunningProcess, error)
 			procs = append(procs, one)
 		}
 	}
-	self := os.Getpid()
+	return procs, nil
+}
+
+func windowsProcessOwnedByCurrentUser(pid uint32, wantSID *windows.SID) bool {
+	if wantSID == nil {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+
+	var tok windows.Token
+	if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
+		return false
+	}
+	defer func() { _ = tok.Close() }()
+
+	tu, err := tok.GetTokenUser()
+	if err != nil || tu == nil || tu.User.Sid == nil {
+		return false
+	}
+	return windows.EqualSid(wantSID, tu.User.Sid)
+}
+
+func ancestorPIDSet(procs []winProcess, self int) map[int]bool {
+	parentOf := make(map[int]int, len(procs))
+	for _, p := range procs {
+		if p.ProcessID > 0 {
+			parentOf[p.ProcessID] = p.ParentProcessID
+		}
+	}
+	anc := map[int]bool{self: true}
+	cur := self
+	for i := 0; i < 64; i++ {
+		ppid, ok := parentOf[cur]
+		if !ok || ppid <= 0 || anc[ppid] {
+			break
+		}
+		anc[ppid] = true
+		cur = ppid
+	}
+	return anc
+}
+
+func splitWindowsArgsLower(cmdline string) []string {
+	raw := strings.Fields(strings.ToLower(cmdline))
+	out := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		tok = strings.Trim(tok, `"'`)
+		if tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func isWindowsCodexProcess(name, cmdline string, args []string) bool {
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	if lowerName == "codex.exe" || lowerName == "codex" {
+		return true
+	}
+	if lowerName == "node.exe" || lowerName == "node" {
+		for _, arg := range args[min(1, len(args)):] {
+			norm := strings.ReplaceAll(arg, `\`, `/`)
+			if strings.HasSuffix(norm, "/codex.js") || norm == "codex.js" || strings.Contains(norm, "@openai/codex") {
+				return true
+			}
+		}
+		return false
+	}
+	// Only match Windows command shells when they directly execute a codex shim
+	// as their target command, not arbitrary shells running grep/editors.
+	if lowerName == "cmd.exe" || lowerName == "cmd" {
+		for i := 1; i < len(args); i++ {
+			a := args[i]
+			if a == "/c" || a == "/k" || a == "/d" || a == "/q" || a == "/s" {
+				continue
+			}
+			norm := strings.ReplaceAll(a, `\`, `/`)
+			base := filepath.Base(norm)
+			return base == "codex.cmd" || base == "codex.bat" || base == "codex.exe" || base == "codex"
+		}
+	}
+	return false
+}
+
+func listWindowsCIMProcessesFiltered(managedOnly bool) ([]RunningProcess, error) {
+	curUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || curUser == nil || curUser.User.Sid == nil {
+		return nil, fmt.Errorf("resolve current Windows user SID: %w", err)
+	}
+	procs, err := queryWindowsCIMProcesses()
+	if err != nil {
+		return nil, err
+	}
+	skipPIDs := ancestorPIDSet(procs, os.Getpid())
 	var out []RunningProcess
 	for _, p := range procs {
-		if p.ProcessID <= 0 || p.ProcessID == self {
+		if p.ProcessID <= 0 || skipPIDs[p.ProcessID] {
 			continue
 		}
-		cmdline := p.CommandLine
-		lowerCmd := strings.ReplaceAll(strings.ToLower(cmdline), `\`, `/`)
-		args := strings.Fields(strings.ToLower(cmdline))
+		args := splitWindowsArgsLower(p.CommandLine)
 		isManaged := hasManagedDaemonArg(args)
 		if managedOnly != isManaged {
 			continue
 		}
-		name := strings.ToLower(p.Name)
-		isCodex := name == "codex.exe" || name == "codex"
-		if !isCodex {
-			if strings.Contains(lowerCmd, "codex.js") ||
-				strings.Contains(lowerCmd, "@openai/codex") ||
-				strings.Contains(lowerCmd, "/codex.cmd") ||
-				strings.Contains(lowerCmd, "/codex.bat") ||
-				strings.Contains(lowerCmd, "/codex.exe") {
-				isCodex = true
-			}
-		}
-		if !isCodex {
+		if !isWindowsCodexProcess(p.Name, p.CommandLine, args) {
 			continue
 		}
-		command := cmdline
+		if !windowsProcessOwnedByCurrentUser(uint32(p.ProcessID), curUser.User.Sid) {
+			continue
+		}
+		command := p.CommandLine
 		if command == "" {
 			command = p.Name
 		}
@@ -143,17 +233,33 @@ func listWindowsTasklistProcesses() ([]RunningProcess, error) {
 	return out, nil
 }
 
-// processAliveAndCodex reports whether pid is alive and belongs to Codex or
-// its managed daemon.
+// processAliveAndCodex reports whether pid is alive, owned by the current
+// user, not the current process, and belongs to Codex or its managed daemon.
 func processAliveAndCodex(pid int) bool {
-	if pid <= 0 {
+	if pid <= 0 || pid == os.Getpid() {
 		return false
 	}
-	cmd := sanitizedCommand("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/NH", "/FO", "CSV")
-	out, err := cmd.Output()
+	curUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || curUser == nil || curUser.User.Sid == nil {
+		return false
+	}
+	if !windowsProcessOwnedByCurrentUser(uint32(pid), curUser.User.Sid) {
+		return false
+	}
+	procs, err := queryWindowsCIMProcesses()
 	if err != nil {
 		return false
 	}
-	lower := strings.ToLower(string(out))
-	return strings.Contains(lower, `"codex.exe"`) || strings.Contains(lower, `"codex"`)
+	skipPIDs := ancestorPIDSet(procs, os.Getpid())
+	if skipPIDs[pid] {
+		return false
+	}
+	for _, p := range procs {
+		if p.ProcessID != pid {
+			continue
+		}
+		args := splitWindowsArgsLower(p.CommandLine)
+		return isWindowsCodexProcess(p.Name, p.CommandLine, args)
+	}
+	return false
 }

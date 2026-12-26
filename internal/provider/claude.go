@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sync"
 
 	"errors"
+	"github.com/emmmdty/token-usage/internal/fsutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"time"
 )
@@ -138,7 +140,7 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := newHTTP(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.claude.make_request", err))
@@ -165,7 +167,8 @@ func (p *ClaudeProvider) GetUsage() (*Usage, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s", i18n.T("provider.claude.api_error", resp.StatusCode, truncateMsg(strings.TrimSpace(string(respBody)), 200)))
+		safeBody := scrubSecret(strings.TrimSpace(string(respBody)), token)
+		return nil, fmt.Errorf("%s", i18n.T("provider.claude.api_error", resp.StatusCode, truncateMsg(safeBody, 200)))
 	}
 
 	var result struct {
@@ -276,7 +279,7 @@ func parseClaudeHeaderWindow(header http.Header, window string) *QuotaWindow {
 		return nil
 	}
 	percent, err := strconv.ParseFloat(v, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(percent) || math.IsInf(percent, 0) {
 		return nil
 	}
 	resetAt := parseUnixTimestamp(header.Get("anthropic-ratelimit-unified-" + window + "-reset"))
@@ -295,6 +298,9 @@ func parseClaudeHeaderWindow(header http.Header, window string) *QuotaWindow {
 // 仅在 TOKEN_USAGE_DEBUG 环境变量非空时启用。文件每次请求会被覆盖。
 func (p *ClaudeProvider) dumpRawResponse(resp *http.Response, body []byte) {
 	logPath := p.getDebugLogPath()
+	if logPath == "" {
+		return
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Time: %s\n", time.Now().Format(time.RFC3339))
 	fmt.Fprintf(&b, "Status: %s\n", resp.Status)
@@ -306,12 +312,14 @@ func (p *ClaudeProvider) dumpRawResponse(resp *http.Response, body []byte) {
 	}
 	fmt.Fprintln(&b, "Body:")
 	b.Write(body)
-	_ = os.MkdirAll(filepath.Dir(logPath), 0700)
-	_ = os.WriteFile(logPath, []byte(b.String()), 0600)
+	_ = fsutil.WriteFileAtomic(logPath, []byte(b.String()), 0600)
 }
 
 func (p *ClaudeProvider) getDebugLogPath() string {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
 	return filepath.Join(home, ".config", "token-usage", "claude_debug.log")
 }
 
@@ -336,7 +344,8 @@ func (p *ClaudeProvider) loadCachedUsage() *Usage {
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	const maxCacheBytes = 4 << 20
+	data, err := fsutil.ReadRegularNoFollow(path, maxCacheBytes)
 	if err != nil {
 		return nil
 	}
@@ -356,8 +365,8 @@ func (p *ClaudeProvider) loadCachedUsage() *Usage {
 		return nil
 	}
 
-	// 检查 resetAt 是否是零值时间（无效数据）
-	if cached.Usage.Rolling.ResetAt.Year() < 2020 || cached.Usage.Weekly.ResetAt.Year() < 2020 {
+	// 检查活跃窗口的 resetAt 是否是零值时间（空闲/不适用/未知窗口允许无 resetAt）
+	if invalidActiveReset(cached.Usage.Rolling) || invalidActiveReset(cached.Usage.Weekly) {
 		p.invalidateCache()
 		return nil
 	}
@@ -397,6 +406,12 @@ func (p *ClaudeProvider) saveCachedUsage(usage *Usage) {
 	if path == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0700)
-	_ = os.WriteFile(path, data, 0600)
+	_ = fsutil.WriteFileAtomic(path, data, 0600)
+}
+
+func invalidActiveReset(w QuotaWindow) bool {
+	if w.Status != "ok" && w.Status != StatusExhausted {
+		return false
+	}
+	return w.ResetAt.Year() < 2020
 }

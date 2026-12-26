@@ -44,13 +44,20 @@ func (m *Manager) TerminateProcesses(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	stopFn := m.StopProcess
+	verifyLive := false
 	if stopFn == nil {
 		stopFn = stopProcessGraceful
+		verifyLive = true
 	}
 	stopped := 0
 	var firstErr error
 	for _, p := range procs {
 		if p.PID <= 0 {
+			continue
+		}
+		// Re-verify ownership and executable identity right before signaling
+		// to narrow PID-reuse windows and fail closed on unknown ownership.
+		if verifyLive && !processAliveAndCodex(p.PID) {
 			continue
 		}
 		if err := stopFn(p.PID); err != nil {

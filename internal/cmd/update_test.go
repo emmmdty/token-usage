@@ -84,3 +84,38 @@ func TestFileSHA256(t *testing.T) {
 		t.Errorf("sha256 = %q, want %q", got, want)
 	}
 }
+
+func TestIsNewerVersionSemverPrerelease(t *testing.T) {
+	cases := []struct {
+		latest, current string
+		want            bool
+	}{
+		{"1.0.0", "1.0.0-rc.1", true},
+		{"1.0.0-rc.1", "1.0.0", false},
+		{"1.0.0-rc.2", "1.0.0-rc.1", true},
+		{"1.0.0-rc.1", "1.0.0-beta.2", true},
+		{"1.0.0-beta.2", "1.0.0-rc.1", false},
+		{"v1.2.0", "v1.1.9", true},
+		{"1.2.0", "1.2.0", false},
+	}
+	for _, tc := range cases {
+		if got := isNewerVersion(tc.latest, tc.current); got != tc.want {
+			t.Errorf("isNewerVersion(%q, %q) = %v, want %v", tc.latest, tc.current, got, tc.want)
+		}
+	}
+}
+
+func TestValidateUpdateURLRejectsNonHTTPSRemote(t *testing.T) {
+	if err := validateUpdateURL("https://github.com/emmmdty/token-usage/releases"); err != nil {
+		t.Errorf("valid https rejected: %v", err)
+	}
+	if err := validateUpdateURL("http://127.0.0.1:8080/checksums.txt"); err != nil {
+		t.Errorf("loopback http rejected: %v", err)
+	}
+	if err := validateUpdateURL("http://evil.example.com/bin"); err == nil {
+		t.Error("remote http URL must be rejected")
+	}
+	if err := validateUpdateURL("file:///etc/passwd"); err == nil {
+		t.Error("file:// URL must be rejected")
+	}
+}

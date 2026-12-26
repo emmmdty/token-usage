@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -58,11 +59,17 @@ func main() {
 		Height:            780,
 		MinWidth:          420,
 		MinHeight:         560,
-		StartHidden:       *minimized,
+		StartHidden:       *minimized && session.TraySupported(),
 		HideWindowOnClose: false, // handled explicitly in beforeClose so QuitApp exits cleanly
 		AssetServer: &assetserver.Options{
 			Assets:  desktopcore.AssetsFS(),
 			Handler: desktopcore.NewAssetAPIHandler(session),
+			Middleware: func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					desktopcore.DesktopSecurityHeaders(w.Header())
+					next.ServeHTTP(w, r)
+				})
+			},
 		},
 		BackgroundColour: &options.RGBA{R: 18, G: 20, B: 24, A: 255},
 		OnStartup:        app.startup,

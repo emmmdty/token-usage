@@ -60,7 +60,7 @@ func (p *DSHDeepSeekProvider) GetUsage() (*Usage, error) {
 	_, offset := time.Now().Zone()
 	req.Header.Set("x-client-timezone-offset", strconv.Itoa(offset))
 
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := newHTTP(15 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T("provider.dsh.request_failed", err))
 	}

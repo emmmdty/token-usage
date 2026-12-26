@@ -140,3 +140,52 @@ func TestRemoveAliasPreservesLongLines(t *testing.T) {
 		t.Fatalf("tool alias was not removed: %q", got[:min(len(got), 80)])
 	}
 }
+
+func TestRemoveAliasPreservesCommentsIfBlocksAndRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	rc := filepath.Join(dir, ".bashrc")
+	original := "# alias tu='token-usage'\n" +
+		"if command -v token-usage >/dev/null; then\n" +
+		"  alias tu='token-usage'\n" +
+		"fi\n" +
+		"alias tu='token-usage' && export FOO=1\n" +
+		"# token-usage alias\n" +
+		"alias tu='token-usage'\n"
+	if err := os.WriteFile(rc, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeAlias(rc, "tu"); err != nil {
+		t.Fatalf("removeAlias: %v", err)
+	}
+	data, err := os.ReadFile(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, keep := range []string{
+		"# alias tu='token-usage'",
+		"  alias tu='token-usage'",
+		"alias tu='token-usage' && export FOO=1",
+	} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("unrelated shell line %q was unexpectedly removed:\n%s", keep, got)
+		}
+	}
+	if strings.Contains(got, "# token-usage alias") {
+		t.Errorf("marker comment was not removed:\n%s", got)
+	}
+
+	target := filepath.Join(dir, "real-rc")
+	if err := os.WriteFile(target, []byte("export SAFE=1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link-rc")
+	if err := os.Symlink(target, link); err == nil {
+		if err := appendAliasAtomic(link, true); err == nil {
+			t.Fatal("appendAliasAtomic must refuse symlink rcFile")
+		}
+		if err := removeAlias(link, "tu"); err == nil {
+			t.Fatal("removeAlias must refuse symlink rcFile")
+		}
+	}
+}

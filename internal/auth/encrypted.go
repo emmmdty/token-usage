@@ -29,6 +29,9 @@ var (
 	masterPasswordPromptMu sync.RWMutex
 	masterPasswordPrompt   = doPromptMasterPassword
 
+	// promptSerializeMu serializes interactive password prompts without
+	// holding passwordMu across blocking I/O.
+	promptSerializeMu      sync.Mutex
 	submitMasterPasswordMu sync.Mutex
 )
 
@@ -44,13 +47,17 @@ func SetUseMasterPassword(enabled *bool) {
 	defer passwordMu.Unlock()
 	if enabled == nil {
 		useMasterPassword = nil
+		if cachedMasterPassword != "" && cachedMasterPassword != defaultPassword {
+			cachedMasterPassword = ""
+		}
 		return
 	}
 	v := *enabled
 	useMasterPassword = &v
-	// If the default (non-master) password was cached earlier, clear it when
-	// master-password mode is turned on so the vault properly locks.
+	// Clear incompatible cached passwords when toggling master-password mode.
 	if v && cachedMasterPassword == defaultPassword {
+		cachedMasterPassword = ""
+	} else if !v && cachedMasterPassword != "" && cachedMasterPassword != defaultPassword {
 		cachedMasterPassword = ""
 	}
 }
@@ -125,30 +132,57 @@ func getMasterPassword() (string, error) {
 
 	passwordMu.RLock()
 	cached := cachedMasterPassword
+	disabled := useMasterPassword == nil || !*useMasterPassword
 	passwordMu.RUnlock()
 	if cached != "" {
 		return cached, nil
 	}
-
-	passwordMu.Lock()
-	defer passwordMu.Unlock()
-	// Re-check after taking the write lock: another goroutine may have
-	// cached a password in the meantime.
-	if cachedMasterPassword != "" {
-		return cachedMasterPassword, nil
+	if disabled {
+		passwordMu.Lock()
+		if cachedMasterPassword != "" {
+			cached = cachedMasterPassword
+			passwordMu.Unlock()
+			return cached, nil
+		}
+		if useMasterPassword == nil || !*useMasterPassword {
+			cachedMasterPassword = defaultPassword
+			passwordMu.Unlock()
+			return defaultPassword, nil
+		}
+		passwordMu.Unlock()
 	}
 
-	// Master-password mode off (or not yet configured) uses the documented
-	// default instead of prompting — a nil/unset mode must never wedge a
-	// non-interactive session.
-	if useMasterPassword == nil || !*useMasterPassword {
-		cachedMasterPassword = defaultPassword
-		return cachedMasterPassword, nil
+	// Serialize interactive prompts without holding passwordMu so concurrent
+	// status checks and callbacks cannot deadlock during terminal I/O.
+	promptSerializeMu.Lock()
+	defer promptSerializeMu.Unlock()
+
+	if pwd := os.Getenv("TOKEN_USAGE_MASTER_PASSWORD"); pwd != "" {
+		passwordMu.Lock()
+		cachedMasterPassword = pwd
+		passwordMu.Unlock()
+		return pwd, nil
+	}
+	passwordMu.RLock()
+	cached = cachedMasterPassword
+	disabled = useMasterPassword == nil || !*useMasterPassword
+	passwordMu.RUnlock()
+	if cached != "" {
+		return cached, nil
+	}
+	if disabled {
+		passwordMu.Lock()
+		if cachedMasterPassword == "" && (useMasterPassword == nil || !*useMasterPassword) {
+			cachedMasterPassword = defaultPassword
+		}
+		cached = cachedMasterPassword
+		passwordMu.Unlock()
+		if cached != "" {
+			return cached, nil
+		}
 	}
 
-	// Interactive prompt. Failures are deliberately not cached: a later
-	// call (or a newly set TOKEN_USAGE_MASTER_PASSWORD) must be able to
-	// recover.
+	// Interactive prompt. Failures and unverified passwords are never cached.
 	pwd, err := promptMasterPassword()
 	if err != nil {
 		return "", err
@@ -156,7 +190,15 @@ func getMasterPassword() (string, error) {
 	if pwd == "" {
 		return "", errors.New(i18n.T("error.auth.master_password_empty"))
 	}
+	// Verify against existing secrets.enc before caching so a mistyped
+	// password never locks out subsequent retries in the same process.
+	if _, err := loadEncryptedWithPassword(pwd); err != nil {
+		return "", err
+	}
+
+	passwordMu.Lock()
 	cachedMasterPassword = pwd
+	passwordMu.Unlock()
 	return pwd, nil
 }
 
@@ -208,6 +250,7 @@ func encrypt(data []byte, password string) ([]byte, error) {
 	}
 
 	key := deriveKey(password, salt)
+	defer clear(key)
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -246,6 +289,7 @@ func decrypt(data []byte, password string) ([]byte, error) {
 	data = data[saltSize:]
 
 	key := deriveKey(password, salt)
+	defer clear(key)
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -314,7 +358,8 @@ func readEncryptedPayload() ([]byte, bool, error) {
 		return nil, false, err
 	}
 
-	data, err := os.ReadFile(path)
+	const maxSecretsBytes = 16 << 20
+	data, err := fsutil.ReadRegularFile(path, maxSecretsBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil

@@ -368,3 +368,52 @@ func TestKimiExpiredResolutionRejected(t *testing.T) {
 		t.Fatalf("expired Kimi token resolved: secret=%q err=%v", secret, err)
 	}
 }
+
+func TestKimiResolveRejectsPathTraversal(t *testing.T) {
+	home := testHome(t)
+	outside := filepath.Join(home, "outside.json")
+	if err := os.WriteFile(outside, []byte(`{"access_token":"leaked-secret"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"kimi:../../outside", "kimi:../outside", "outside", "kimi:", "kimi:sub/file"} {
+		if secret, _, err := Resolve(config.Account{LocalTool: "kimi-code", LocalRef: ref, LocalHome: home}); err == nil || secret != "" {
+			t.Errorf("Resolve(%q) = (%q, %v), want error", ref, secret, err)
+		}
+	}
+}
+
+func TestDSHResolveRejectsEncryptedRef(t *testing.T) {
+	home := testHome(t)
+	dshDir := filepath.Join(home, ".dsh")
+	if err := os.MkdirAll(dshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := "version: 1\nrefs:\n  DEEPSEEK_API_KEY: \"enc:v1:ciphertext\"\n"
+	if err := os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if secret, _, err := Resolve(config.Account{LocalTool: "dsh", LocalRef: "ref:DEEPSEEK_API_KEY", LocalHome: home}); err == nil || secret != "" {
+		t.Fatalf("encrypted DSH ref resolved: secret=%q err=%v", secret, err)
+	}
+}
+
+func TestDiscoverySkipsSymlinks(t *testing.T) {
+	home := testHome(t)
+	secretFile := filepath.Join(home, "real-secret.json")
+	if err := os.WriteFile(secretFile, []byte(`{"access_token":"symlink-secret","expires_at":9999999999}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	credDir := filepath.Join(home, ".kimi-code", "credentials")
+	if err := os.MkdirAll(credDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretFile, filepath.Join(credDir, "linked.json")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	cands, _ := ScanTools([]string{"kimi-code"}, ScanOptions{})
+	for _, c := range cands {
+		if c.Secret == "symlink-secret" {
+			t.Fatalf("discovery followed symlink and imported secret: %+v", c)
+		}
+	}
+}

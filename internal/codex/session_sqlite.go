@@ -416,7 +416,7 @@ func readThreadHistoryOffsets(r SQLiteRunner, dbPath string) (map[string]int64, 
 
 func (m *Manager) sqliteHome() string {
 	if env := strings.TrimSpace(os.Getenv("CODEX_SQLITE_HOME")); env != "" {
-		return ExpandPath(env)
+		return cleanAbs(ExpandPath(env))
 	}
 	return m.CodexHome
 }

@@ -71,7 +71,7 @@ func kimiHomes(home string) []string {
 
 func readKimiToken(path string) (kimiToken, error) {
 	var token kimiToken
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return token, err
 	}
@@ -81,12 +81,28 @@ func readKimiToken(path string) (kimiToken, error) {
 	return token, nil
 }
 
+func validKimiCredentialName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
 func resolveKimiCode(acc config.Account) (string, Kind, error) {
+	if !strings.HasPrefix(acc.LocalRef, "kimi:") {
+		return "", "", fmt.Errorf("invalid Kimi Code credential reference %q", acc.LocalRef)
+	}
+	name := strings.TrimPrefix(acc.LocalRef, "kimi:")
+	if !validKimiCredentialName(name) {
+		return "", "", fmt.Errorf("invalid Kimi Code credential name %q", name)
+	}
 	home := acc.LocalHome
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	name := strings.TrimPrefix(acc.LocalRef, "kimi:")
 	expired := false
 	for _, kimiHome := range kimiHomes(home) {
 		token, err := readKimiToken(filepath.Join(kimiHome, "credentials", name+".json"))

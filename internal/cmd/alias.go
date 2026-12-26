@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/emmmdty/token-usage/internal/fsutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
 	"github.com/spf13/cobra"
 )
@@ -60,6 +62,7 @@ Restart your terminal or re-source the rc file afterwards.`,
 		}
 		rcFile := rcFileFor(os.Getenv("SHELL"), homeDir)
 
+		backupExisting := true
 		if aliasExists(rcFile, "tu") {
 			if !toolAliasExists(rcFile, "tu") {
 				return fmt.Errorf("%s", i18n.T("error.alias.foreign_exists", rcFile))
@@ -74,21 +77,14 @@ Restart your terminal or re-source the rc file afterwards.`,
 				return nil
 			}
 			// Replace the existing tool alias instead of appending a
-			// second alias line.
+			// second alias line (removeAlias already writes the backup).
 			if err := removeAlias(rcFile, "tu"); err != nil {
 				return err
 			}
+			backupExisting = false
 		}
 
-		alias := "\n# token-usage alias\nalias tu='token-usage'\n"
-
-		f, err := os.OpenFile(rcFile, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-
-		if _, err := f.WriteString(alias); err != nil {
+		if err := appendAliasAtomic(rcFile, backupExisting); err != nil {
 			return err
 		}
 
@@ -157,13 +153,34 @@ func splitRCLines(data []byte) []string {
 	return lines
 }
 
+func isAliasLine(line, alias string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "alias "+alias+"=")
+}
+
+func isToolAliasLine(line, alias string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "alias "+alias+"=") {
+		return false
+	}
+	// Never match lines with shell chaining or indentation inside control blocks.
+	if line != strings.TrimLeft(line, " \t") {
+		return false
+	}
+	val := strings.TrimPrefix(trimmed, "alias "+alias+"=")
+	return val == "'token-usage'" || val == `"token-usage"` || val == "token-usage"
+}
+
 func aliasExists(rcFile, alias string) bool {
 	lines, err := readRCLines(rcFile)
 	if err != nil {
 		return false
 	}
 	for _, line := range lines {
-		if strings.Contains(line, "alias "+alias+"=") {
+		if isAliasLine(line, alias) {
 			return true
 		}
 	}
@@ -179,27 +196,66 @@ func toolAliasExists(rcFile, alias string) bool {
 		return false
 	}
 	for _, line := range lines {
-		if strings.Contains(line, "alias "+alias+"=") && strings.Contains(line, "token-usage") {
+		if isToolAliasLine(line, alias) {
 			return true
 		}
 	}
 	return false
 }
 
+func appendAliasAtomic(rcFile string, backupExisting bool) error {
+	const aliasBlock = "\n# token-usage alias\nalias tu='token-usage'\n"
+	perm := os.FileMode(0644)
+	var existing []byte
+
+	info, err := os.Lstat(rcFile)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s", i18n.T("error.fs.symlink", rcFile))
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s", i18n.T("error.fs.not_regular", rcFile))
+		}
+		perm = info.Mode().Perm()
+		existing, err = fsutil.ReadRegularNoFollow(rcFile, 4<<20)
+		if err != nil {
+			return err
+		}
+		if backupExisting {
+			if err := fsutil.WriteFileAtomic(rcFile+".tu-bak", existing, perm); err != nil {
+				return fmt.Errorf("%s", i18n.T("error.alias.backup", rcFile, err))
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	next := make([]byte, 0, len(existing)+len(aliasBlock))
+	next = append(next, existing...)
+	next = append(next, aliasBlock...)
+	return fsutil.WriteFileAtomic(rcFile, next, perm)
+}
+
 func removeAlias(rcFile, alias string) error {
-	info, err := os.Stat(rcFile)
+	info, err := os.Lstat(rcFile)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s", i18n.T("error.fs.symlink", rcFile))
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s", i18n.T("error.fs.not_regular", rcFile))
 	}
 	perm := info.Mode().Perm()
 
-	data, err := os.ReadFile(rcFile)
+	data, err := fsutil.ReadRegularNoFollow(rcFile, 4<<20)
 	if err != nil {
 		return err
 	}
 
-	// Back up the original content before touching a user file.
-	if err := os.WriteFile(rcFile+".tu-bak", data, perm); err != nil {
+	// Back up the original content atomically before touching a user file.
+	if err := fsutil.WriteFileAtomic(rcFile+".tu-bak", data, perm); err != nil {
 		return fmt.Errorf("%s", i18n.T("error.alias.backup", rcFile, err))
 	}
 
@@ -211,13 +267,11 @@ func removeAlias(rcFile, alias string) error {
 
 	lines := splitRCLines(data)
 
-	aliasLine := "alias " + alias + "="
 	var result []string
 	for i, line := range lines {
-		// Only remove lines this tool installed: the alias must point at
-		// token-usage, so a user's own "alias tu=..." is never touched.
-		isToolAlias := strings.Contains(line, aliasLine) && strings.Contains(line, "token-usage")
-		if isToolAlias {
+		// Only remove exact standalone lines this tool installed, so a user's
+		// own alias, commented line, or compound/if-block line is never touched.
+		if isToolAliasLine(line, alias) {
 			if i > 0 && len(result) > 0 && strings.TrimSpace(result[len(result)-1]) == "# token-usage alias" {
 				result = result[:len(result)-1]
 			}
@@ -231,7 +285,7 @@ func removeAlias(rcFile, alias string) error {
 		content += newline
 	}
 
-	return os.WriteFile(rcFile, []byte(content), perm)
+	return fsutil.WriteFileAtomic(rcFile, []byte(content), perm)
 }
 
 func init() {

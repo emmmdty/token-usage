@@ -14,7 +14,32 @@ import (
 	"strings"
 
 	"github.com/emmmdty/token-usage/internal/config"
+	"github.com/emmmdty/token-usage/internal/fsutil"
 )
+
+const maxLocalToolFileBytes = 4 << 20
+
+// readLocalToolFile reads a local-tool config/credential file while enforcing
+// the discovery symlink-skipping invariant and a bounded size limit.
+func readLocalToolFile(path string) ([]byte, error) {
+	return fsutil.ReadRegularNoFollow(path, maxLocalToolFileBytes)
+}
+
+func isRegularDirNoFollow(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeSymlink == 0 && info.IsDir()
+}
+
+func isRegularFileNoFollow(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()
+}
 
 // Kind is the shape of a discovered credential.
 type Kind string
@@ -161,8 +186,7 @@ func windowsHomes() []string {
 		if base == "public" || base == "default" || base == "default user" || base == "all users" {
 			continue
 		}
-		info, err := os.Stat(home)
-		if err == nil && info.IsDir() {
+		if isRegularDirNoFollow(home) {
 			homes = append(homes, home)
 		}
 	}

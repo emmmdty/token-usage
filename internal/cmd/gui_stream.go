@@ -24,8 +24,8 @@ type guiStreamEvent struct {
 	Runway         *usagehistory.Runway            `json:"runway,omitempty"`
 	Accounts       []accountResult                 `json:"accounts,omitempty"`
 	Runways        map[string]*usagehistory.Runway `json:"runways,omitempty"`
-	PinnedAccounts []string                        `json:"pinned_accounts,omitempty"`
-	HiddenAccounts []string                        `json:"hidden_accounts,omitempty"`
+	PinnedAccounts *[]string                       `json:"pinned_accounts,omitempty"`
+	HiddenAccounts *[]string                       `json:"hidden_accounts,omitempty"`
 	Error          string                          `json:"error,omitempty"`
 }
 
@@ -141,8 +141,8 @@ func (b *guiBackend) handleQuotaStream(w http.ResponseWriter, r *http.Request, c
 					FetchedAt:      snap.FetchedAt.UTC().Format(time.RFC3339),
 					Accounts:       cached,
 					Runways:        computeRunwaysForAccounts(cached, now),
-					PinnedAccounts: pinned,
-					HiddenAccounts: hidden,
+					PinnedAccounts: &pinned,
+					HiddenAccounts: &hidden,
 				}) {
 					return
 				}
@@ -170,8 +170,8 @@ func (b *guiBackend) handleQuotaStream(w http.ResponseWriter, r *http.Request, c
 			Type:           "done",
 			FetchedAt:      time.Now().UTC().Format(time.RFC3339),
 			Accounts:       []accountResult{},
-			PinnedAccounts: pinned,
-			HiddenAccounts: hidden,
+			PinnedAccounts: &pinned,
+			HiddenAccounts: &hidden,
 		})
 		return
 	}
@@ -201,8 +201,8 @@ func (b *guiBackend) handleQuotaStream(w http.ResponseWriter, r *http.Request, c
 		FetchedAt:      time.Now().UTC().Format(time.RFC3339),
 		Accounts:       final,
 		Runways:        computeRunwaysForAccounts(final, time.Now().UTC()),
-		PinnedAccounts: pinned,
-		HiddenAccounts: hidden,
+		PinnedAccounts: &pinned,
+		HiddenAccounts: &hidden,
 	})
 }
 
@@ -302,7 +302,18 @@ func (b *guiBackend) handleAutostartSet(w http.ResponseWriter, r *http.Request, 
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	st, err := desktop.SetAutostart(req.Enabled, "--minimized")
+	var args []string
+	if b.desktopApp {
+		// Only pass --minimized when the platform has a native tray icon so
+		// headless-tray Linux users are never stranded with a hidden window.
+		if desktop.TraySupported() {
+			args = []string{"--minimized"}
+		}
+	} else {
+		// CLI binary does not have --minimized; launch the resident tray daemon.
+		args = []string{"tray"}
+	}
+	st, err := desktop.SetAutostart(req.Enabled, args...)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, display.SanitizeControl(err.Error()), "autostart_failed")
 		return

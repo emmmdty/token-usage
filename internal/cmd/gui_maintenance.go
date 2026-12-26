@@ -166,38 +166,16 @@ func (b *guiBackend) handleAliasInstall(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	overwritten := false
+	backupExisting := true
 	if toolAliasExists(rcFile, "tu") {
 		if err := removeAlias(rcFile, "tu"); err != nil {
 			writeGUIError(w, newGUIError(http.StatusInternalServerError, err.Error(), "alias_write_failed"))
 			return
 		}
 		overwritten = true
-	} else if info, statErr := os.Stat(rcFile); statErr == nil {
-		// Back up an existing rc file before appending so the confirmation
-		// promise ("A backup of the file is kept before changes") holds on
-		// fresh installs as well as overwrites.
-		data, readErr := os.ReadFile(rcFile)
-		if readErr != nil {
-			writeGUIError(w, newGUIError(http.StatusInternalServerError, readErr.Error(), "alias_write_failed"))
-			return
-		}
-		if err := os.WriteFile(rcFile+".tu-bak", data, info.Mode().Perm()); err != nil {
-			writeGUIError(w, newGUIError(http.StatusInternalServerError, i18n.T("error.alias.backup", rcFile, err), "alias_write_failed"))
-			return
-		}
+		backupExisting = false
 	}
-	const aliasBlock = "\n# token-usage alias\nalias tu='token-usage'\n"
-	f, err := os.OpenFile(rcFile, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
-	if err != nil {
-		writeGUIError(w, newGUIError(http.StatusInternalServerError, err.Error(), "alias_write_failed"))
-		return
-	}
-	if _, err := f.WriteString(aliasBlock); err != nil {
-		_ = f.Close()
-		writeGUIError(w, newGUIError(http.StatusInternalServerError, err.Error(), "alias_write_failed"))
-		return
-	}
-	if err := f.Close(); err != nil {
+	if err := appendAliasAtomic(rcFile, backupExisting); err != nil {
 		writeGUIError(w, newGUIError(http.StatusInternalServerError, err.Error(), "alias_write_failed"))
 		return
 	}

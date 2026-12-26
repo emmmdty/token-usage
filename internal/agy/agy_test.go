@@ -755,3 +755,52 @@ func TestIsAgyProcessName(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchDoesNotSilentlyOverwriteDifferentMirrorAccount(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	creds := newFakeCredStore()
+	m.ActiveCreds = nil
+	m.MirrorCreds = creds
+
+	rawAlice := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
+	rawBob := testToken(t, "bob@example.com", "rb", time.Now().Add(time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Disk (SSH view) holds Alice, while Credential Manager (desktop view) holds Bob.
+	if err := os.WriteFile(m.ActivePath, rawAlice, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Write(WinCredUnifiedTarget, WinCredUnifiedUser, rawBob); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Write(WinCredLegacyTarget, WinCredLegacyUser, rawBob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawAlice, "alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	// If an agy process is running, switching to Alice must refuse instead of
+	// silently overwriting Bob in Credential Manager via AlreadyActive fast path.
+	m.Processes = func() ([]RunningProcess, error) {
+		return []RunningProcess{{PID: 42, Command: "agy.exe"}}, nil
+	}
+	if _, err := m.Switch(context.Background(), "alice"); err == nil {
+		t.Fatal("expected Switch to refuse while agy process is running and mirror holds a different account")
+	}
+
+	// Once processes are stopped, Switch must back up Bob before syncing Alice.
+	m.Processes = func() ([]RunningProcess, error) { return nil, nil }
+	res, err := m.Switch(context.Background(), "alice")
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if !res.Switched || !res.SavedActive {
+		t.Fatalf("expected full switch with Bob backed up, got %+v", res)
+	}
+	if _, err := m.Store.FindAccount("bob"); err != nil {
+		t.Fatalf("displaced mirror account Bob was not backed up: %v", err)
+	}
+}

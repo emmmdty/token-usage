@@ -514,17 +514,24 @@ func writeCompactError(b *strings.Builder, name, detail string, theme Theme, wid
 	b.WriteString("    " + theme.Muted.Render(Truncate(detail, max(width-4, 1), ellipsis)) + "\n")
 }
 
+func usageWindowsOrUnknown(u *models.Usage) [3]models.QuotaWindow {
+	if u == nil {
+		return [3]models.QuotaWindow{
+			{Status: provider.StatusUnknown},
+			{Status: provider.StatusUnknown},
+			{Status: provider.StatusUnknown},
+		}
+	}
+	return [3]models.QuotaWindow{u.Rolling, u.Weekly, u.Monthly}
+}
+
 func writeCompactWindows(b *strings.Builder, result AccountResult, style QuotaStyle, theme Theme, width int) {
 	labels := [3]string{
 		i18n.T("tui.compact.5h"),
 		i18n.T("tui.compact.weekly"),
 		i18n.T("tui.compact.monthly"),
 	}
-	windows := [3]models.QuotaWindow{
-		result.Usage.Rolling,
-		result.Usage.Weekly,
-		result.Usage.Monthly,
-	}
+	windows := usageWindowsOrUnknown(result.Usage)
 	if width >= 40 {
 		line := "    " +
 			labels[0] + ": " + formatPercentCompact(windows[0], style, theme) + "  " +
@@ -547,11 +554,7 @@ func writeCompactExhausted(b *strings.Builder, result AccountResult, theme Theme
 		i18n.T("tui.compact.weekly"),
 		i18n.T("tui.compact.monthly"),
 	}
-	windows := [3]models.QuotaWindow{
-		result.Usage.Rolling,
-		result.Usage.Weekly,
-		result.Usage.Monthly,
-	}
+	windows := usageWindowsOrUnknown(result.Usage)
 	if width >= 40 {
 		line := "    " +
 			labels[0] + ": " + plainCompactPercent(windows[0]) + "  " +
@@ -656,9 +659,10 @@ func formatQuotaRow(result AccountResult, layout tableLayout, style QuotaStyle, 
 	code := PadRight(Truncate(providerCell(result), layout.codeW, ellipsis), layout.codeW)
 	acct := PadRight(Truncate(accountCell(result), layout.acctW, ellipsis), layout.acctW)
 
-	rolling := formatQuotaCellLayout(result.Usage.Rolling, layout, style, theme)
-	weekly := formatQuotaCellLayout(result.Usage.Weekly, layout, style, theme)
-	monthly := formatQuotaCellLayout(result.Usage.Monthly, layout, style, theme)
+	windows := usageWindowsOrUnknown(result.Usage)
+	rolling := formatQuotaCellLayout(windows[0], layout, style, theme)
+	weekly := formatQuotaCellLayout(windows[1], layout, style, theme)
+	monthly := formatQuotaCellLayout(windows[2], layout, style, theme)
 
 	row := "  " + theme.Provider.Render(code) + "  " + theme.Bold.Render(acct) + "  " +
 		rolling + "  " + weekly + "  " + monthly
@@ -679,9 +683,10 @@ func formatExhaustedQuotaRow(result AccountResult, layout tableLayout, theme The
 	code := PadRight(Truncate(providerCell(result), layout.codeW, ellipsis), layout.codeW)
 	acct := PadRight(Truncate(accountCell(result), layout.acctW, ellipsis), layout.acctW)
 
-	rolling := plainQuotaCellText(result.Usage.Rolling, layout.barWidth, layout.showReset, theme)
-	weekly := plainQuotaCellText(result.Usage.Weekly, layout.barWidth, layout.showReset, theme)
-	monthly := plainQuotaCellText(result.Usage.Monthly, layout.barWidth, layout.showReset, theme)
+	windows := usageWindowsOrUnknown(result.Usage)
+	rolling := plainQuotaCellText(windows[0], layout.barWidth, layout.showReset, theme)
+	weekly := plainQuotaCellText(windows[1], layout.barWidth, layout.showReset, theme)
+	monthly := plainQuotaCellText(windows[2], layout.barWidth, layout.showReset, theme)
 
 	row := "  " + code + "  " + acct + "  " + rolling + "  " + weekly + "  " + monthly
 	recovery, _ := exhaustedRecoveryTime(result)
@@ -1067,6 +1072,9 @@ func renderSummaryLines(results []AccountResult, style QuotaStyle, theme Theme, 
 // exhausted account classifies as critical. Other windows with status != "ok"
 // (none/idle/unknown) are ignored; hasData is false when no window resolved.
 func maxKnownPercent(u *models.Usage) (float64, bool) {
+	if u == nil {
+		return 0, false
+	}
 	maxPercent := 0.0
 	hasData := false
 	for _, w := range []models.QuotaWindow{u.Rolling, u.Weekly, u.Monthly} {

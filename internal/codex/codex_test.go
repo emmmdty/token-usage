@@ -335,9 +335,15 @@ func TestManagerSwitchTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, start := 0, 0
-	m.DaemonStatus = func(context.Context) (DaemonState, error) { return DaemonRunning, nil }
-	m.DaemonStop = func(context.Context) error { stop++; return nil }
-	m.DaemonStart = func(context.Context) error { start++; return nil }
+	running := true
+	m.DaemonStatus = func(context.Context) (DaemonState, error) {
+		if running {
+			return DaemonRunning, nil
+		}
+		return DaemonStopped, nil
+	}
+	m.DaemonStop = func(context.Context) error { stop++; running = false; return nil }
+	m.DaemonStart = func(context.Context) error { start++; running = true; return nil }
 
 	res, err := m.Switch(context.Background(), "target")
 	if err != nil {
@@ -581,10 +587,16 @@ func TestManagerSwitchStopsDaemonBeforeProcessCheck(t *testing.T) {
 	if _, err := m.Store.SaveAccount(other, "other"); err != nil {
 		t.Fatal(err)
 	}
-	m.DaemonStatus = func(context.Context) (DaemonState, error) { return DaemonRunning, nil }
+	daemonRunning2 := true
+	m.DaemonStatus = func(context.Context) (DaemonState, error) {
+		if daemonRunning2 {
+			return DaemonRunning, nil
+		}
+		return DaemonStopped, nil
+	}
 	stopped, started := false, false
-	m.DaemonStop = func(context.Context) error { stopped = true; return nil }
-	m.DaemonStart = func(context.Context) error { started = true; return nil }
+	m.DaemonStop = func(context.Context) error { stopped = true; daemonRunning2 = false; return nil }
+	m.DaemonStart = func(context.Context) error { started = true; daemonRunning2 = true; return nil }
 	m.Processes = func() ([]RunningProcess, error) {
 		return []RunningProcess{{PID: 7, Command: "codex exec"}}, nil
 	}

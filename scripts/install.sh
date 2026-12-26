@@ -52,19 +52,30 @@ if [ -z "$VERSION" ]; then
     # limits, unlike the GitHub REST API for unauthenticated clients).
     if command -v curl >/dev/null 2>&1; then
         VERSION=$(curl -fsSI -o /dev/null -w '%{redirect_url}' \
-            "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/||')
+            "https://github.com/$REPO/releases/latest" | tr -d '\r' | sed 's|.*/tag/||')
     else
         VERSION=$(wget -q -S --spider -O /dev/null \
             "https://github.com/$REPO/releases/latest" 2>&1 |
-            sed -n 's|^ *[Ll]ocation: .*tag/\([^ ]*\).*$|\1|p' | tail -1)
+            tr -d '\r' |
+            sed -n 's|^ *[Ll]ocation: .*tag/\([^[:space:]]*\).*$|\1|p' | tail -1)
     fi
     [ -n "$VERSION" ] || err "could not determine the latest release"
 fi
+case "$VERSION" in
+    *[!A-Za-z0-9._-]*|"") err "invalid release version: $VERSION" ;;
+esac
 
 asset="token-usage_${os}_${arch}"
 base="https://github.com/$REPO/releases/download/$VERSION"
 tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT
+staged=""
+cleanup() {
+    rm -rf "$tmpdir"
+    if [ -n "$staged" ]; then
+        rm -f "$staged"
+    fi
+}
+trap cleanup EXIT INT TERM HUP
 
 printf 'Installing token-usage %s (%s/%s) -> %s\n' "$VERSION" "$os" "$arch" "$INSTALL_DIR"
 fetch "$base/$asset" "$tmpdir/$asset"
@@ -77,15 +88,34 @@ else
     need shasum
     hasher="shasum -a 256"
 fi
-want=$(grep " $asset\$" "$tmpdir/checksums.txt" | awk '{print $1}')
-[ -n "$want" ] || err "no checksum entry for $asset"
-got=$($hasher "$tmpdir/$asset" | awk '{print $1}')
+want=$(awk -v asset="$asset" '
+    {
+        sub(/\r$/, "")
+        name = $2
+        sub(/^\*/, "", name)
+        sub(/^\.\//, "", name)
+        if (name == asset) {
+            print tolower($1)
+            exit
+        }
+    }
+' "$tmpdir/checksums.txt")
+case "$want" in
+    *[!0-9a-f]*|"") err "invalid or missing checksum entry for $asset" ;;
+esac
+[ "${#want}" -eq 64 ] || err "invalid checksum length for $asset"
+got=$($hasher "$tmpdir/$asset" | awk '{print tolower($1)}')
 [ "$want" = "$got" ] || err "checksum mismatch for $asset (want $want, got $got)"
 
 mkdir -p "$INSTALL_DIR"
 install_target="$INSTALL_DIR/token-usage"
-mv "$tmpdir/$asset" "$install_target"
-chmod +x "$install_target"
+# Stage inside INSTALL_DIR so the final mv is atomic on the same filesystem
+# (avoids ETXTBSY or partial overwrites when /tmp is tmpfs).
+staged=$(mktemp "$INSTALL_DIR/.token-usage.XXXXXX")
+cp "$tmpdir/$asset" "$staged"
+chmod 0755 "$staged"
+mv -f "$staged" "$install_target"
+staged=""
 
 case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;

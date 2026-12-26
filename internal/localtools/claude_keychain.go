@@ -2,9 +2,11 @@ package localtools
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os/exec"
 	"runtime"
+	"time"
 
 	"github.com/emmmdty/token-usage/internal/envutil"
 )
@@ -20,7 +22,10 @@ func readClaudeKeychainImpl() ([]byte, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, errors.New("macOS Keychain is only available on darwin")
 	}
-	cmd := exec.Command(
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(
+		ctx,
 		"security", "find-generic-password",
 		"-s", "Claude Code-credentials",
 		"-w",

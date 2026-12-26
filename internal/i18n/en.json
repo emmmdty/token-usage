@@ -123,6 +123,8 @@
   "output.doctor.network": "Network",
   "output.doctor.network_ok": "network reachable (opencode.ai)",
   "output.doctor.network_fail": "cannot reach opencode.ai (network may be unavailable)",
+  "output.doctor.insecure_http": "Provider URLs",
+  "output.doctor.insecure_http_warn": "plaintext http:// endpoint configured (credentials sent unencrypted): %s",
   "output.doctor.opencode_auth": "OpenCode auth",
   "output.doctor.opencode_auth_ok": "auth.json found",
   "output.doctor.opencode_auth_warn": "auth.json not found",

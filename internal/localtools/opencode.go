@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,7 @@ func scanOpenCode(homes []string) ([]Candidate, []string) {
 			var dbEntries []openCodeCredential
 			dbAvailable := false
 			if bin != "" {
-				if _, err := os.Stat(db); err == nil {
+				if isRegularFileNoFollow(db) {
 					entries, err := exportOpenCode(bin, home)
 					if err != nil {
 						diag = append(diag, fmt.Sprintf("%s: %v", filepath.Join(home, "OpenCode"), err))
@@ -146,11 +147,17 @@ func openCodeConfigFiles(home string) []string {
 
 func sameHome(home string) bool {
 	current, err := os.UserHomeDir()
-	return err == nil && filepath.Clean(current) == filepath.Clean(home)
+	if err != nil || current == "" || home == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(current), filepath.Clean(home))
+	}
+	return filepath.Clean(current) == filepath.Clean(home)
 }
 
 func readOpenCodeAuth(path string) ([]openCodeCredential, error) {
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -186,20 +193,44 @@ func readOpenCodeAuth(path string) ([]openCodeCredential, error) {
 	return out, nil
 }
 
+type openCodeCacheEntry struct {
+	entries   []openCodeCredential
+	fetchedAt time.Time
+	dbModTime time.Time
+	dbSize    int64
+}
+
+const openCodeExportCacheTTL = 10 * time.Second
+
 var (
 	openCodeExportMu    sync.Mutex
-	openCodeExportCache = map[string][]openCodeCredential{}
+	openCodeExportCache = map[string]openCodeCacheEntry{}
 )
 
-// exportOpenCodeCached shares one `opencode auth export` across all accounts
-// queried by the same process. The cache dies with the process, so every new
-// `tu` run re-reads the source and sees a rotated key.
+func openCodeDBStamp(home string) (time.Time, int64) {
+	for _, dir := range openCodeDataDirs(home) {
+		db := filepath.Join(dir, "opencode.db")
+		if info, err := os.Lstat(db); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+			return info.ModTime(), info.Size()
+		}
+	}
+	return time.Time{}, 0
+}
+
+// exportOpenCodeCached shares one `opencode auth export` briefly across
+// accounts queried together while expiring quickly (and on opencode.db
+// modification) so long-lived GUI/tray processes pick up key rotations and
+// account switches without restart.
 func exportOpenCodeCached(bin, home string) ([]openCodeCredential, error) {
 	key := bin + "|" + home
+	modTime, size := openCodeDBStamp(home)
+	now := time.Now()
 	openCodeExportMu.Lock()
-	if entries, ok := openCodeExportCache[key]; ok {
+	if entry, ok := openCodeExportCache[key]; ok &&
+		now.Sub(entry.fetchedAt) < openCodeExportCacheTTL &&
+		entry.dbModTime.Equal(modTime) && entry.dbSize == size {
 		openCodeExportMu.Unlock()
-		return entries, nil
+		return entry.entries, nil
 	}
 	openCodeExportMu.Unlock()
 
@@ -207,8 +238,14 @@ func exportOpenCodeCached(bin, home string) ([]openCodeCredential, error) {
 	if err != nil {
 		return nil, err
 	}
+	modTime, size = openCodeDBStamp(home)
 	openCodeExportMu.Lock()
-	openCodeExportCache[key] = entries
+	openCodeExportCache[key] = openCodeCacheEntry{
+		entries:   entries,
+		fetchedAt: time.Now(),
+		dbModTime: modTime,
+		dbSize:    size,
+	}
 	openCodeExportMu.Unlock()
 	return entries, nil
 }
@@ -266,7 +303,7 @@ func exportOpenCode(bin, home string) ([]openCodeCredential, error) {
 }
 
 func readOpenCodeConfig(path string) ([]openCodeCredential, error) {
-	data, err := os.ReadFile(path)
+	data, err := readLocalToolFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -675,6 +712,10 @@ func homeEnv(home string) []string {
 	if home != "" {
 		overrides["HOME"] = home
 		overrides["USERPROFILE"] = home
+		if !sameHome(home) {
+			overrides["XDG_DATA_HOME"] = filepath.Join(home, ".local", "share")
+			overrides["XDG_CONFIG_HOME"] = filepath.Join(home, ".config")
+		}
 	}
 	return envutil.SanitizedEnv(overrides)
 }

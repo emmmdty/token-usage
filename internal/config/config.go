@@ -13,6 +13,7 @@ import (
 
 	"github.com/emmmdty/token-usage/internal/fsutil"
 	"github.com/emmmdty/token-usage/internal/i18n"
+	"github.com/emmmdty/token-usage/internal/lockfile"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -87,11 +88,11 @@ func NormalizeWorkspacePath(p string) string {
 }
 
 func workspacePathMatches(dir, prefix string) bool {
-	if dir == "" || prefix == "" {
-		return false
-	}
 	d := NormalizeWorkspacePath(dir)
 	p := NormalizeWorkspacePath(prefix)
+	if d == "" || p == "" {
+		return false
+	}
 	if runtime.GOOS == "windows" {
 		d = strings.ToLower(d)
 		p = strings.ToLower(p)
@@ -324,7 +325,8 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(path)
+	const maxConfigBytes = 4 << 20
+	data, err := fsutil.ReadRegularFile(path, maxConfigBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -387,8 +389,20 @@ func ensureAccountMaps(cfg *Config) {
 
 func LoadOrCreateConfig(path string) (*Config, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
+		lock, lockErr := lockfile.Acquire(path+".lock", 10*time.Second)
+		if lockErr != nil {
+			return nil, fmt.Errorf("acquire config lock: %w", lockErr)
+		}
+		defer func() { _ = lock.Release() }()
+		// Re-check under the lock so concurrent creators never clobber a
+		// config file created by another process.
+		if _, err2 := os.Stat(path); err2 == nil {
+			return LoadConfig(path)
+		} else if !os.IsNotExist(err2) {
+			return nil, err2
+		}
 		cfg := getDefaultConfig()
-		if err := saveConfig(cfg, path); err != nil {
+		if err := saveConfigLocked(cfg, path); err != nil {
 			return nil, err
 		}
 		return cfg, nil
@@ -396,13 +410,22 @@ func LoadOrCreateConfig(path string) (*Config, error) {
 	return LoadConfig(path)
 }
 
-func saveConfig(cfg *Config, path string) error {
+func saveConfigLocked(cfg *Config, path string) error {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
 	}
 
 	return fsutil.WriteFileAtomic(path, data, 0600)
+}
+
+func saveConfig(cfg *Config, path string) error {
+	lock, err := lockfile.Acquire(path+".lock", 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("acquire config lock: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+	return saveConfigLocked(cfg, path)
 }
 
 func SaveConfig(cfg *Config, path string) error {
