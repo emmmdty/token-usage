@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Token Usage
+GenericName=AI Quota & Account Manager
+Comment=Unified AI coding quota dashboard and safe Codex / Antigravity multi-account manager
+Exec=/usr/bin/TokenUsage
+Icon=token-usage
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=TokenUsage

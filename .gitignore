@@ -28,7 +28,8 @@ Thumbs.db
 
 # Build
 dist/
-build/
+/build/
+desktop/build/bin/
 
 # Local agent skill state
 .superpowers/
