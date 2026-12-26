@@ -50,16 +50,17 @@ type Manager struct {
 	ExtraDirs  []string
 
 	// Injectable hooks (defaults are wired by NewManager).
-	Processes       func() ([]RunningProcess, error)
-	DaemonProcesses func() ([]RunningProcess, error)
-	DaemonStatus    func(context.Context) (DaemonState, error)
-	DaemonStop      func(context.Context) error
-	DaemonStart     func(context.Context) error
-	LoginRunner     func(context.Context, string, bool) error
-	Now             func() time.Time
-	IsTTY           func() bool
-	SQLite          SQLiteRunner
-	StopProcess     func(pid int) error
+	Processes          func() ([]RunningProcess, error)
+	DaemonProcesses    func() ([]RunningProcess, error)
+	DaemonStatus       func(context.Context) (DaemonState, error)
+	DaemonStop         func(context.Context) error
+	DaemonStart        func(context.Context) error
+	LoginRunner        func(context.Context, string, bool) error
+	Now                func() time.Time
+	IsTTY              func() bool
+	SQLite             SQLiteRunner
+	StopProcess        func(pid int) error
+	WindowsAuthSources func() []string
 
 	Stdin  io.Reader
 	Stdout io.Writer
@@ -180,6 +181,9 @@ func (m *Manager) ensureDefaults() {
 	}
 	if m.SQLite == nil {
 		m.SQLite = NewSQLiteCLI()
+	}
+	if m.WindowsAuthSources == nil {
+		m.WindowsAuthSources = defaultWindowsAuthSources
 	}
 }
 
@@ -573,6 +577,7 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		res.AccountName = am.Name
 		res.Identity = targetDoc.DisplayIdentity()
 
+		now := m.Now()
 		var oldRaw []byte
 		var activeDoc *AuthDoc
 		activeExists := false
@@ -582,19 +587,30 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%s", i18n.T("codex.error.active_unreadable", m.ActivePath, err))
 		}
-		if activeExists && activeDoc.IdentityKey() == targetDoc.IdentityKey() {
+		if activeExists && activeDoc.IdentityKey() == targetDoc.IdentityKey() && !isAuthDocFresher(targetDoc, activeDoc, now) {
 			// Only refresh the snapshot from an active file that still has a
 			// refresh token; never overwrite a usable snapshot with an
-			// access-token-only file.
+			// access-token-only file or clobber a fresher re-logged-in snapshot.
 			if activeDoc.HasRefreshToken() && !bytes.Equal(oldRaw, targetRaw) {
 				if err := m.Store.updateAccountRawLocked(am.ID, oldRaw, activeDoc); err != nil {
 					return err
 				}
+				am.Name = m.Store.updatedAccountNameLocked(meta, am.ID, am, targetDoc, activeDoc)
+				if activeDoc.AccountID != "" {
+					am.AccountID = activeDoc.AccountID
+				}
+				am.UpdatedAt = now.UTC()
+				meta.Accounts[am.ID] = am
+				if err := m.Store.saveMeta(meta); err != nil {
+					return err
+				}
+				res.AccountName = am.Name
+				res.Identity = activeDoc.DisplayIdentity()
 			}
 			res.AlreadyActive = true
 			return nil
 		}
-		if activeExists && !activeDoc.HasRefreshToken() {
+		if activeExists && activeDoc.IdentityKey() != targetDoc.IdentityKey() && !activeDoc.HasRefreshToken() {
 			// Switching away would leave the previous active login
 			// unrecoverable; require a refreshable login first.
 			return errors.New(i18n.T("codex.error.active_missing_refresh"))
@@ -662,19 +678,61 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			return fmt.Errorf("%s", i18n.T("codex.error.daemon_process_running", len(daemonProcs)))
 		}
 
-		if activeExists {
-			if err := m.saveActiveSnapshotLocked(meta, oldRaw, activeDoc); err != nil {
+		// Re-read the active auth file after stopping the daemon and confirming
+		// no Codex process is running so any last-second token rotation is
+		// preserved instead of saving a stale refresh_token.
+		freshRaw, freshDoc, rereadErr := ReadAuthFile(m.ActivePath)
+		if rereadErr == nil {
+			oldRaw, activeDoc, activeExists = freshRaw, freshDoc, true
+		} else if errors.Is(rereadErr, os.ErrNotExist) {
+			oldRaw, activeDoc, activeExists = nil, nil, false
+		} else {
+			restartDaemon()
+			return fmt.Errorf("%s", i18n.T("codex.error.active_unreadable", m.ActivePath, rereadErr))
+		}
+		now = m.Now()
+		if activeExists && activeDoc.IdentityKey() != targetDoc.IdentityKey() && !activeDoc.HasRefreshToken() {
+			restartDaemon()
+			return errors.New(i18n.T("codex.error.active_missing_refresh"))
+		}
+		if activeExists && activeDoc.IdentityKey() == targetDoc.IdentityKey() && !isAuthDocFresher(targetDoc, activeDoc, now) {
+			if activeDoc.HasRefreshToken() && !bytes.Equal(oldRaw, targetRaw) {
+				if err := m.Store.updateAccountRawLocked(am.ID, oldRaw, activeDoc); err != nil {
+					restartDaemon()
+					return err
+				}
+				am.Name = m.Store.updatedAccountNameLocked(meta, am.ID, am, targetDoc, activeDoc)
+				if activeDoc.AccountID != "" {
+					am.AccountID = activeDoc.AccountID
+				}
+				am.UpdatedAt = now.UTC()
+				meta.Accounts[am.ID] = am
+				if err := m.Store.saveMeta(meta); err != nil {
+					restartDaemon()
+					return err
+				}
+				res.AccountName = am.Name
+				res.Identity = activeDoc.DisplayIdentity()
+			}
+			res.AlreadyActive = true
+			restartDaemon()
+			return nil
+		}
+
+		if activeExists && activeDoc.IdentityKey() != targetDoc.IdentityKey() {
+			saved, err := m.saveActiveSnapshotLocked(meta, oldRaw, activeDoc, now)
+			if err != nil {
 				restartDaemon()
 				return err
 			}
-			res.SavedActive = true
+			res.SavedActive = saved
 		}
 		if err := writeActiveAuthFile(m.ActivePath, targetRaw); err != nil {
 			restartDaemon()
 			return err
 		}
-		_, checkDoc, err := ReadAuthFile(m.ActivePath)
-		if err != nil || checkDoc.IdentityKey() != targetDoc.IdentityKey() {
+		checkRaw, checkDoc, err := ReadAuthFile(m.ActivePath)
+		if err != nil || checkDoc.IdentityKey() != targetDoc.IdentityKey() || !bytes.Equal(checkRaw, targetRaw) {
 			// Roll back to the previous active auth bytes if possible.
 			var rollbackErr error
 			if activeExists {
@@ -703,24 +761,41 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 	return res, err
 }
 
-func (m *Manager) saveActiveSnapshotLocked(meta *storeMeta, raw []byte, doc *AuthDoc) error {
+func (m *Manager) saveActiveSnapshotLocked(meta *storeMeta, raw []byte, doc *AuthDoc, now time.Time) (bool, error) {
 	if !doc.HasRefreshToken() {
-		return errors.New(i18n.T("codex.error.active_missing_refresh"))
+		return false, errors.New(i18n.T("codex.error.active_missing_refresh"))
 	}
 	id := doc.ID()
 	if am, ok := meta.Accounts[id]; ok {
-		if err := m.Store.updateAccountRawLocked(id, raw, doc); err != nil {
-			return err
+		// Never overwrite a newer managed snapshot (for example one just
+		// refreshed via `codex login` or `codex adopt`) with an older active file.
+		var existingDoc *AuthDoc
+		if _, docOnDisk, err := ReadAuthFile(m.Store.AccountPath(id)); err == nil {
+			existingDoc = docOnDisk
+			if existingDoc.HasRefreshToken() &&
+				isAuthDocFresher(existingDoc, doc, now) {
+				return false, nil
+			}
 		}
-		am.UpdatedAt = m.Now().UTC()
+		if err := m.Store.updateAccountRawLocked(id, raw, doc); err != nil {
+			return false, err
+		}
+		am.Name = m.Store.updatedAccountNameLocked(meta, id, am, existingDoc, doc)
+		if doc.AccountID != "" {
+			am.AccountID = doc.AccountID
+		}
+		am.UpdatedAt = now.UTC()
 		meta.Accounts[id] = am
-		return m.Store.saveMeta(meta)
+		if err := m.Store.saveMeta(meta); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	_, err := m.Store.saveAccountLocked(raw, "")
 	if err != nil {
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 func writeActiveAuthFile(path string, raw []byte) error {
@@ -800,15 +875,24 @@ type ListReport struct {
 // List merges managed snapshots, the active auth file and discovered extra
 // auth files into one deduplicated view. It never sends network requests.
 func (m *Manager) List() (ListReport, error) {
+	report, wslWarnings, err := m.listWithWarnings()
+	if err != nil {
+		return report, err
+	}
+	report.Notes = append(report.Notes, wslWarnings...)
+	return report, nil
+}
+
+func (m *Manager) listWithWarnings() (ListReport, []string, error) {
 	m.ensureDefaults()
 	report := ListReport{ActivePath: m.ActivePath}
 	now := m.Now()
 	if m.Store == nil {
-		return report, errors.New(i18n.T("codex.error.store_unavailable"))
+		return report, nil, errors.New(i18n.T("codex.error.store_unavailable"))
 	}
 	stored, storeNotes, err := m.Store.ListAccounts()
 	if err != nil {
-		return report, err
+		return report, nil, err
 	}
 	report.Notes = append(report.Notes, storeNotes...)
 
@@ -821,6 +905,7 @@ func (m *Manager) List() (ListReport, error) {
 
 	byIdentity := map[string]*AccountEntry{}
 	refreshByKey := map[string]string{}
+	var localRefs []localAuthRef
 	entries := make([]*AccountEntry, 0)
 	activeIdentity := ""
 	if activeDoc != nil {
@@ -840,6 +925,13 @@ func (m *Manager) List() (ListReport, error) {
 			HasRefresh: sa.Doc.HasRefreshToken(),
 		}
 		refreshByKey[key] = sa.Doc.RefreshToken
+		if sa.Doc.HasRefreshToken() {
+			localRefs = append(localRefs, localAuthRef{
+				Name:         sa.Name,
+				RefreshToken: sa.Doc.RefreshToken,
+				Paths:        []string{sa.Path},
+			})
+		}
 		if activeDoc != nil && key == activeIdentity {
 			// Show the active file's current identity/plan/status instead of
 			// stale snapshot metadata.
@@ -853,6 +945,13 @@ func (m *Manager) List() (ListReport, error) {
 			if activeDoc.HasRefreshToken() && sa.Doc.HasRefreshToken() && activeDoc.RefreshToken != sa.Doc.RefreshToken {
 				entry.Conflict = true
 				entry.ConflictPaths = mergeStrings(entry.ConflictPaths, []string{sa.Path})
+			}
+			if activeDoc.HasRefreshToken() {
+				localRefs = append(localRefs, localAuthRef{
+					Name:         sa.Name,
+					RefreshToken: activeDoc.RefreshToken,
+					Paths:        []string{m.ActivePath, sa.Path},
+				})
 			}
 			refreshByKey[key] = activeDoc.RefreshToken
 		}
@@ -872,6 +971,13 @@ func (m *Manager) List() (ListReport, error) {
 				Status:     entryStatus(activeDoc, now),
 				Path:       m.ActivePath,
 				HasRefresh: activeDoc.HasRefreshToken(),
+			}
+			if activeDoc.HasRefreshToken() {
+				localRefs = append(localRefs, localAuthRef{
+					Name:         name,
+					RefreshToken: activeDoc.RefreshToken,
+					Paths:        []string{m.ActivePath},
+				})
 			}
 			byIdentity[activeIdentity] = entry
 			refreshByKey[activeIdentity] = activeDoc.RefreshToken
@@ -956,7 +1062,8 @@ func (m *Manager) List() (ListReport, error) {
 		}
 		report.Accounts[i] = *e
 	}
-	return report, nil
+	wslWarnings := m.wslSharedRefreshWarnings(localRefs)
+	return report, wslWarnings, nil
 }
 
 func mergeStrings(a, b []string) []string {
@@ -1080,13 +1187,15 @@ func (m *Manager) Status(ctx context.Context) StatusReport {
 	disc := Discover(m.ActivePath, m.ExtraDirs)
 	rep.DiscoveryCount = len(disc.Accounts)
 	// Reuse List's merged conflict logic so status and list agree on
-	// managed-vs-discovered refresh-chain conflicts.
-	if listed, err := m.List(); err == nil {
+	// managed-vs-discovered refresh-chain conflicts, and surface any
+	// WSL-to-Windows shared refresh_token warnings once.
+	if listed, wslWarnings, err := m.listWithWarnings(); err == nil {
 		for _, e := range listed.Accounts {
 			if e.Conflict {
 				rep.ConflictCount++
 			}
 		}
+		rep.Warnings = append(rep.Warnings, wslWarnings...)
 	} else {
 		for _, da := range disc.Accounts {
 			if da.Conflict {

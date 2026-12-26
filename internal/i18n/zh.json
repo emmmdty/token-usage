@@ -565,6 +565,7 @@
   "codex.error.active_missing_refresh": "当前活跃 auth 缺少 refresh_token，拒绝切换以免丢失原账号",
   "codex.error.switch_rollback_failed": "切换 auth 失败（%s），且回滚也失败（%s）；当前 auth 状态未知",
   "codex.warning.auth_path_not_official": "auth_path 不是 <CODEX_HOME>/auth.json，官方 daemon 可能与该文件不对应",
+  "codex.warning.wsl_shared_refresh": "账号 '%s' 与 Windows（%s）共用同一个 refresh_token；任意一侧刷新都会导致另一侧失效。请在 Windows 和 WSL 分别独立执行 'codex login'。",
   "output.doctor.codex_store_error": "Codex 账号存储错误：%v",
   "provider.codex.cache_unavailable": "Codex 配额缓存目录不可用，拒绝发送不受节流控制的请求",
   "provider.codex.cache_write": "写入 Codex 配额状态失败：%v",

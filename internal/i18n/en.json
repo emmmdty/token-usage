@@ -565,6 +565,7 @@
   "codex.error.active_missing_refresh": "current active auth has no refresh_token; refusing to switch away from it",
   "codex.error.switch_rollback_failed": "switching auth failed (%s) and rollback also failed (%s); active auth state is unknown",
   "codex.warning.auth_path_not_official": "auth_path is not <CODEX_HOME>/auth.json; the official daemon may not match this file",
+  "codex.warning.wsl_shared_refresh": "account '%s' shares the same refresh_token with Windows (%s); refreshing on one side will revoke the other. Run 'codex login' separately in Windows and WSL.",
   "output.doctor.codex_store_error": "Codex account store error: %v",
   "provider.codex.cache_unavailable": "Codex quota cache directory is unavailable; refusing to send an unthrottled request",
   "provider.codex.cache_write": "failed to write Codex quota state: %v",

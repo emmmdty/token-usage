@@ -284,12 +284,13 @@ func newTestManager(t *testing.T) *Manager {
 		DaemonStatus: func(context.Context) (DaemonState, error) {
 			return DaemonStopped, nil
 		},
-		DaemonStop:  func(context.Context) error { return nil },
-		DaemonStart: func(context.Context) error { return nil },
-		Now:         time.Now,
-		Stdin:       strings.NewReader(""),
-		Stdout:      &strings.Builder{},
-		Stderr:      &strings.Builder{},
+		DaemonStop:         func(context.Context) error { return nil },
+		DaemonStart:        func(context.Context) error { return nil },
+		WindowsAuthSources: func() []string { return nil },
+		Now:                time.Now,
+		Stdin:              strings.NewReader(""),
+		Stdout:             &strings.Builder{},
+		Stderr:             &strings.Builder{},
 	}
 	return m
 }
@@ -861,5 +862,352 @@ func TestListConflictBetweenActiveAndManagedSnapshotRefresh(t *testing.T) {
 	}
 	if st := m.Status(context.Background()); st.ConflictCount != 1 {
 		t.Fatalf("status conflict count = %d, want 1", st.ConflictCount)
+	}
+}
+
+func TestSwitchReplacesStaleActiveWithFresherSameAccountSnapshot(t *testing.T) {
+	m := newTestManager(t)
+	expOld := time.Now().Add(24 * time.Hour)
+	expNew := time.Now().Add(48 * time.Hour)
+	// Same account_id after email update + re-login: active auth.json still
+	// holds the older revoked token while managed storage holds the fresh one.
+	rawOldActive := testAuthRaw(t, "", "rt-old-revoked", "old@example.com", "acct-same", expOld, "2026-12-24T01:51:17Z")
+	rawNewManaged := testAuthRaw(t, "", "rt-new-valid", "new@example.com", "acct-same", expNew, "2026-12-26T13:07:55Z")
+	if err := os.WriteFile(m.ActivePath, rawOldActive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawNewManaged, "same"); err != nil {
+		t.Fatal(err)
+	}
+	daemonRunning := true
+	stops, starts := 0, 0
+	m.DaemonStatus = func(context.Context) (DaemonState, error) {
+		if daemonRunning {
+			return DaemonRunning, nil
+		}
+		return DaemonStopped, nil
+	}
+	m.DaemonStop = func(context.Context) error { stops++; daemonRunning = false; return nil }
+	m.DaemonStart = func(context.Context) error { starts++; daemonRunning = true; return nil }
+
+	res, err := m.Switch(context.Background(), "same")
+	if err != nil {
+		t.Fatalf("Switch failed: %v", err)
+	}
+	if !res.Switched || res.AlreadyActive || stops != 1 || starts != 1 {
+		t.Fatalf("expected full switch to fresher same-account snapshot: res=%+v stops=%d starts=%d", res, stops, starts)
+	}
+	gotActive, err := os.ReadFile(m.ActivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotActive) != string(rawNewManaged) {
+		t.Fatal("active auth.json was not updated to the fresher managed snapshot")
+	}
+	saved, err := m.Store.FindAccount("same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved.Raw) != string(rawNewManaged) {
+		t.Fatal("fresher managed snapshot was overwritten by stale active auth.json")
+	}
+
+	// Conversely, when Codex rotates active auth.json forward past the
+	// snapshot, Switch stays a fast-path AlreadyActive and syncs the snapshot.
+	rawRotated := testAuthRaw(t, "", "rt-rotated-forward", "new@example.com", "acct-same", time.Now().Add(72*time.Hour), "2026-12-26T14:23:49Z")
+	if err := os.WriteFile(m.ActivePath, rawRotated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := m.Switch(context.Background(), "same")
+	if err != nil {
+		t.Fatalf("second Switch failed: %v", err)
+	}
+	if !res2.AlreadyActive || res2.Switched || stops != 1 || starts != 1 {
+		t.Fatalf("expected fast-path AlreadyActive when active is fresher: res=%+v stops=%d starts=%d", res2, stops, starts)
+	}
+	saved2, err := m.Store.FindAccount("same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved2.Raw) != string(rawRotated) {
+		t.Fatal("managed snapshot was not synced from fresher active auth.json")
+	}
+}
+
+func TestSwitchAwayPreservesNewerManagedSnapshot(t *testing.T) {
+	m := newTestManager(t)
+	expOld := time.Now().Add(24 * time.Hour)
+	expNew := time.Now().Add(48 * time.Hour)
+	rawActiveOld := testAuthRaw(t, "", "rt-a-old", "a@example.com", "acct-a", expOld, "2026-12-24T00:00:00Z")
+	rawManagedNew := testAuthRaw(t, "", "rt-a-new", "a@example.com", "acct-a", expNew, "2026-12-26T13:00:00Z")
+	rawTargetB := testAuthRaw(t, "", "rt-b", "b@example.com", "acct-b", expNew, "2026-12-26T12:00:00Z")
+	if err := os.WriteFile(m.ActivePath, rawActiveOld, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawManagedNew, "acctA"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawTargetB, "acctB"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := m.Switch(context.Background(), "acctB")
+	if err != nil {
+		t.Fatalf("Switch to acctB failed: %v", err)
+	}
+	if !res.Switched || res.SavedActive {
+		t.Fatalf("expected Switched=true SavedActive=false, got %+v", res)
+	}
+	savedA, err := m.Store.FindAccount("acctA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(savedA.Raw) != string(rawManagedNew) {
+		t.Fatal("newer managed snapshot for acctA was overwritten by older active auth.json")
+	}
+}
+
+func TestSwitchRereadsActiveAfterDaemonStop(t *testing.T) {
+	m := newTestManager(t)
+	exp1 := time.Now().Add(24 * time.Hour)
+	exp2 := time.Now().Add(48 * time.Hour)
+	rawA1 := testAuthRaw(t, "", "rt-a-1", "a@example.com", "acct-a", exp1, "2026-12-25T10:00:00Z")
+	rawA2 := testAuthRaw(t, "", "rt-a-2", "a@example.com", "acct-a", exp2, "2026-12-26T10:00:00Z")
+	rawB := testAuthRaw(t, "", "rt-b", "b@example.com", "acct-b", exp2, "2026-12-26T09:00:00Z")
+	if err := os.WriteFile(m.ActivePath, rawA1, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawA1, "acctA"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawB, "acctB"); err != nil {
+		t.Fatal(err)
+	}
+	daemonRunning := true
+	m.DaemonStatus = func(context.Context) (DaemonState, error) {
+		if daemonRunning {
+			return DaemonRunning, nil
+		}
+		return DaemonStopped, nil
+	}
+	// Simulate Codex rotating auth.json right before daemon shutdown completes.
+	m.DaemonStop = func(context.Context) error {
+		daemonRunning = false
+		return os.WriteFile(m.ActivePath, rawA2, 0600)
+	}
+	m.DaemonStart = func(context.Context) error { daemonRunning = true; return nil }
+
+	res, err := m.Switch(context.Background(), "acctB")
+	if err != nil || !res.Switched || !res.SavedActive {
+		t.Fatalf("Switch failed: res=%+v err=%v", res, err)
+	}
+	savedA, err := m.Store.FindAccount("acctA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(savedA.Raw) != string(rawA2) {
+		t.Fatal("Switch saved pre-stop stale auth.json instead of post-stop rotated token")
+	}
+
+	// Same-account race: snapshot looked newer pre-stop, but daemon rotated
+	// active auth.json to an even newer token before shutting down.
+	m2 := newTestManager(t)
+	rawOld := testAuthRaw(t, "", "rt-1", "s@example.com", "acct-s", exp1, "2026-12-24T00:00:00Z")
+	rawSnap := testAuthRaw(t, "", "rt-2", "s@example.com", "acct-s", exp2, "2026-12-25T00:00:00Z")
+	rawNewest := testAuthRaw(t, "", "rt-3", "s@example.com", "acct-s", time.Now().Add(72*time.Hour), "2026-12-26T00:00:00Z")
+	if err := os.WriteFile(m2.ActivePath, rawOld, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m2.Store.SaveAccount(rawSnap, "same"); err != nil {
+		t.Fatal(err)
+	}
+	running2 := true
+	restarted2 := false
+	m2.DaemonStatus = func(context.Context) (DaemonState, error) {
+		if running2 {
+			return DaemonRunning, nil
+		}
+		return DaemonStopped, nil
+	}
+	m2.DaemonStop = func(context.Context) error {
+		running2 = false
+		return os.WriteFile(m2.ActivePath, rawNewest, 0600)
+	}
+	m2.DaemonStart = func(context.Context) error {
+		running2 = true
+		restarted2 = true
+		return nil
+	}
+	res2, err := m2.Switch(context.Background(), "same")
+	if err != nil || !res2.AlreadyActive || res2.Switched || !restarted2 {
+		t.Fatalf("same-account post-stop race res=%+v err=%v restarted=%v", res2, err, restarted2)
+	}
+	if got, _ := os.ReadFile(m2.ActivePath); string(got) != string(rawNewest) {
+		t.Fatal("active auth.json was downgraded over post-stop rotated token")
+	}
+	if saved, _ := m2.Store.FindAccount("same"); string(saved.Raw) != string(rawNewest) {
+		t.Fatal("managed snapshot was not synced to post-stop rotated token")
+	}
+}
+
+func TestWSLSharedRefreshTokenWarning(t *testing.T) {
+	m := newTestManager(t)
+	exp := time.Now().Add(24 * time.Hour)
+	rawShared := testAuthRaw(t, "", "rt-shared-collision", "alice@example.com", "acct-shared", exp, "2026-12-25T10:00:00Z")
+	rawSeparate := testAuthRaw(t, "", "rt-independent-win", "bob@example.com", "acct-bob", exp, "2026-12-25T10:00:00Z")
+	if _, err := m.Store.SaveAccount(rawShared, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawSeparate, "bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	winDir := t.TempDir()
+	winShared := filepath.Join(winDir, "auth.json")
+	winOther := filepath.Join(winDir, "other.json")
+	if err := os.WriteFile(winShared, rawShared, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(winOther, testAuthRaw(t, "", "rt-different", "bob@example.com", "acct-bob", exp, "2026-12-25T10:00:00Z"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sources := []string{winShared, winOther, m.ActivePath}
+	if runtime.GOOS != "windows" {
+		winLink := filepath.Join(winDir, "link.json")
+		if err := os.Symlink(winShared, winLink); err == nil {
+			sources = append(sources, winLink)
+		}
+	}
+	m.WindowsAuthSources = func() []string { return sources }
+
+	rep, err := m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matchedNotes int
+	for _, note := range rep.Notes {
+		if strings.Contains(note, winShared) {
+			matchedNotes++
+			if strings.Contains(note, "alice@example.com") {
+				t.Fatalf("WSL shared refresh warning leaked unmasked email: %s", note)
+			}
+			if strings.Contains(note, "rt-shared-collision") {
+				t.Fatalf("WSL shared refresh warning leaked refresh_token: %s", note)
+			}
+		}
+		if strings.Contains(note, "link.json") {
+			t.Fatalf("WSL check followed symlink: %s", note)
+		}
+	}
+	if matchedNotes != 1 {
+		t.Fatalf("List notes = %v, want 1 warning for %s", rep.Notes, winShared)
+	}
+
+	st := m.Status(context.Background())
+	var matchedStatus int
+	for _, w := range st.Warnings {
+		if strings.Contains(w, winShared) {
+			matchedStatus++
+		}
+	}
+	if matchedStatus != 1 {
+		t.Fatalf("Status warnings = %v, want 1 warning for %s", st.Warnings, winShared)
+	}
+}
+
+func TestAutoRenameOnEmailChangePreservesCustomAlias(t *testing.T) {
+	store := NewStore(t.TempDir())
+	exp1 := time.Now().Add(24 * time.Hour)
+	exp2 := time.Now().Add(48 * time.Hour)
+
+	// Default email-derived name should auto-update when the same account_id
+	// is re-saved with a new email and no explicit --name.
+	rawOld := testAuthRaw(t, "", "rt-1", "old.alias@example.com", "acct-rename", exp1, "2026-12-24T00:00:00Z")
+	saved1, err := store.SaveAccount(rawOld, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved1.Name != "old.alias" {
+		t.Fatalf("initial default name = %q, want old.alias", saved1.Name)
+	}
+	rawNew := testAuthRaw(t, "", "rt-2", "fresh.user@example.com", "acct-rename", exp2, "2026-12-26T13:00:00Z")
+	saved2, err := store.SaveAccount(rawNew, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved2.Name != "fresh.user" {
+		t.Fatalf("auto-renamed name = %q, want fresh.user", saved2.Name)
+	}
+
+	// Custom user-assigned name must be preserved even when the email changes.
+	rawCustomOld := testAuthRaw(t, "", "rt-c1", "before@example.com", "acct-custom", exp1, "2026-12-24T00:00:00Z")
+	if _, err := store.SaveAccount(rawCustomOld, "work"); err != nil {
+		t.Fatal(err)
+	}
+	rawCustomNew := testAuthRaw(t, "", "rt-c2", "after@example.com", "acct-custom", exp2, "2026-12-26T13:00:00Z")
+	savedCustom, err := store.SaveAccount(rawCustomNew, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedCustom.Name != "work" {
+		t.Fatalf("custom alias was overwritten: got %q, want work", savedCustom.Name)
+	}
+
+	// Collision avoidance when another account already owns the new email base.
+	rawOther := testAuthRaw(t, "", "rt-o1", "someone@example.com", "acct-other", exp1, "2026-12-24T00:00:00Z")
+	if _, err := store.SaveAccount(rawOther, "taken"); err != nil {
+		t.Fatal(err)
+	}
+	rawCollide := testAuthRaw(t, "", "rt-3", "taken@example.com", "acct-rename", time.Now().Add(72*time.Hour), "2026-12-26T14:00:00Z")
+	savedCollide, err := store.SaveAccount(rawCollide, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedCollide.Name != "taken-2" {
+		t.Fatalf("collision-safe auto-rename = %q, want taken-2", savedCollide.Name)
+	}
+}
+
+func TestSwitchAutoRenamesSyncedActiveEmailChange(t *testing.T) {
+	m := newTestManager(t)
+	exp1 := time.Now().Add(24 * time.Hour)
+	exp2 := time.Now().Add(48 * time.Hour)
+
+	// AlreadyActive fast-path sync updates email-derived name when active
+	// auth.json has a newer token with a new email.
+	rawSnap := testAuthRaw(t, "", "rt-old", "old.mail@example.com", "acct-1", exp1, "2026-12-24T00:00:00Z")
+	if _, err := m.Store.SaveAccount(rawSnap, ""); err != nil {
+		t.Fatal(err)
+	}
+	rawActiveNew := testAuthRaw(t, "", "rt-new", "new.mail@example.com", "acct-1", exp2, "2026-12-26T14:00:00Z")
+	if err := os.WriteFile(m.ActivePath, rawActiveNew, 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Switch(context.Background(), "old.mail")
+	if err != nil || !res.AlreadyActive {
+		t.Fatalf("AlreadyActive switch res=%+v err=%v", res, err)
+	}
+	if res.AccountName != "new.mail" {
+		t.Fatalf("res.AccountName = %q, want new.mail", res.AccountName)
+	}
+	if _, err := m.Store.FindAccount("new.mail"); err != nil {
+		t.Fatalf("renamed account not found in store: %v", err)
+	}
+
+	// Switching away also auto-renames the displaced account when its active
+	// auth.json carries a newer email.
+	rawSnap2 := testAuthRaw(t, "", "rt-b1", "b.old@example.com", "acct-2", exp1, "2026-12-24T00:00:00Z")
+	if _, err := m.Store.SaveAccount(rawSnap2, ""); err != nil {
+		t.Fatal(err)
+	}
+	rawActiveNew2 := testAuthRaw(t, "", "rt-b2", "b.new@example.com", "acct-2", exp2, "2026-12-26T14:30:00Z")
+	if err := os.WriteFile(m.ActivePath, rawActiveNew2, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if res2, err := m.Switch(context.Background(), "new.mail"); err != nil || !res2.Switched || !res2.SavedActive {
+		t.Fatalf("switch away res=%+v err=%v", res2, err)
+	}
+	if _, err := m.Store.FindAccount("b.new"); err != nil {
+		t.Fatalf("displaced account was not auto-renamed on switch away: %v", err)
 	}
 }

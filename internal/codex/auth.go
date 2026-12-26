@@ -222,6 +222,49 @@ func (d *AuthDoc) HasRefreshToken() bool {
 	return d != nil && d.RefreshToken != ""
 }
 
+// compareAuthFreshness reports whether a is newer than b (+1), older than b
+// (-1), or tied/incomparable (0) using LastRefresh first and JWT ExpiresAt
+// second. Both documents are expected to represent the same account identity.
+func compareAuthFreshness(a, b *AuthDoc) int {
+	if a == nil || b == nil {
+		return 0
+	}
+	if !a.LastRefresh.IsZero() && !b.LastRefresh.IsZero() {
+		if a.LastRefresh.After(b.LastRefresh) {
+			return 1
+		}
+		if b.LastRefresh.After(a.LastRefresh) {
+			return -1
+		}
+	}
+	if a.HasExpiry && b.HasExpiry {
+		if a.ExpiresAt.After(b.ExpiresAt) {
+			return 1
+		}
+		if b.ExpiresAt.After(a.ExpiresAt) {
+			return -1
+		}
+	}
+	if !a.LastRefresh.IsZero() && b.LastRefresh.IsZero() {
+		return 1
+	}
+	if a.LastRefresh.IsZero() && !b.LastRefresh.IsZero() {
+		return -1
+	}
+	return 0
+}
+
+// isAuthDocFresher reports whether candidate is strictly fresher than current.
+func isAuthDocFresher(candidate, current *AuthDoc, now time.Time) bool {
+	if candidate == nil || current == nil {
+		return false
+	}
+	if cmp := compareAuthFreshness(candidate, current); cmp != 0 {
+		return cmp > 0
+	}
+	return current.ExpiredAt(now, expirySkew) && !candidate.ExpiredAt(now, expirySkew)
+}
+
 // DisplayIdentity returns an email when available, otherwise a short
 // account id or token fingerprint (never the token itself).
 func (d *AuthDoc) DisplayIdentity() string {

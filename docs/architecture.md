@@ -87,8 +87,10 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
   never prompts on terminal stdin: server mode sets the auth prompt callback
   to return `auth.ErrMasterPasswordLocked`. Environment behavior is
   intentionally split: native Windows uses the Windows profile/Credential
-  Manager; WSL/Linux uses the WSL/Linux environment (no cross-environment file
-  access). See [`gui.md`](gui.md) for the API, UI, and operation mapping.
+  Manager; WSL/Linux uses the WSL/Linux environment (no cross-environment
+  writes; under WSL, Codex `list`/`status` may inspect Windows auth files
+  read-only to warn when both sides share the exact same `refresh_token`).
+  See [`gui.md`](gui.md) for the API, UI, and operation mapping.
 - **Caches** live under `~/.config/token-usage/` (provider CLI caches, Codex
   per-account quota + reset-credit detail cache, Claude cache/debug log when
   enabled). They are short-lived best-effort artifacts and never contain full

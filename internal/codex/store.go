@@ -251,22 +251,59 @@ func validAccountName(name string) error {
 	return nil
 }
 
-func defaultAccountName(doc *AuthDoc, existing map[string]AccountMeta) string {
-	base := ""
-	if doc.Email != "" {
-		if at := strings.IndexByte(doc.Email, '@'); at > 0 {
-			base = doc.Email[:at]
+func emailAccountNameBase(doc *AuthDoc) string {
+	if doc == nil || doc.Email == "" {
+		return ""
+	}
+	at := strings.IndexByte(doc.Email, '@')
+	if at <= 0 {
+		return ""
+	}
+	return sanitizeAccountName(doc.Email[:at])
+}
+
+func isDerivedDefaultName(name string, doc *AuthDoc) bool {
+	if name == "" || doc == nil {
+		return false
+	}
+	base := emailAccountNameBase(doc)
+	if base == "" {
+		base = "codex-" + doc.ID()[:8]
+	}
+	if strings.EqualFold(name, base) {
+		return true
+	}
+	prefix := strings.ToLower(base) + "-"
+	lower := strings.ToLower(name)
+	if !strings.HasPrefix(lower, prefix) {
+		return false
+	}
+	suffix := lower[len(prefix):]
+	if suffix == "" {
+		return false
+	}
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return false
 		}
 	}
-	if base == "" {
-		return "codex-" + doc.ID()[:8]
-	}
-	base = sanitizeAccountName(base)
+	return true
+}
+
+func defaultAccountName(doc *AuthDoc, existing map[string]AccountMeta) string {
+	return defaultAccountNameExcluding(doc, existing, "")
+}
+
+func defaultAccountNameExcluding(doc *AuthDoc, existing map[string]AccountMeta, excludeID string) string {
+	base := emailAccountNameBase(doc)
 	if base == "" {
 		base = "codex-" + doc.ID()[:8]
 	}
 	taken := map[string]bool{}
-	for _, am := range existing {
+	for id, am := range existing {
+		if excludeID != "" && id == excludeID {
+			continue
+		}
 		taken[strings.ToLower(am.Name)] = true
 	}
 	if !taken[strings.ToLower(base)] {
@@ -278,6 +315,31 @@ func defaultAccountName(doc *AuthDoc, existing map[string]AccountMeta) string {
 			return candidate
 		}
 	}
+}
+
+// updatedAccountNameLocked refreshes an auto-derived account name when the
+// underlying account's email changes, while preserving any user-chosen alias.
+func (s *Store) updatedAccountNameLocked(meta *storeMeta, id string, existing AccountMeta, oldDoc, newDoc *AuthDoc) string {
+	if existing.Name == "" {
+		return defaultAccountNameExcluding(newDoc, meta.Accounts, id)
+	}
+	if oldDoc == nil || newDoc == nil {
+		return existing.Name
+	}
+	newBase := emailAccountNameBase(newDoc)
+	if newBase == "" {
+		return existing.Name
+	}
+	if strings.EqualFold(oldDoc.Email, newDoc.Email) {
+		return existing.Name
+	}
+	if !isDerivedDefaultName(existing.Name, oldDoc) {
+		return existing.Name
+	}
+	if strings.EqualFold(emailAccountNameBase(oldDoc), newBase) {
+		return existing.Name
+	}
+	return defaultAccountNameExcluding(newDoc, meta.Accounts, id)
 }
 
 func sanitizeAccountName(s string) string {
@@ -328,6 +390,18 @@ func (s *Store) saveAccountLocked(raw []byte, name string) (StoredAccount, error
 	id := doc.ID()
 	existing, exists := meta.Accounts[id]
 
+	path := s.AccountPath(id)
+	oldRaw, hadOld := []byte(nil), false
+	var oldDoc *AuthDoc
+	if exists {
+		if data, readErr := fsutil.ReadRegularNoFollow(path, maxAuthFileSize); readErr == nil {
+			oldRaw, hadOld = data, true
+			if parsed, parseErr := ParseAuth(data); parseErr == nil {
+				oldDoc = parsed
+			}
+		}
+	}
+
 	name = strings.TrimSpace(name)
 	if name != "" {
 		if err := validAccountName(name); err != nil {
@@ -344,18 +418,11 @@ func (s *Store) saveAccountLocked(raw []byte, name string) (StoredAccount, error
 			}
 		}
 	} else if exists && existing.Name != "" {
-		name = existing.Name
+		name = s.updatedAccountNameLocked(meta, id, existing, oldDoc, doc)
 	} else {
 		name = defaultAccountName(doc, meta.Accounts)
 	}
 
-	path := s.AccountPath(id)
-	oldRaw, hadOld := []byte(nil), false
-	if exists {
-		if data, readErr := os.ReadFile(path); readErr == nil {
-			oldRaw, hadOld = data, true
-		}
-	}
 	if err := fsutil.WriteFileAtomic(path, raw, 0600); err != nil {
 		return StoredAccount{}, err
 	}
