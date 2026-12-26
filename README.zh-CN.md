@@ -8,7 +8,18 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-多服务商 AI 编程工具用量监控——统一查询 OpenCode Go、Claude、Codex、Antigravity（Google AI Pro）、火山引擎以及用户自定义编码计划服务商的配额用量。
+**海内外 AI 编程额度统一看板 & Codex / Antigravity 安全多账号管家** —— 单二进制、零反代/零私有接口、缓存秒开 CLI + `statusline` + 内置本地图形界面，原生支持 Windows 与 Linux/WSL。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/gui-overview-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/gui-overview-light.png">
+    <img alt="Token Usage 本地图形界面" src="docs/assets/gui-overview-dark.png" width="92%">
+  </picture>
+</p>
+<p align="center">
+  <img alt="Token Usage 终端与状态栏" src="docs/assets/cli-overview.png" width="84%">
+</p>
 
 ## 功能特性
 
@@ -119,14 +130,34 @@ tu provider add bailian
 
 ## 安装
 
-### 安装脚本（推荐）
+### 桌面客户端（Windows & Linux — 双击即用，无需命令行）
+
+直接前往 [GitHub Releases](https://github.com/emmmdty/token-usage/releases) 下载图形安装包：
+
+- **Windows**：下载 `TokenUsage_Setup_windows_amd64.exe`（图形安装向导，自动创建桌面图标、开始菜单与卸载入口）或绿色免安装版 `TokenUsage_windows_amd64.exe` —— 双击零黑框直达原生桌面窗口，关闭自动缩进右下角系统托盘，支持在「设置」中一键开启**开机自动启动**，右键托盘即可秒切 Codex / Gemini 账号。
+- **Linux**：下载 `TokenUsage_<version>_linux_amd64.deb`（自动在系统应用菜单注册 **Token Usage** 图标）或 `TokenUsage_linux_amd64.tar.gz`。
+
+### 命令行版 — Windows（PowerShell）
+
+```powershell
+irm https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/install.ps1 | iex
+```
+
+自动下载最新 Windows 版本（`amd64`/`arm64`）、校验 SHA-256，安装
+`token-usage.exe` 与 `tu.cmd` 快捷命令到 `%LOCALAPPDATA%\Programs\token-usage`
+并加入用户 `PATH`（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录，
+`TOKEN_USAGE_VERSION=v0.20.0` 固定版本）。
+
+### Linux / WSL（推荐）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/install.sh | sh
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.17.1` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.20.0` 固定版本）。
+[GitHub Releases](https://github.com/emmmdty/token-usage/releases) 也提供 Linux
+`.deb` 和 `.rpm` 安装包（自动安装 `token-usage` 与 `tu` 软链接）。
 
 ### Go install
 
@@ -191,17 +222,27 @@ tu gui
 
 ```bash
 tu gui                                  # 自动选择空闲端口并打开浏览器
+tu gui --app                            # 优先以无地址栏独立应用窗口打开
 token-usage gui --port 8080 --no-open   # 指定端口，不自动打开浏览器
+
+# 常驻托盘 / 后台热缓存与系统桌面通知
+tu tray                                 # Windows 原生系统托盘；Linux 热缓存 + notify-send 提醒
+tu tray --interval 5m --open            # 启动即打开独立应用窗口，每 5 分钟刷新缓存
+
+# 项目工作区目录账号绑定
+tu bind set codex work                  # 将当前目录绑定到 Codex 托管账号 work
+tu bind                                 # 只读查看当前目录命中的绑定
+tu bind apply                           # 一键按当前目录绑定切换活跃账号
 ```
 
 - **现代界面** —— 响应式 iOS/iPadOS 风格布局，支持浅色与深色主题、圆角分组卡片、弹出面板，桌面侧边栏在窄屏切换为底部标签栏。导航包含 6 个页面：概览、账户、导入、Codex、Gemini、设置。
 - **仅本机 + 令牌安全** —— 只监听 `127.0.0.1`（默认自动选择空闲端口，可用 `--port` 指定）。启动时打印的 URL 在 fragment 中携带进程级随机令牌（`#token=...`），页面通过 Bearer 请求头发送；Host/Origin 校验、无 CORS、严格 CSP 阻止跨站访问，请勿公开分享该 URL。浏览器不会收到 API Key 或原始密钥（只返回密钥后缀与掩码身份），服务端也不记录请求体或访问日志。
-- **概览** —— 配额卡片、小数百分比、搜索、计费模式筛选与额度耗尽分组。
+- **概览** —— 配额卡片、小数百分比、搜索、计费模式筛选与额度耗尽分组。Codex 卡片显示可用重置卡数量、最近到期时间与「查看详情」面板；可忽略的提醒会标出 24 小时内到期（6 小时内紧急）的重置卡，以及 6 小时内重置且仍有至少 50% 剩余的额度窗口。
 - **账户** —— 添加 API Key 或 CLI 登录，只创建自定义服务商定义（稍后再加账号），从 OpenCode auth.json 条目复用自定义服务商 Key，启用/停用/移除服务商，重命名/删除/设默认账户，切换/删除/重命名托管的 Codex 与 agy 账号。
 - **导入** —— 扫描本地登录，WSL 下可切换是否包含 Windows 侧，多选导入。
 - **Codex 页面** —— 状态卡片显示当前活跃登录/套餐/状态、daemon 状态、运行进程、托管/发现/冲突数量、路径与警告。通过官方 `codex login` 登录（含可选的设备码 device-auth 开关，在隔离 home 中运行，不改变当前活跃登录），实时查看输出并可取消；把发现的 auth 文件导入为托管账号；切换、重命名或删除托管账号；审计会话元数据，解除隔离/从备份恢复/修复旧改动前先用 dry-run 预览影响再确认；运行低 Token 降智检测（明确提示会消耗少量额度并要求确认），查看掩码后的报告与原始 JSON 详情。
 - **Gemini（Agy）页面** —— 当前 token/账户/server 状态，托管、发现与冲突账号；在隔离目录中运行官方 `agy login` 登录（实时输出，并在 CLI 要求授权码时提供输入框，不改变当前活跃登录）、把已有 token 文件或当前活跃登录导入为托管账号，以及切换、重命名或删除托管账号。Windows 原生环境下切换会同步 Windows Credential Manager 与磁盘 token 镜像，使桌面和 SSH 会话看到同一活跃登录；非活跃托管账号也可通过隔离 profile home 独立查询配额。
-- **设置** —— 语言；软件更新检查与安装（校验 SHA-256；会替换二进制并需要重启，绝不自动重启）；`tu` 命令别名安装/卸载，带确认与 rc 文件备份（Windows 不支持）；生成 bash/zsh/fish/powershell 补全脚本（在可复制的面板中显示）；账号 JSON 导出（仅元数据，不含密钥）、用量 JSON 导出（与 `--json` 同结构）与导入（文件可能包含 API Key，界面会警告并确认，结果绝不回显密钥）；`doctor` 检查；环境与配置路径；主密码解锁；退出服务。
+- **设置** —— 语言；额度提醒（GUI 打开期间页面内横幅提醒；可选开启浏览器通知并支持测试通知，不需要后台常驻进程）；软件更新检查与安装（校验 SHA-256；会替换二进制并需要重启，绝不自动重启）；`tu` 命令别名安装/卸载，带确认与 rc 文件备份（Windows 不支持）；生成 bash/zsh/fish/powershell 补全脚本（在可复制的面板中显示）；账号 JSON 导出（仅元数据，不含密钥）、用量 JSON 导出（与 `--json` 同结构）与导入（文件可能包含 API Key，界面会警告并确认，结果绝不回显密钥）；`doctor` 检查；环境与配置路径；主密码解锁；退出服务。
 - **保留同样的安全约束** —— 删除与高风险操作在界面中确认，接口要求显式 `confirm`：删除账户/服务商、修改别名、安装更新、`codex eval` 探测与会话写入（会话写入先用 dry-run 预览再确认）。只读页面与 GET 接口不会创建配置或会话文件，也不会修改凭据（配额、更新检查与 doctor GET 会执行正常的联网检查/缓存）。写操作保留 CLI 的跨进程锁、原子写入、回滚以及进程/daemon 检查。
 - **新手流程** —— 运行 `tu gui` 并打开打印的 URL；先看**概览**，用**导入**拉取检测到的本地登录，或在**账户**添加 Key/CLI 登录；在 **Codex** 与 **Gemini** 页面管理对应账号与会话；在**设置**里处理更新、语言、别名/补全、备份导入与诊断。
 - **主密码** —— 加密存储处于锁定状态时，界面弹出解锁面板（`POST /session/unlock`）；密码只保留在服务进程内存中，不持久化，服务端模式也不会从终端 stdin 读取密码。
@@ -331,8 +372,15 @@ token-usage import accounts.json
 ### 配额
 
 ```bash
-# 查看所有已配置账户的用量
+# 查看所有已配置账户的用量（交互终端自动秒出缓存快照并原位刷新）
 token-usage
+
+# 仅读取本地缓存快照（零网络请求）
+token-usage --cached
+
+# 单行极速状态输出（适用于终端提示符、tmux、Starship、编辑器状态栏）
+token-usage statusline
+token-usage statusline --format tmux --max 3 --refresh-bg
 
 # 过滤：服务商、账户，或服务商/账户
 token-usage volcengine
@@ -386,7 +434,7 @@ token-usage codex eval --deep --json --yes
 - `list/status`/`sessions status` 以及所有 `--dry-run` 命令只读，不访问网络，也不会创建 config 或修改 `~/.codex`。`codex eval` 是显式联网/消耗额度的例外：需要已登录的 ChatGPT OAuth 账号，发送少量极简 Responses API 探针（音频输入能力、模型/引擎路由、6 道短能力题；`--deep` 追加持久化模式兼容性与始终运行的 Luna 对照），只读 token 绝不刷新、改写或打印，输出社区经验性的多视角快照与原始证据/token 用量，不是 OpenAI 官方结论。发现会在 `$CODEX_HOME`（默认 `~/.codex`）下递归扫描，并在配置了 `providers.codex.auth_dirs` 的目录中递归扫描；按 JSON 内容识别 `tokens.access_token`，不依赖扩展名，跳过符号链接和明显的数据目录，并按 `account_id`/邮箱去重。
 - TU 绝不调用 OAuth 刷新接口，也不解析后重写 auth JSON；账号快照按原始字节以 0600 存放在 `~/.config/token-usage/codex/accounts/`。
 - `switch` 会先保存当前活跃 auth 的最新字节，拒绝在 Codex 进程运行时切换，调用官方 `codex app-server daemon stop/start` 处理 daemon，并原子替换 `$CODEX_HOME/auth.json`。交互选择器会在每个托管账号名后显示剩余额度百分比；指定名称切换也会打印目标账号的额度摘要（额度查询复用现有账号缓存，快照无法查询时显示不可用）。`list` 和 `status` 仍然只读且不联网。
-- Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。
+- Codex 配额查询使用独立缓存，按账号串行并带冷却；JWT 本地过期预检、401/403/429 不重试，`--refresh` 也不会突破每账号最小请求间隔。GUI 还会按需读取重置卡详情（复用同一把锁、请求间隔与冷却，并对详情做短时缓存）；卡片显示数量与最近到期时间，绝不消耗重置卡。提醒仅在 GUI 页面打开期间生效。
 
 #### 跨账号会话共享
 
@@ -552,6 +600,7 @@ TOKEN_USAGE_LANG=zh token-usage
 | `-n, --account` | 指定账户 |
 | `-o, --output` | 输出到文件 |
 | `--no-color` | 关闭彩色输出 |
+| `-c, --cached` | 直接展示本地缓存快照，不发起网络请求 |
 | `--refresh` | 绕过短时配额缓存（也支持 `TOKEN_USAGE_REFRESH`） |
 | `--lang` | 设置本次运行的显示语言（`en` 或 `zh`） |
 

@@ -29,6 +29,22 @@ archives:
     formats: [binary]
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
 
+nfpms:
+  - id: linux-packages
+    package_name: token-usage
+    homepage: https://github.com/emmmdty/token-usage
+    maintainer: emmmdty
+    description: Multi-provider AI coding quota monitor and safe Codex / Antigravity account manager
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    contents:
+      - src: /usr/bin/token-usage
+        dst: /usr/bin/tu
+        type: symlink
+
 checksum:
   name_template: "checksums.txt"
 

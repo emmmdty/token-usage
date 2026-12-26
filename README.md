@@ -8,7 +8,18 @@ English | [简体中文](README.zh-CN.md)
 [![Go Reference](https://pkg.go.dev/badge/github.com/emmmdty/token-usage.svg)](https://pkg.go.dev/github.com/emmmdty/token-usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Multi-provider AI coding tool usage monitor — query quota usage across OpenCode Go, Claude, Codex, Antigravity (Google AI Pro), Volcano Engine, and user-defined custom coding-plan providers.
+**Unified AI coding quota dashboard & safe Codex / Antigravity multi-account manager** — single binary, zero reverse-proxy/private APIs, instant cached CLI + `statusline` + embedded local web UI, built for Windows and Linux/WSL.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/gui-overview-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/gui-overview-light.png">
+    <img alt="Token Usage Local Web UI" src="docs/assets/gui-overview-dark.png" width="92%">
+  </picture>
+</p>
+<p align="center">
+  <img alt="Token Usage CLI and Statusline" src="docs/assets/cli-overview.png" width="84%">
+</p>
 
 ## Features
 
@@ -123,7 +134,26 @@ tu provider add bailian
 
 ## Installation
 
-### Install script (recommended)
+### Desktop App (Windows & Linux — No Command Line Required)
+
+Download the graphical installer from [GitHub Releases](https://github.com/emmmdty/token-usage/releases):
+
+- **Windows**: `TokenUsage_Setup_windows_amd64.exe` (graphical installer with Desktop/Start Menu shortcuts and uninstaller) or portable `TokenUsage_windows_amd64.exe` — launches directly into a native window with zero console window, hides cleanly to the system tray on close, supports launch-at-login in **Settings**, and lets you quick-switch Codex/Gemini accounts right from the tray menu.
+- **Linux**: `TokenUsage_<version>_linux_amd64.deb` (installs the **Token Usage** launcher icon into your application menu) or `TokenUsage_linux_amd64.tar.gz`.
+
+### CLI — Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/install.ps1 | iex
+```
+
+Downloads the latest Windows release (`amd64`/`arm64`), verifies its SHA-256
+checksum, installs `token-usage.exe` and a `tu.cmd` shortcut into
+`%LOCALAPPDATA%\Programs\token-usage`, and adds it to your User `PATH`
+(override with `TOKEN_USAGE_INSTALL_DIR`; pin a version with
+`TOKEN_USAGE_VERSION=v0.20.0`).
+
+### Linux / WSL (recommended)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/install.sh | sh
@@ -131,7 +161,10 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.17.1`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.20.0`).
+
+Linux `.deb` and `.rpm` packages (which install both `token-usage` and the `tu`
+symlink into `/usr/bin`) are also published on [GitHub Releases](https://github.com/emmmdty/token-usage/releases).
 
 ### Go install
 
@@ -198,7 +231,17 @@ It works on Windows, Linux, and WSL.
 
 ```bash
 tu gui                                  # auto-select a free port and open browser
+tu gui --app                            # open as a standalone chromeless app window
 token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
+
+# Resident tray / background hot-cache + OS desktop notifications
+tu tray                                 # Windows native system tray; Linux hot-cache + notify-send
+tu tray --interval 5m --open            # open standalone window immediately and refresh every 5m
+
+# Workspace directory account bindings
+tu bind set codex work                  # bind current directory to managed Codex account 'work'
+tu bind                                 # read-only check of current directory binding
+tu bind apply                           # switch active logins to match current workspace
 ```
 
 - **Modern interface** — responsive iOS/iPadOS-inspired layout with light and
@@ -213,7 +256,10 @@ token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
   sent to the browser (only the key suffix and masked identities), and the
   server does not log access or request bodies.
 - **Overview** — quota cards with decimal percentages, search, mode filters,
-  and the exhausted section.
+  and the exhausted section. Codex cards show available reset-card count,
+  nearest expiry, and a **View cards** sheet; dismissible reminders flag
+  reset cards expiring within 24h (6h urgent) and quota windows resetting
+  within 6h with at least 50% remaining.
 - **Accounts** — add API keys or CLI logins, create a custom provider
   definition without an account, reuse a custom provider key from OpenCode's
   auth.json entry, enable/disable or remove providers, rename/remove/set
@@ -238,7 +284,9 @@ token-usage gui --port 8080 --no-open   # fixed port, do not open a browser
   file-backed token mirror so desktop and SSH sessions stay aligned; isolated
   quota queries for non-active managed accounts work there too through
   isolated profile homes.
-- **Settings** — language; software update check and install (SHA-256
+- **Settings** — language; quota reminders (in-app banner while the GUI is
+  open; opt-in browser notifications with permission and a test button; no
+  background daemon); software update check and install (SHA-256
   verified; the binary is replaced and a restart is required, never
   automatic); `tu` shell-alias install/uninstall with confirmation and
   rc-file backup (Windows unsupported); shell completion script generation
@@ -402,8 +450,15 @@ token-usage import accounts.json
 ### Quota
 
 ```bash
-# Show usage for all configured accounts
+# Show usage for all configured accounts (instant cached preview + in-place live refresh on TTY)
 token-usage
+
+# Instant read-only cached snapshot (zero network)
+token-usage --cached
+
+# Compact one-line status for shell prompts, tmux, Starship, or IDE status bars
+token-usage statusline
+token-usage statusline --format tmux --max 3 --refresh-bg
 
 # Filter: provider, account, or provider/account
 token-usage volcengine
@@ -493,7 +548,10 @@ token-usage codex eval --deep --json --yes
   stay offline and read-only.
 - Codex quota queries use a per-account cache, serial requests with cooldown,
   local JWT expiry prechecks, and no retry on 401/403/429. `--refresh` still
-  respects a per-account minimum request interval.
+  respects a per-account minimum request interval. The GUI additionally reads
+  reset-credit details lazily through the same lock/pacer/cooldown and a
+  short detail cache; cards show count + nearest expiry and never consume a
+  reset. Reminders appear only while the GUI page is open.
 
 #### Cross-account session sharing
 
@@ -720,6 +778,7 @@ TOKEN_USAGE_LANG=zh token-usage
 | `-n, --account` | Specify account |
 | `-o, --output` | Output to file |
 | `--no-color` | Disable color output |
+| `-c, --cached` | Show the cached quota snapshot immediately without network requests |
 | `--refresh` | Bypass short-lived quota caches (also `TOKEN_USAGE_REFRESH`) |
 | `--lang` | Set display language for this run (`en` or `zh`) |
 

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Token Usage",
+  "outputfilename": "TokenUsage",
+  "frontend:install": "",
+  "frontend:build": "",
+  "nsisType": "single",
+  "author": {
+    "name": "emmmdty"
+  },
+  "info": {
+    "companyName": "emmmdty",
+    "productName": "Token Usage",
+    "productVersion": "0.20.0",
+    "copyright": "MIT License",
+    "comments": "Unified AI coding quota dashboard and safe Codex / Antigravity multi-account manager"
+  }
+}

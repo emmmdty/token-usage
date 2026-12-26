@@ -1,0 +1,155 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build desktop installers for (e.g. v0.20.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Desktop Windows (NSIS + Portable)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Wails CLI and NSIS
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+          $gobin = "$(go env GOPATH)\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $gobin
+          choco install nsis -y --no-progress
+
+      - name: Build Windows Desktop (amd64 NSIS installer + portable)
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $ldflags = "-s -w -X github.com/emmmdty/token-usage/internal/version.Version=$ver"
+          wails build -s -clean -platform windows/amd64 -nsis -ldflags "$ldflags"
+          Copy-Item build/bin/TokenUsage.exe ../TokenUsage_windows_amd64.exe
+          $nsisOut = Get-ChildItem -Path build/bin -Filter "*-installer.exe" | Select-Object -First 1
+          if (-not $nsisOut) { throw "NSIS installer executable not found in desktop/build/bin" }
+          Copy-Item $nsisOut.FullName ../TokenUsage_Setup_windows_amd64.exe
+          wails build -s -clean -platform windows/arm64 -ldflags "$ldflags"
+          Copy-Item build/bin/TokenUsage.exe ../TokenUsage_windows_arm64.exe
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: |
+            TokenUsage_Setup_windows_amd64.exe
+            TokenUsage_windows_amd64.exe
+            TokenUsage_windows_arm64.exe
+
+  build-linux:
+    name: Desktop Linux (amd64 .deb + tarball)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install GTK3 / WebKit2GTK 4.1 and Wails CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build Linux Desktop binary
+        working-directory: desktop
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          ver="${tag#v}"
+          wails build -s -clean -tags webkit2_41 -platform linux/amd64 \
+            -ldflags "-s -w -X github.com/emmmdty/token-usage/internal/version.Version=$ver"
+          tar -czf ../TokenUsage_linux_amd64.tar.gz -C build/bin TokenUsage \
+            -C ../linux token-usage.desktop -C .. appicon.png
+
+      - name: Build Linux .deb package
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          ver="${tag#v}"
+          pkg="pkg-deb"
+          mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" "$pkg/usr/share/icons/hicolor/512x512/apps"
+          install -m 755 desktop/build/bin/TokenUsage "$pkg/usr/bin/TokenUsage"
+          install -m 644 desktop/build/linux/token-usage.desktop "$pkg/usr/share/applications/token-usage.desktop"
+          install -m 644 desktop/build/appicon.png "$pkg/usr/share/icons/hicolor/512x512/apps/token-usage.png"
+          cat > "$pkg/DEBIAN/control" <<EOF
+          Package: token-usage-desktop
+          Version: ${ver}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
+          Maintainer: emmmdty
+          Description: Token Usage Desktop — AI coding quota dashboard and safe Codex / Antigravity account manager
+          EOF
+          dpkg-deb --build "$pkg" "TokenUsage_${ver}_linux_amd64.deb"
+
+      - name: Upload Linux desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: |
+            TokenUsage_linux_amd64.tar.gz
+            TokenUsage_*_linux_amd64.deb
+
+  publish:
+    name: Attach Desktop Installers to Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: desktop-artifacts
+
+      - name: Wait for GitHub Release and upload desktop artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          for i in $(seq 1 30); do
+            if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              break
+            fi
+            echo "Waiting for release $TAG to be created by GoReleaser ($i/30)..."
+            sleep 10
+          done
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes --repo "${{ github.repository }}"
+          fi
+          cd desktop-artifacts
+          sha256sum * > desktop-checksums.txt
+          gh release upload "$TAG" * --clobber --repo "${{ github.repository }}"
