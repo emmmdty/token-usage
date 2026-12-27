@@ -58,6 +58,21 @@ func TestStatuslineReadOnlyWhenNoCache(t *testing.T) {
 }
 
 func TestStatuslineFormatsAndPriority(t *testing.T) {
+	// This test asserts tmux color tags explicitly. Keep it independent of a
+	// developer or CI shell that exports NO_COLOR globally.
+	oldNoColor, hadNoColor := os.LookupEnv("NO_COLOR")
+	_ = os.Unsetenv("NO_COLOR")
+	oldColorFlag := noColor
+	noColor = false
+	t.Cleanup(func() {
+		noColor = oldColorFlag
+		if hadNoColor {
+			_ = os.Setenv("NO_COLOR", oldNoColor)
+		} else {
+			_ = os.Unsetenv("NO_COLOR")
+		}
+	})
+
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

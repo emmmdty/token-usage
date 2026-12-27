@@ -124,6 +124,15 @@ func fetchAndRender(cfg *config.Config, providerFilter, accountFilter string, js
 }
 
 func fetchAndRenderWithProgress(cfg *config.Config, providerFilter, accountFilter string, jsonOut bool, onProgress func(done, total int)) ([]accountResult, error) {
+	return fetchAndRenderWithCallbacks(cfg, providerFilter, accountFilter, jsonOut, onProgress, nil)
+}
+
+// fetchAndRenderWithCallbacks is the shared quota query path. onProgress is
+// called for every completed target, and onResult receives that target's
+// account display model immediately after it completes. The final
+// return value remains in stable target order so JSON, snapshots, and table
+// output keep their existing deterministic ordering.
+func fetchAndRenderWithCallbacks(cfg *config.Config, providerFilter, accountFilter string, jsonOut bool, onProgress func(done, total int), onResult func(done, total int, result accountResult)) ([]accountResult, error) {
 	targets, notes, err := buildTargets(cfg, providerFilter, accountFilter)
 	if err != nil {
 		return nil, err
@@ -157,13 +166,15 @@ func fetchAndRenderWithProgress(cfg *config.Config, providerFilter, accountFilte
 		fmt.Fprintf(os.Stderr, i18n.T("output.quota.fetching"), len(targets))
 	}
 
-	results := runQueryTargetsStream(cfg, targets, func(_ int, _ queryResult, done, total int) {
+	results := runQueryTargetsStream(cfg, targets, func(_ int, res queryResult, done, total int) {
 		if onProgress != nil {
 			onProgress(done, total)
-			return
 		}
 		if showStderrProgress {
 			fmt.Fprintf(os.Stderr, i18n.T("output.quota.fetching_progress"), done, total)
+		}
+		if onResult != nil {
+			onResult(done, total, accountResultFromQuery(res))
 		}
 	})
 	if showStderrProgress {
@@ -241,15 +252,20 @@ func runQuotaOverview(accountFilter string, jsonOut bool, outPath string) error 
 	providerFilter, accountFilter := splitQuotaFilter(cfg, accountFilter)
 
 	// Perceptual instant paint (SWR) on interactive color terminals: render
-	// the cached snapshot immediately (<20ms) and redraw cleanly in-place
-	// once live provider queries complete.
+	// the cached snapshot immediately (<20ms), then replace each row as its
+	// live provider query completes before the final stable sort.
 	var previewLines int
 	var ageText string
+	var previewAccounts map[string]accountResult
 	canLiveRedraw := !jsonOut && outPath == "" && !refreshCache && !noColor &&
 		os.Getenv("NO_COLOR") == "" && term.IsTerminal(int(os.Stdout.Fd()))
 	if canLiveRedraw {
 		if snap, ok := loadOverviewSnapshot(); ok && time.Since(snap.FetchedAt) <= overviewSnapshotMaxAge {
 			if cached := filterSnapshotAccounts(cfg, snap, providerFilter, accountFilter); len(cached) > 0 {
+				previewAccounts = make(map[string]accountResult, len(cached))
+				for _, account := range cached {
+					previewAccounts[snapshotAccountKey(account.Provider, account.Account)] = account
+				}
 				ageText = formatRelativeTime(snap.FetchedAt)
 				preview := renderQuotaTableString(cached, cfg)
 				statusLine := i18n.T("output.quota.cached_refreshing", ageText)
@@ -260,14 +276,37 @@ func runQuotaOverview(accountFilter string, jsonOut bool, outPath string) error 
 		}
 	}
 
-	var progressFn func(done, total int)
-	if previewLines > 0 {
-		progressFn = func(done, total int) {
-			_, _ = fmt.Fprintf(os.Stdout, "\r\033[K%s", i18n.T("output.quota.cached_refreshing_progress", ageText, done, total))
+	redrawPreview := func(done, total int) {
+		if len(previewAccounts) == 0 || previewLines == 0 {
+			return
 		}
+		rows := make([]accountResult, 0, len(previewAccounts))
+		for _, account := range previewAccounts {
+			rows = append(rows, account)
+		}
+		sortAccountResults(cfg, rows)
+		preview := renderQuotaTableString(rows, cfg)
+		statusLine := i18n.T("output.quota.cached_refreshing_progress", ageText, done, total)
+		// The cursor is on the status line. Move to the top of the previous
+		// table, clear everything below it, and paint the updated rows now.
+		_, _ = fmt.Fprintf(os.Stdout, "\r\033[%dA\033[J%s%s", previewLines, preview, statusLine)
+		previewLines = strings.Count(preview, "\n")
 	}
 
-	results, err := fetchAndRenderWithProgress(cfg, providerFilter, accountFilter, jsonOut, progressFn)
+	var progressFn func(done, total int)
+	if previewLines > 0 {
+		// Keep the progress callback for the shared fetch path. The result
+		// callback below performs the actual per-account redraw.
+		progressFn = func(done, total int) {}
+	}
+
+	results, err := fetchAndRenderWithCallbacks(cfg, providerFilter, accountFilter, jsonOut, progressFn, func(done, total int, result accountResult) {
+		if len(previewAccounts) == 0 {
+			return
+		}
+		previewAccounts[snapshotAccountKey(result.Provider, result.Account)] = result
+		redrawPreview(done, total)
+	})
 	if err != nil {
 		if previewLines > 0 {
 			_, _ = os.Stdout.WriteString("\r\033[K\n")

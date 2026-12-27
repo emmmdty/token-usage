@@ -86,6 +86,57 @@ func TestRunQueryTargetsNoTimeoutOnHealthyRun(t *testing.T) {
 	}
 }
 
+func TestRunQueryTargetsStreamReportsEachCompletion(t *testing.T) {
+	targets := []queryTarget{
+		{
+			ProviderID: "slow",
+			Account:    "a",
+			Name:       "slow",
+			query: func() (*provider.Usage, error) {
+				time.Sleep(20 * time.Millisecond)
+				return &provider.Usage{Provider: "slow"}, nil
+			},
+		},
+		{
+			ProviderID: "fast",
+			Account:    "b",
+			Name:       "fast",
+			query: func() (*provider.Usage, error) {
+				return &provider.Usage{Provider: "fast"}, nil
+			},
+		},
+	}
+
+	var callbacks []struct {
+		idx, done, total int
+		provider         string
+	}
+	results := runQueryTargetsStream(config.DefaultTestConfig(), targets, func(idx int, result queryResult, done, total int) {
+		callbacks = append(callbacks, struct {
+			idx, done, total int
+			provider         string
+		}{idx: idx, done: done, total: total, provider: result.Target.ProviderID})
+	})
+
+	if len(callbacks) != len(targets) {
+		t.Fatalf("got %d completion callbacks, want %d", len(callbacks), len(targets))
+	}
+	for i, callback := range callbacks {
+		if callback.done != i+1 || callback.total != len(targets) {
+			t.Fatalf("callback %d progress = %d/%d, want %d/%d", i, callback.done, callback.total, i+1, len(targets))
+		}
+		if callback.idx < 0 || callback.idx >= len(targets) {
+			t.Fatalf("callback %d has invalid target index %d", i, callback.idx)
+		}
+		if callback.provider != targets[callback.idx].ProviderID {
+			t.Fatalf("callback %d provider = %q, target[%d] = %q", i, callback.provider, callback.idx, targets[callback.idx].ProviderID)
+		}
+	}
+	if len(results) != len(targets) || results[0].Err != nil || results[1].Err != nil {
+		t.Fatalf("unexpected final results: %+v", results)
+	}
+}
+
 // The deadline must start before the launch loop: with more targets than
 // workers, blocking on the semaphore previously postponed it indefinitely.
 func TestRunQueryTargetsTimeoutWithQueuedTargets(t *testing.T) {
