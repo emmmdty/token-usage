@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build desktop installers for (e.g. v0.20.0)"
+        description: "Tag to build desktop installers for (e.g. v0.22.4)"
         required: true
 
 permissions:
@@ -57,7 +57,7 @@ jobs:
           Copy-Item build/bin/TokenUsage.exe ../TokenUsage_windows_arm64.exe
 
       - name: Upload Windows desktop artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-windows
           path: |
@@ -118,7 +118,7 @@ jobs:
           dpkg-deb --build "$pkg" "TokenUsage_${ver}_linux_amd64.deb"
 
       - name: Upload Linux desktop artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-linux
           path: |
@@ -130,7 +130,7 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: desktop-*
           merge-multiple: true

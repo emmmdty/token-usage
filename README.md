@@ -151,7 +151,7 @@ Downloads the latest Windows release (`amd64`/`arm64`), verifies its SHA-256
 checksum, installs `token-usage.exe` and a `tu.cmd` shortcut into
 `%LOCALAPPDATA%\Programs\token-usage`, and adds it to your User `PATH`
 (override with `TOKEN_USAGE_INSTALL_DIR`; pin a version with
-`TOKEN_USAGE_VERSION=v0.20.0`).
+`TOKEN_USAGE_VERSION=v0.22.4`).
 
 ### Linux / WSL (recommended)
 
@@ -161,7 +161,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 
 Downloads the latest release binary for your platform, verifies its
 sha256 checksum, and installs it to `~/.local/bin` (override with
-`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.20.0`).
+`TOKEN_USAGE_INSTALL_DIR`; pin a version with `TOKEN_USAGE_VERSION=v0.22.4`).
 
 Linux `.deb` and `.rpm` packages (which install both `token-usage` and the `tu`
 symlink into `/usr/bin`) are also published on [GitHub Releases](https://github.com/emmmdty/token-usage/releases).

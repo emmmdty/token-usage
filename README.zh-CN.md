@@ -146,7 +146,7 @@ irm https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/install.p
 自动下载最新 Windows 版本（`amd64`/`arm64`）、校验 SHA-256，安装
 `token-usage.exe` 与 `tu.cmd` 快捷命令到 `%LOCALAPPDATA%\Programs\token-usage`
 并加入用户 `PATH`（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录，
-`TOKEN_USAGE_VERSION=v0.20.0` 固定版本）。
+`TOKEN_USAGE_VERSION=v0.22.4` 固定版本）。
 
 ### Linux / WSL（推荐）
 
@@ -155,7 +155,7 @@ curl -fsSL https://raw.githubusercontent.com/emmmdty/token-usage/main/scripts/in
 ```
 
 自动下载当前平台最新的 release 二进制，校验 sha256 后安装到 `~/.local/bin`
-（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.20.0` 固定版本）。
+（用 `TOKEN_USAGE_INSTALL_DIR` 指定目录；`TOKEN_USAGE_VERSION=v0.22.4` 固定版本）。
 [GitHub Releases](https://github.com/emmmdty/token-usage/releases) 也提供 Linux
 `.deb` 和 `.rpm` 安装包（自动安装 `token-usage` 与 `tu` 软链接）。
 
