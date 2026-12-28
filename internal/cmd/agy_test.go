@@ -251,3 +251,70 @@ func TestAgyLiveAccountNameReplacesLocalAndUpdatesOnLoginChange(t *testing.T) {
 		t.Fatalf("managed deduped refs = %+v, want only beta-managed", refs)
 	}
 }
+
+func TestAgySwitchWarnsAndSkipsQuotaForExpiredSnapshot(t *testing.T) {
+	isolateHome(t)
+	t.Setenv("TOKEN_USAGE_AGY_BIN", "/nonexistent/agy")
+	oldLang := i18n.GetLanguage()
+	i18n.SetLanguage("en")
+	defer i18n.SetLanguage(oldLang)
+	origOutput, origJSON, origNew := outputFile, jsonOutput, newAgyManager
+	defer func() {
+		outputFile, jsonOutput, newAgyManager = origOutput, origJSON, origNew
+	}()
+	outputFile = filepath.Join(t.TempDir(), "out.txt")
+	jsonOutput = false
+
+	mgr, err := agy.NewManager(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.ServerStatus = func(context.Context) (agy.ServerState, int, error) {
+		return agy.ServerStopped, 0, nil
+	}
+	mgr.ServerStop = func(context.Context) error { return nil }
+	mgr.ServerStart = func(context.Context) error { return nil }
+	mgr.Processes = func() ([]agy.RunningProcess, error) { return nil, nil }
+	if err := os.MkdirAll(filepath.Dir(mgr.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mgr.ActivePath, cmdTestAgyToken(t, "alice@example.com", "ra"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := json.Marshal(map[string]any{
+		"auth_method":    "consumer",
+		"unified":        true,
+		"id_token_email": "bob@example.com",
+		"token": map[string]any{
+			"access_token":  "access-bob",
+			"refresh_token": "rb",
+			"token_type":    "Bearer",
+			"expiry":        time.Now().Add(-time.Hour).Format(time.RFC3339Nano),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Store.SaveAccount(expired, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	newAgyManager = func(*config.Config) (*agy.Manager, error) { return mgr, nil }
+
+	if err := agySwitchCmd.RunE(agySwitchCmd, []string{"bob"}); err != nil {
+		t.Fatalf("agy switch: %v", err)
+	}
+	out, err := os.ReadFile(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, "Switched active agy login to 'bob'") {
+		t.Fatalf("switch output = %q", text)
+	}
+	if !strings.Contains(text, "Warning:") || !strings.Contains(text, "expired") {
+		t.Fatalf("expired warning missing from output: %q", text)
+	}
+	if strings.Contains(text, "Quota:") {
+		t.Fatalf("cached quota masked expired token in output: %q", text)
+	}
+}

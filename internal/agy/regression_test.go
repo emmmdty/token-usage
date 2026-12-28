@@ -1,6 +1,8 @@
 package agy
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -73,5 +75,115 @@ func TestParseAgyProcessList(t *testing.T) {
 	procs := parseAgyProcessList(out, 1001, 99)
 	if len(procs) != 1 || procs[0].PID != 42 || procs[0].Command != "/usr/bin/agy --flag" {
 		t.Fatalf("parseAgyProcessList = %+v", procs)
+	}
+}
+
+func TestSwitchSavesUnifiedActiveTokenWithSessionMarker(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	now := time.Now()
+	rawUnified := testToken(t, "alice@example.com", "ra", now.Add(2*time.Hour), true)
+	rawLegacy := testToken(t, "alice@example.com", "ra", now.Add(-2*time.Hour), true)
+	rawBob := testToken(t, "bob@example.com", "rb", now.Add(2*time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ActivePath, rawUnified, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.LegacyPath, rawLegacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.SessionPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawLegacy, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawBob, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, path, err := m.ReadActive()
+	if err != nil {
+		t.Fatalf("ReadActive: %v", err)
+	}
+	if path != m.ActivePath || !bytes.Equal(raw, rawUnified) {
+		t.Fatalf("ReadActive path=%q raw=%s, want unified slot", path, raw)
+	}
+	res, err := m.Switch(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if !res.Switched || !res.SavedActive || res.TokenExpired || res.Warning != "" {
+		t.Fatalf("Switch result = %+v", res)
+	}
+	saved, err := m.Store.FindAccount("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(saved.Raw, rawUnified) {
+		t.Fatalf("saved snapshot expiry = %v, want unified token bytes", saved.Doc.Expiry)
+	}
+}
+
+func TestReadActiveUnifiedModeDoesNotFallBackToLegacy(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	rawLegacy := testToken(t, "legacy@example.com", "rl", time.Now().Add(time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.LegacyPath, rawLegacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.SessionPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, path, err := m.ReadActive(); err == nil {
+		t.Fatalf("ReadActive returned %q with unified marker but no unified token", path)
+	}
+	if err := os.WriteFile(m.ActivePath, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, path, err := m.ReadActive(); err == nil {
+		t.Fatalf("ReadActive fell back to legacy slot %q for unreadable unified token", path)
+	}
+
+	legacy := newTestManager(t, t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(legacy.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy.LegacyPath, rawLegacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, path, err := legacy.ReadActive()
+	if err != nil {
+		t.Fatalf("legacy ReadActive: %v", err)
+	}
+	if path != legacy.LegacyPath || !bytes.Equal(raw, rawLegacy) {
+		t.Fatalf("legacy ReadActive path=%q, want legacy slot", path)
+	}
+}
+
+func TestSwitchWarnsWhenTargetSnapshotIsExpired(t *testing.T) {
+	root := t.TempDir()
+	m := newTestManager(t, root)
+	rawActive := testToken(t, "alice@example.com", "ra", time.Now().Add(time.Hour), true)
+	rawExpired := testToken(t, "bob@example.com", "rb", time.Now().Add(-time.Hour), true)
+	if err := os.MkdirAll(filepath.Dir(m.ActivePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ActivePath, rawActive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.SaveAccount(rawExpired, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Switch(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if !res.Switched || !res.TokenExpired || res.Warning == "" {
+		t.Fatalf("Switch result = %+v, want token_expired warning", res)
 	}
 }

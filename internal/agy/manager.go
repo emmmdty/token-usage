@@ -144,6 +144,51 @@ func tokenPathsInDir(dir string) (unified, legacy, session string) {
 		filepath.Join(dir, "antigravity-oauth-token-unified-session")
 }
 
+func pathEntryExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// resolveActiveTokenPath picks the single on-disk slot used by agy 1.6+.
+// The unified slot is active when the unified-session marker or the unified
+// token file exists; otherwise the legacy token file is active.
+func resolveActiveTokenPath(unified, legacy, session string) string {
+	if unified != "" && (pathEntryExists(session) || pathEntryExists(unified)) {
+		return unified
+	}
+	if legacy != "" {
+		return legacy
+	}
+	return unified
+}
+
+// ActiveTokenPathInDir returns the resolved active token file path inside an
+// agy token directory (the directory containing the token files).
+func ActiveTokenPathInDir(dir string) string {
+	unified, legacy, session := tokenPathsInDir(dir)
+	return resolveActiveTokenPath(unified, legacy, session)
+}
+
+// DefaultActiveTokenPath returns the resolved active on-disk token file path
+// under the current user's ~/.gemini/antigravity-cli directory.
+func DefaultActiveTokenPath() string {
+	home, err := DefaultHome()
+	if err != nil {
+		return ""
+	}
+	return ActiveTokenPathInDir(home)
+}
+
+// ActiveTokenPath returns the resolved on-disk active token path for this
+// Manager.
+func (m *Manager) ActiveTokenPath() string {
+	m.ensureDefaults()
+	return resolveActiveTokenPath(m.ActivePath, m.LegacyPath, m.SessionPath)
+}
+
 // NewManager builds a Manager for the current user's agy installation.
 func NewManager(_ *config.Config) (*Manager, error) {
 	home, err := DefaultHome()
@@ -257,11 +302,8 @@ func readDefaultActiveDoc() *AuthDoc {
 	if err != nil {
 		return nil
 	}
-	unified, legacy, _ := tokenPathsInDir(home)
-	for _, path := range []string{unified, legacy} {
-		if _, doc, err := ReadAuthFile(path); err == nil {
-			return doc
-		}
+	if _, doc, err := ReadAuthFile(ActiveTokenPathInDir(home)); err == nil {
+		return doc
 	}
 	return nil
 }
@@ -287,7 +329,9 @@ func CurrentActiveEmail() string {
 
 // ReadActive reads the current active token, preferring the platform
 // credential store (Windows Credential Manager) when configured, then the
-// on-disk unified file, then the legacy mirror.
+// single resolved on-disk slot (see ActiveTokenPath). In unified mode it does
+// not fall back to the legacy mirror, so a stale legacy file can never be
+// saved as the active snapshot.
 func (m *Manager) ReadActive() ([]byte, *AuthDoc, string, error) {
 	m.ensureDefaults()
 	var firstErr error
@@ -300,10 +344,7 @@ func (m *Manager) ReadActive() ([]byte, *AuthDoc, string, error) {
 			firstErr = err
 		}
 	}
-	for _, path := range []string{m.ActivePath, m.LegacyPath} {
-		if path == "" {
-			continue
-		}
+	if path := m.ActiveTokenPath(); path != "" {
 		raw, doc, err := ReadAuthFile(path)
 		if err == nil {
 			return raw, doc, path, nil
@@ -408,6 +449,11 @@ func (p *Profile) tokenPaths() (unified, legacy, session string) {
 	return tokenPaths(p.Home)
 }
 
+func (p *Profile) activeTokenPath() string {
+	unified, legacy, session := p.tokenPaths()
+	return resolveActiveTokenPath(unified, legacy, session)
+}
+
 // Prepare seeds the isolated HOME with the current snapshot bytes.
 func (p *Profile) Prepare() error {
 	if p == nil || p.Home == "" {
@@ -457,8 +503,7 @@ func (p *Profile) SyncBack() error {
 	if p == nil || p.Store == nil || p.AccountID == "" {
 		return nil
 	}
-	unified, _, _ := p.tokenPaths()
-	raw, doc, err := ReadAuthFile(unified)
+	raw, doc, err := ReadAuthFile(p.activeTokenPath())
 	if err != nil {
 		return fmt.Errorf("%s", i18n.T("agy.error.profile_sync", err))
 	}
@@ -677,7 +722,7 @@ func kindRank(kind string) int {
 // backups into one read-only view. It never accesses the network.
 func (m *Manager) List() (ListReport, error) {
 	m.ensureDefaults()
-	report := ListReport{ActivePath: m.ActivePath}
+	report := ListReport{ActivePath: m.ActiveTokenPath()}
 	now := m.Now()
 	if m.Store == nil {
 		return report, errors.New(i18n.T("agy.error.store_unavailable"))
@@ -691,7 +736,7 @@ func (m *Manager) List() (ListReport, error) {
 	activeRaw, activeDoc, activePath, activeErr := m.ReadActive()
 	_ = activeRaw
 	if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
-		report.Notes = append(report.Notes, i18n.T("agy.note.active_unreadable", m.ActivePath, activeErr))
+		report.Notes = append(report.Notes, i18n.T("agy.note.active_unreadable", m.ActiveTokenPath(), activeErr))
 	}
 	activeIdentity := ""
 	if activeDoc != nil {
@@ -755,7 +800,7 @@ func (m *Manager) List() (ListReport, error) {
 		if _, exists := byIdentity[activeIdentity]; !exists {
 			activeEntryPath := activePath
 			if activeEntryPath == "" {
-				activeEntryPath = m.ActivePath
+				activeEntryPath = m.ActiveTokenPath()
 			}
 			name := uniqueDerivedName(activeDoc.DefaultAccountName(), taken)
 			taken[strings.ToLower(name)] = true
@@ -853,7 +898,7 @@ type StatusReport struct {
 func (m *Manager) Status(ctx context.Context) StatusReport {
 	m.ensureDefaults()
 	now := m.Now()
-	rep := StatusReport{ActivePath: m.ActivePath}
+	rep := StatusReport{ActivePath: m.ActiveTokenPath()}
 	if m.Store != nil {
 		rep.StoreRoot = m.Store.Root
 		if stored, notes, err := m.Store.ListAccounts(); err == nil {
@@ -1012,6 +1057,7 @@ type SwitchResult struct {
 	ServerWasRunning   bool   `json:"server_was_running,omitempty"`
 	ServerRestartError string `json:"server_restart_error,omitempty"`
 	Warning            string `json:"warning,omitempty"`
+	TokenExpired       bool   `json:"token_expired,omitempty"`
 }
 
 type activeFileSnapshot struct {
@@ -1401,8 +1447,9 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 		res.AccountName = am.Name
 		res.Identity = targetDoc.DisplayIdentity()
 
-		activeRaw, activeDoc, _, activeErr := m.ReadActive()
+		activeRaw, activeDoc, activePath, activeErr := m.ReadActive()
 		activeExists := activeErr == nil
+		targetExpired := targetDoc.ExpiredAt(m.Now(), expirySkew)
 		mirrorConflictRaw, mirrorConflictDoc, hasMirrorConflict := m.mirrorOtherAccount(targetDoc.ID())
 		if activeExists && activeDoc.ID() == targetDoc.ID() && !hasMirrorConflict {
 			if err := m.syncAlreadyActive(activeDoc); err != nil {
@@ -1421,6 +1468,10 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 				res.AccountName = am.Name
 				res.Identity = activeDoc.DisplayIdentity()
 			}
+			if activeDoc.ExpiredAt(m.Now(), expirySkew) {
+				res.TokenExpired = true
+				res.Warning = i18n.T("agy.warning.token_expired", activeDoc.Expiry.UTC().Format(time.RFC3339))
+			}
 			res.AlreadyActive = true
 			return nil
 		}
@@ -1433,10 +1484,18 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 			activeExists = true
 		}
 		if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
-			return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", m.ActivePath, activeErr))
+			activeErrPath := activePath
+			if activeErrPath == "" {
+				activeErrPath = m.ActiveTokenPath()
+			}
+			return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", activeErrPath, activeErr))
 		}
 		if activeExists && !activeDoc.HasRefreshToken() {
 			return errors.New(i18n.T("agy.error.active_missing_refresh"))
+		}
+		if targetExpired {
+			res.TokenExpired = true
+			res.Warning = i18n.T("agy.warning.token_expired", targetDoc.Expiry.UTC().Format(time.RFC3339))
 		}
 		// Validate write targets before stopping the shared server or saving
 		// snapshots; writeActiveToken validates again right before writing.
@@ -1486,7 +1545,7 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 				activeExists = false
 			} else {
 				restartServer()
-				return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", m.ActivePath, err))
+				return fmt.Errorf("%s", i18n.T("agy.error.active_unreadable", m.ActiveTokenPath(), err))
 			}
 		}
 
@@ -1592,7 +1651,7 @@ func (m *Manager) Switch(ctx context.Context, query string) (SwitchResult, error
 				checkErr = errors.New("credential store did not return unified target")
 			}
 		} else {
-			_, checkDoc, checkErr = ReadAuthFile(m.ActivePath)
+			_, checkDoc, checkErr = ReadAuthFile(m.ActiveTokenPath())
 			if checkErr == nil && m.MirrorCreds != nil {
 				_, credDoc, credErr := readCredDoc(m.MirrorCreds, WinCredUnifiedTarget)
 				if credErr != nil {

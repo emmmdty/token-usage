@@ -211,11 +211,13 @@ var agySwitchCmd = &cobra.Command{
 		}
 		res.Identity = display.MaskAccount(res.Identity)
 		var brief quotaBrief
-		if pickedBrief != nil {
-			brief = *pickedBrief
-		} else {
-			briefs := managedAgyQuotaBriefs(cfg, mgr, res.AccountName)
-			brief = briefs[res.AccountName]
+		if !res.TokenExpired {
+			if pickedBrief != nil {
+				brief = *pickedBrief
+			} else {
+				briefs := managedAgyQuotaBriefs(cfg, mgr, res.AccountName)
+				brief = briefs[res.AccountName]
+			}
 		}
 		var warnings []string
 		if res.ServerRestartError != "" {
@@ -233,14 +235,16 @@ var agySwitchCmd = &cobra.Command{
 				Quota      string `json:"quota,omitempty"`
 				QuotaError string `json:"quota_error,omitempty"`
 			}{SwitchResult: res, Quota: brief.Summary}
-			if brief.Summary == "" && brief.Err != nil {
+			if !res.TokenExpired && brief.Summary == "" && brief.Err != nil {
 				payload.QuotaError = shortQuotaError(brief.Err)
 			}
 			return printJSON(payload)
 		}
 		var out strings.Builder
-		if line := quotaBriefLine(brief); line != "" {
-			fmt.Fprintf(&out, "%s\n", line)
+		if !res.TokenExpired {
+			if line := quotaBriefLine(brief); line != "" {
+				fmt.Fprintf(&out, "%s\n", line)
+			}
 		}
 		if res.AlreadyActive {
 			fmt.Fprintf(&out, "%s\n", i18n.T("output.agy.switch.already_active", res.AccountName))

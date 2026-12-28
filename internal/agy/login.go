@@ -69,19 +69,15 @@ func cleanupIsolatedStaging(staging string) {
 }
 
 func readIsolatedToken(dir string) ([]byte, *AuthDoc, error) {
-	for _, path := range []string{
-		filepath.Join(dir, "antigravity-oauth-token-unified"),
-		filepath.Join(dir, "antigravity-oauth-token"),
-	} {
-		raw, doc, err := ReadAuthFile(path)
-		if err == nil {
-			return raw, doc, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, nil, err
-		}
+	path := ActiveTokenPathInDir(dir)
+	if path == "" {
+		return nil, nil, os.ErrNotExist
 	}
-	return nil, nil, os.ErrNotExist
+	raw, doc, err := ReadAuthFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, doc, nil
 }
 
 // Login runs the official agy login flow in an isolated HOME and stores the

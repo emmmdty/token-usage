@@ -24,15 +24,11 @@ func scanAntigravity(homes []string) ([]Candidate, []string) {
 	accountHint := ""
 	if home != "" {
 		dir := filepath.Join(home, ".gemini", "antigravity-cli")
-		unified := filepath.Join(dir, "antigravity-oauth-token-unified")
-		legacy := filepath.Join(dir, "antigravity-oauth-token")
-		tokenPath = legacy
-		for _, candidatePath := range []string{unified, legacy} {
-			if data, readErr := readLocalToolFile(candidatePath); readErr == nil {
-				tokenPath = candidatePath
+		tokenPath = agy.ActiveTokenPathInDir(dir)
+		if tokenPath != "" {
+			if data, readErr := readLocalToolFile(tokenPath); readErr == nil {
 				if doc, parseErr := agy.ParseAuth(data); parseErr == nil {
 					accountHint = doc.DefaultAccountName()
-					break
 				}
 			}
 		}

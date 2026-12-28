@@ -726,6 +726,7 @@
   "agy.error.invalid_cred_target": "unsupported credential target: %s",
   "agy.error.profile_prepare": "failed to prepare isolated agy profile: %v",
   "agy.error.profile_sync": "failed to save refreshed agy token back to managed storage: %v",
+  "agy.warning.token_expired": "agy access token is expired (%s); the official CLI may refresh it on use, or sign in again with 'token-usage agy login' if it asks to sign in",
   "agy.note.invalid_store_id": "ignoring invalid managed agy account id %q",
   "agy.note.invalid_account_file": "ignoring invalid managed agy token file %s: %v",
   "agy.note.account_id_mismatch": "managed agy account file %s does not match its id",

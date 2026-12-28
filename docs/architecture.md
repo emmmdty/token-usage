@@ -39,9 +39,13 @@ and [`README.zh-CN.md`](../README.zh-CN.md); agent instructions live in
 - **Official CLI providers** (Antigravity `agy`, Volcano `arkcli`, Bailian
   `bl`, Codex) use the CLI's own login state or isolated `HOME` /
   `$CODEX_HOME`. TU never calls OAuth refresh endpoints and never rewrites
-  token JSON fields. On native Windows, `agy` switches update both Windows
-  Credential Manager and the file-backed token mirror (including already-active
-  sync), and isolated per-account `agy` profile queries mark the child session
+  token JSON fields. On WSL/Linux, `agy`'s active token slot is resolved once
+  from the `antigravity-oauth-token-unified-session` marker/unified file and
+  shared by reads, switch snapshot saves, adopt candidates, and switch
+  verification; unified mode never falls back to the legacy token file. On
+  native Windows, `agy` switches update both Windows Credential Manager and
+  the file-backed token mirror (including already-active sync), and isolated
+  per-account `agy` profile queries mark the child session
   as SSH-only so the official CLI stays file-backed inside the profile home.
   `agy login` runs the official CLI in an isolated temporary HOME/file-backed
   mode and saves only the resulting snapshot, leaving the active login and

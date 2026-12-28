@@ -651,9 +651,13 @@ token-usage agy remove work          # picker when omitted; confirms; --yes for 
   graphical browser), paste the code or full callback URL at the prompt (or
   into the GUI's input box). The name defaults to the email local part when
   `--name` is omitted.
-- On WSL/Linux, reads prefer `antigravity-oauth-token-unified` and fall back to
-  the legacy `antigravity-oauth-token`; switching updates unified, the legacy
-  mirror, and the `antigravity-oauth-token-unified-session` marker. On native
+- On WSL/Linux, the active token slot follows `agy`'s session marker:
+  `antigravity-oauth-token-unified` is used when the
+  `antigravity-oauth-token-unified-session` marker or unified token file
+  exists, otherwise the legacy `antigravity-oauth-token`. Reads, status/list,
+  adopt, switch snapshot saving, and post-switch verification all resolve that
+  single path (unified mode never falls back to a stale legacy file); switching
+  updates unified, the legacy mirror, and the marker. On native
   Windows, `list/status/adopt/switch/remove` read and update Windows Credential
   Manager (`gemini:antigravity-unified` and `gemini:antigravity`) together with
   the on-disk mirror (`antigravity-oauth-token`) and rollback on failure; over
@@ -672,7 +676,10 @@ token-usage agy remove work          # picker when omitted; confirms; --yes for 
 - `agy switch`'s interactive picker shows each managed account's remaining
   quota percentages, and a named switch prints the target account's quota
   summary too (reusing the existing per-account caches; unavailable when the
-  official CLI query fails).
+  official CLI query fails). If the target snapshot's access token is already
+  expired, `switch` prints a warning and omits the cached quota summary so a
+  stale cache cannot hide an expired login; re-run `agy login` if the official
+  CLI asks you to sign in.
 - Managed snapshots are stored as raw bytes (0600) under
   `~/.config/token-usage/agy/accounts/`. Queries use a persistent isolated HOME
   per account (`~/.config/token-usage/agy/homes/<id>/`), run the unmodified

@@ -726,6 +726,7 @@
   "agy.error.invalid_cred_target": "不支持的凭据目标：%s",
   "agy.error.profile_prepare": "准备隔离 agy profile 失败：%v",
   "agy.error.profile_sync": "把刷新后的 agy token 写回托管存储失败：%v",
+  "agy.warning.token_expired": "agy access token 已过期（%s）；官方 CLI 使用时可能自动刷新，若提示重新登录请运行 'token-usage agy login' 重新登录",
   "agy.note.invalid_store_id": "忽略无效的托管 agy 账号 id %q",
   "agy.note.invalid_account_file": "忽略无效的托管 agy token 文件 %s：%v",
   "agy.note.account_id_mismatch": "托管 agy 账号文件 %s 与其 id 不匹配",

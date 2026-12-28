@@ -489,8 +489,11 @@ token-usage agy remove work          # 省略名称进入选择器；删除前�
 ```
 
 - `agy login` 在隔离临时 HOME 中运行未修改的官方 `agy login`，把生成的 token 文件保存为托管快照，不修改当前活跃 agy 登录（磁盘文件、共享 server 与 Windows Credential Manager 都不会动）；之后用 `agy switch` 切换。命令会实时输出官方 CLI 的内容以便打开登录链接；当官方 CLI 要求输入授权码时（SSH 或无图形浏览器环境会自动回退到授权码方式），在终端粘贴授权码或完整回调 URL（或在 GUI 输入框中提交）。省略 `--name` 时默认用邮箱 `@` 前部分命名。
-- WSL/Linux 上活跃文件优先读取 `antigravity-oauth-token-unified`，兼容旧
-  `antigravity-oauth-token`；切换会同时更新 unified、旧镜像和
+- WSL/Linux 上活跃 token 槽位跟随 `agy` 的会话标记：存在
+  `antigravity-oauth-token-unified-session` 标记或 unified token 文件时使用
+  `antigravity-oauth-token-unified`，否则使用旧的 `antigravity-oauth-token`。
+  读取、status/list、adopt、切换保存当前快照与切换后校验都复用这一个解析路径
+  （unified 模式不会回退到过期的旧文件）；切换会同时更新 unified、旧镜像和
   `antigravity-oauth-token-unified-session` 标记。Windows 原生环境下
   `list/status/adopt/switch/remove` 均可用，读写 Windows Credential Manager
   （`gemini:antigravity-unified` 与 `gemini:antigravity`）并同步更新磁盘镜像
@@ -503,7 +506,7 @@ token-usage agy remove work          # 省略名称进入选择器；删除前�
   多账号时互不影响。
 - `list/status` 只读且不访问网络；`DiscoverAccounts` 只读扫描
   `~/.gemini/antigravity-cli/accounts/`，按邮箱去重并提示 refresh token 链冲突。
-- `agy switch` 的交互选择器会显示每个托管账号的剩余额度百分比，指定名称切换也会打印目标账号的额度摘要（复用现有账号级缓存；官方 CLI 查询失败时显示不可用）。
+- `agy switch` 的交互选择器会显示每个托管账号的剩余额度百分比，指定名称切换也会打印目标账号的额度摘要（复用现有账号级缓存；官方 CLI 查询失败时显示不可用）。如果目标快照的 access token 已过期，`switch` 会打印警告并跳过缓存额度摘要，避免旧缓存掩盖过期登录；官方 CLI 提示重新登录时请重新运行 `agy login`。
 - 托管快照按原始字节以 0600 存放在 `~/.config/token-usage/agy/accounts/`。查询使用
   每个账号独立的持久化隔离 HOME（`~/.config/token-usage/agy/homes/<id>/`），运行未修改的
   官方 `agy usage --json`，不直接调用 Google 内部接口；`agy` 在隔离 HOME 内自动刷新后的

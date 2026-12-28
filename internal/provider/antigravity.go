@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -75,24 +74,10 @@ func AntigravityAvailable() bool {
 	return lookPathAgy() != ""
 }
 
-// AntigravityTokenPath returns the on-disk OAuth token written by the
-// Antigravity CLI. It prefers the active unified token and falls back to the
-// legacy mirror.
+// AntigravityTokenPath returns the resolved on-disk OAuth token written by
+// the Antigravity CLI for the active token slot.
 func AntigravityTokenPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	dir := filepath.Join(home, ".gemini", "antigravity-cli")
-	unified := filepath.Join(dir, "antigravity-oauth-token-unified")
-	if _, err := os.Stat(unified); err == nil {
-		return unified
-	}
-	legacy := filepath.Join(dir, "antigravity-oauth-token")
-	if _, err := os.Stat(legacy); err == nil {
-		return legacy
-	}
-	return unified
+	return agyacct.DefaultActiveTokenPath()
 }
 
 func (p *AntigravityProvider) Name() string {
